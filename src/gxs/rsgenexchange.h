@@ -960,7 +960,7 @@ private:
     RsGeneralDataService* mDataStore;
     rstime_t mLastMemProbe = 0;
     RsNetworkExchangeService *mNetService;
-    RsSerialType *mSerialiser;
+    RsSerialType *mSerialiser; // WARNING: used concurrently via OpenMP in getMsgData() -- must remain stateless/re-entrant
     /// service type
     uint16_t mServType;
     RsGixs* mGixs;
