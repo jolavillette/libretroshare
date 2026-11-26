@@ -265,7 +265,7 @@ enum class RsChatLobbyEventCode: uint8_t
     CHAT_LOBBY_EVENT_KEEP_ALIVE           = 0x09,	 // RS_CHAT_LOBBY_EVENT_KEEP_ALIVE
     CHAT_LOBBY_EVENT_HISTORY_PROBE_RESPONSE = 0x0a,
     CHAT_LOBBY_EVENT_HISTORY_DATA         = 0x0b,
-    CHAT_LOBBY_POLICY_CHANGED             = 0x0a,	 // the relay rules of a lobby, its participant table or the role this node has in it
+    CHAT_LOBBY_POLICY_CHANGED             = 0x10,	 // the relay rules of a lobby, its participant table or the role this node has in it
 };
 
 enum class RsDistantChatEventCode: uint8_t
