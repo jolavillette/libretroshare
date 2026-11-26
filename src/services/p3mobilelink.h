@@ -176,6 +176,7 @@ private:
 		std::set<TurtleFileHash> mGRouterHashes;
 
 		bool mQuiet = false;
+		rstime_t mQuietEndedAt = 0;
 		uint32_t mKeepAliveInterval = 0;
 		rstime_t mLastHello = 0;
 		rstime_t mLastPing = 0;
@@ -238,6 +239,10 @@ private:
 
 	bool mPhoneMode = false;
 	bool mQuiet = false;
+
+	/// When the phone last left the background. The link keeps its long
+	/// silence allowance a little longer: see silenceTolerance().
+	rstime_t mQuietEndedAt = 0;
 	bool mServePhones = true;
 	uint32_t mKeepAliveInterval;
 
@@ -257,6 +262,10 @@ private:
 
 	/// Phone side: the send time of the last keep-alive given to the homes.
 	rstime_t mStockUntil = 0;
+
+	/// The home that holds the keep-alive stock. One is enough: each home
+	/// would release the same keep-alives into the same lobbies.
+	RsPeerId mStockHome;
 
 	DistributedChatService* mChat = nullptr;
 
