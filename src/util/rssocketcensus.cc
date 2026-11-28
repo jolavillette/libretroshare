@@ -24,10 +24,15 @@
 // byte counters the kernel keeps for it. On Android nothing outside the
 // process may read them, so this is the only way to tell which connection
 // carries the packets the system counts for the application.
+//
+// Off unless RS_SOCKET_CENSUS is set to anything but 0: the Android service
+// sets it in a debuggable APK, a desktop node gets it on its launch line.
 
 #include "util/rsdebug.h"
 
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 #include <map>
 #include <mutex>
 #include <utility>
@@ -50,8 +55,21 @@ std::mutex udpCountMtx;
 std::map<std::pair<uint32_t, uint16_t>, UdpCount> udpCounts;
 }
 
+/// Read once: the Android service sets the variable before the core starts.
+static bool censusOn()
+{
+	static const bool on = []
+	{
+		const char* value = getenv("RS_SOCKET_CENSUS");
+		return value && *value && strcmp(value, "0") != 0;
+	}();
+	return on;
+}
+
 void rsCountUdpPacket(bool sent, const struct sockaddr_in& remote, int size)
 {
+	if(!censusOn()) return;
+
 	std::lock_guard<std::mutex> lock(udpCountMtx);
 	if(udpCounts.size() > 5000) return;
 	UdpCount& count(udpCounts[std::make_pair(
@@ -143,6 +161,8 @@ static void logUdpCounts()
 
 void rsLogSocketCensus()
 {
+	if(!censusOn()) return;
+
 	logUdpCounts();
 
 	DIR* dir = opendir("/proc/self/fd");
