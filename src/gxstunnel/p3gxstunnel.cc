@@ -389,14 +389,13 @@ void p3GxsTunnelService::handleRecvTunnelDataItem(const RsGxsTunnelId& tunnel_id
             it2->second.received_data_prints[item->unique_item_counter] = time(NULL) ;
     }
     
-    // The service owns the data only when it accepts it. Refused data stays in the item, which frees it.
     if(service->acceptDataFromPeer(peer_from,tunnel_id,is_client_side))
-    {
 	    service->receiveData(tunnel_id,item->data,item->data_size) ;
-
-	    item->data = NULL ;
-	    item->data_size = 0 ;
-    }
+    else
+	    free(item->data) ;	// refused: nobody else will free it
+    
+    item->data = NULL ;		// avoids deletion, since the client has the memory now
+    item->data_size = 0 ;
 }
 
 void p3GxsTunnelService::handleRecvStatusItem(const RsGxsTunnelId& tunnel_id, RsGxsTunnelStatusItem *cs)
