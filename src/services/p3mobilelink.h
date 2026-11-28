@@ -133,6 +133,11 @@ public:
 	/// The phone says so again each time it comes back on screen.
 	rstime_t gxsPushSince(const RsPeerId& peer);
 
+	/// Phone side: how many times a home said that it wakes this phone up.
+	/// A GXS service that sees it change asks those homes for their news at
+	/// once instead of at its next periodic round.
+	uint32_t gxsPushAnswers() const { return mGxsPushAnswers; }
+
 	/// Phone side: whether to dial peer. A phone in background dials only
 	/// the friends that served it as a home, once it knows one: each dial to
 	/// a friend that is away keeps its radio up for seconds, and it dials
@@ -275,6 +280,9 @@ private:
 	};
 
 	p3ServiceControl* mServiceControl;
+
+	/// See gxsPushAnswers().
+	std::atomic<uint32_t> mGxsPushAnswers {0};
 
 	/// Guards everything below. A std::mutex for mPongReceived.
 	std::mutex mMtx;

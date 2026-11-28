@@ -471,6 +471,38 @@ void RsGxsNetService::sendDuePhonePushes()
 	requestPull(due);
 }
 
+void RsGxsNetService::askHomesThatJustAnswered()
+{
+	if(!sMobileLink) return;
+
+	const uint32_t answers = sMobileLink->gxsPushAnswers();
+	if(answers == mSeenGxsPushAnswers) return;
+	mSeenGxsPushAnswers = answers;
+
+	std::set<RsPeerId> online;
+	mNetMgr->getOnlineList(mServiceInfo.mServiceType, online);
+	const std::map<RsPeerId, rstime_t> pushHomes = pushingHomes(online);
+	if(pushHomes.empty()) return;
+
+	std::set<RsPeerId> homes;
+	{
+		RS_STACK_MUTEX(mNxsMutex);
+		const rstime_t now = time(nullptr);
+
+		// The homes asked since they answered need nothing more.
+		for(const auto& home: pushHomes)
+		{
+			auto last = mHomeRoundTs.find(home.first);
+			if(last != mHomeRoundTs.end() && last->second > home.second)
+				continue;
+
+			mHomeRoundTs[home.first] = now;
+			homes.insert(home.first);
+		}
+	}
+	if(!homes.empty()) checkUpdatesFromPeers(homes);
+}
+
 std::map<RsPeerId, rstime_t> RsGxsNetService::pushingHomes(
         const std::set<RsPeerId>& peers )
 {
@@ -2274,6 +2306,7 @@ void RsGxsNetService::threadTick()
 
         // wake-ups of the phones that wait for new messages (MobileLink)
         sendDuePhonePushes();
+        askHomesThatJustAnswered();
 
         processExplicitGroupRequests();
 }

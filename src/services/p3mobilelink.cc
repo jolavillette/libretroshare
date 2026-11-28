@@ -1005,7 +1005,10 @@ void p3MobileLink::handleGxsPush(const RsMobileLinkGxsPushItem& item)
 		{
 			auto home = mHomes.find(peer);
 			if(home != mHomes.end())
+			{
 				home->second.mGxsPushSince = item.mOn ? time(nullptr) : 0;
+				if(item.mOn) ++mGxsPushAnswers;
+			}
 		}
 		else
 		{

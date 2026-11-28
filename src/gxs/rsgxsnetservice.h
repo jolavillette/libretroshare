@@ -682,6 +682,16 @@ private:
     /// Home side: sends a pull request to the phones whose wake-up is due.
     void sendDuePhonePushes();
 
+    /// Phone side: once a home says again that it wakes this phone up
+    /// (connection, phone back on screen), asks it for its news at once: the
+    /// messages it got while the phone was in background then arrive within
+    /// seconds of the screen coming on, not at the next periodic round.
+    void askHomesThatJustAnswered();
+
+    /// Phone side: the value of MobileLink's gxsPushAnswers() last seen by
+    /// askHomesThatJustAnswered(). Used by the net service thread only.
+    uint32_t mSeenGxsPushAnswers = 0;
+
     /// Phone side: removes from peers the homes of pushHomes (home, time it
     /// said it wakes this phone up) that need no periodic round now, and
     /// notes the others as asked now in mHomeRoundTs. A home is asked when
