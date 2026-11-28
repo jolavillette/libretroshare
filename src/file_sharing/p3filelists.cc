@@ -1765,52 +1765,63 @@ int p3FileDatabase::SearchBoolExp(RsRegularExpression::Expression *exp, std::lis
 bool p3FileDatabase::search(
         const RsFileHash &hash, FileSearchFlags hintflags, FileInfo &info) const
 {
-	RS_STACK_MUTEX(mFLSMtx);
+	{
+		RS_STACK_MUTEX(mFLSMtx);
 
-	if( (hintflags & RS_FILE_HINTS_EXTRA) &&
-	        mExtraFiles->search(hash, hintflags, info) )
-		return true;
-
-    if(hintflags & RS_FILE_HINTS_LOCAL)
-    {
-        RsFileHash real_hash ;
-        EntryIndex indx;
-
-        if(mLocalSharedDirs->searchHash(hash,real_hash,indx))
-		{
-			mLocalSharedDirs->getFileInfo(indx,info) ;
-
-			if(!real_hash.isNull())
-			{
-				info.hash = real_hash ;
-				info.transfer_info_flags |= RS_FILE_REQ_ENCRYPTED ;
-			}
-
+		if( (hintflags & RS_FILE_HINTS_EXTRA) &&
+		        mExtraFiles->search(hash, hintflags, info) )
 			return true;
-		}
-    }
 
-    if(hintflags & RS_FILE_HINTS_REMOTE)
-    {
-        EntryIndex indx;
-		bool found = false ;
-		
-		for(uint32_t i=0;i<mRemoteDirectories.size();++i)
-			if(mRemoteDirectories[i] != NULL && mRemoteDirectories[i]->searchHash(hash,indx))
+		if(hintflags & RS_FILE_HINTS_LOCAL)
+		{
+			RsFileHash real_hash ;
+			EntryIndex indx;
+
+			if(mLocalSharedDirs->searchHash(hash,real_hash,indx))
+			{
+				mLocalSharedDirs->getFileInfo(indx,info) ;
+
+				if(!real_hash.isNull())
+				{
+					info.hash = real_hash ;
+					info.transfer_info_flags |= RS_FILE_REQ_ENCRYPTED ;
+				}
+
+				return true;
+			}
+		}
+	}
+
+	// The hash is looked up in every friend's list, which takes seconds when the lists are swapped
+	// out: like the keyword searches, without holding mFLSMtx over all of them.
+
+	if(hintflags & RS_FILE_HINTS_REMOTE)
+	{
+		std::list<RsPeerId> owners ;
+		std::list<void*> pointers ;	// stays empty: only the owners of the lists are needed
+
+		searchRemoteDirectories([&hash,&owners](const RemoteDirectoryStorage *d,std::list<EntryIndex>&)
+		{
+			EntryIndex indx;
+
+			if(d->searchHash(hash,indx))
+				owners.push_back(d->peerId()) ;
+		},pointers) ;
+
+		if(!owners.empty())
+		{
+			info.hash = hash ;
+
+			for(const RsPeerId& owner: owners)
 			{
 				TransferInfo ti ;
-				ti.peerId = mRemoteDirectories[i]->peerId();
-				        
-				info.hash = hash ;
+				ti.peerId = owner ;
 				info.peers.push_back(ti) ;
-
-				found = true ;
 			}
-		
-		if(found)
 			return true;
-    }
-    return false;
+		}
+	}
+	return false;
 }
 
 int p3FileDatabase::filterResults(
