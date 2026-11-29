@@ -83,6 +83,9 @@ static bool censusOn()
 	return on;
 }
 
+/// For the probes placed elsewhere in the core (bandwidth statistics).
+bool rsSocketCensusOn() { return censusOn(); }
+
 void rsCountUdpPacket(bool sent, const struct sockaddr_in& remote, int size)
 {
 	if(!censusOn()) return;
