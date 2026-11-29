@@ -60,6 +60,24 @@
 /* RsIface Config */
 /* Config */
 
+void RsServer::setShutdownRequestHandler(const std::function<void()>& handler)
+{
+	RS_STACK_MUTEX(mShutdownRequestMtx);
+	mShutdownRequestHandler = handler;
+}
+
+void RsServer::requestShutdown()
+{
+	std::function<void()> handler;
+	{
+		RS_STACK_MUTEX(mShutdownRequestMtx);
+		handler = mShutdownRequestHandler;
+	}
+
+	if(handler) handler();
+	else rsGlobalShutDown();
+}
+
 void RsServer::ConfigFinalSave()
 {
 	//TODO: force saving of transfers
