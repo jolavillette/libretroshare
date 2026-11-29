@@ -197,6 +197,21 @@ option(
 	"Enable when compiling libretroshare for Android"
 	OFF )
 
+# Auto-login stores the node password in the system keyring: libsecret on
+# Linux, the Keychain on macOS, DPAPI on Windows. None of them on mobile.
+if( NOT RS_ANDROID AND NOT IOS AND
+    ( CMAKE_SYSTEM_NAME STREQUAL "Linux" OR
+      CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR WIN32 ) )
+	set(RS_AUTOLOGIN_DEFAULT ON)
+else()
+	set(RS_AUTOLOGIN_DEFAULT OFF)
+endif()
+option(
+	RS_AUTOLOGIN
+	"Let the user store the node password in the system keyring to log in \
+	 without typing it (Remember Password). Needs libsecret-1 on Linux"
+	${RS_AUTOLOGIN_DEFAULT} )
+
 cmake_dependent_option(
 	RS_WEBUI
 	"Enable RetroShare Web UI support"
@@ -893,6 +908,32 @@ endif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
 	target_link_libraries(${PROJECT_NAME} PRIVATE "-framework Cocoa")
 endif()
+
+################################################################################
+
+if(RS_AUTOLOGIN)
+	# PUBLIC: the GUI and the service show their auto-login options with it
+	target_compile_definitions(${PROJECT_NAME} PUBLIC RS_AUTOLOGIN)
+
+	if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+		find_package(PkgConfig REQUIRED)
+		pkg_check_modules(LIBSECRET IMPORTED_TARGET libsecret-1)
+		if(NOT LIBSECRET_FOUND)
+			message(FATAL_ERROR
+				"RS_AUTOLOGIN needs libsecret-1 (Debian/Ubuntu: libsecret-1-dev, "
+				"Fedora: libsecret-devel, Arch: libsecret). Install it, or "
+				"configure with -DRS_AUTOLOGIN=OFF to build without auto-login." )
+		endif()
+		target_link_libraries(${PROJECT_NAME} PRIVATE PkgConfig::LIBSECRET)
+		target_compile_definitions(${PROJECT_NAME} PRIVATE HAS_LIBSECRET)
+	elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+		target_link_libraries(
+			${PROJECT_NAME} PRIVATE
+			"-framework Security" "-framework CoreFoundation" )
+	elseif(WIN32)
+		target_link_libraries(${PROJECT_NAME} PRIVATE crypt32)
+	endif()
+endif(RS_AUTOLOGIN)
 
 ################################################################################
 
