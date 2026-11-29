@@ -1364,9 +1364,9 @@ int RsServer::StartupRetroShare()
 	// profile such as extensions6.
 	//
 	std::vector<std::string> manifest_directories ;
-	const std::string exe_dir = runningExecutableDirectory() ;
-	if(!exe_dir.empty())
-		manifest_directories.push_back(exe_dir) ;
+	const std::string manifest_exe_dir = runningExecutableDirectory() ;
+	if(!manifest_exe_dir.empty())
+		manifest_directories.push_back(manifest_exe_dir) ;
 #ifdef __APPLE__
 	manifest_directories.push_back(RsAccounts::systemDataDirectory()) ;	// Contents/Resources of the bundle
 #endif
