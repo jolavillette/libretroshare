@@ -212,6 +212,7 @@ private:
 
     std::map<uint64_t,GxsTunnelData> 		pendingGxsTunnelDataItems ;	// items that need provable transport and encryption
     std::list<RsGxsTunnelItem*> 		pendingGxsTunnelItems ;		// items that do not need provable transport, yet need encryption
+    std::map<RsGxsTunnelItem*,TurtleVirtualPeerId> mAckTunnels ;	// connection ACKs waiting in pendingGxsTunnelItems, with the tunnel each one confirms
     std::list<RsGxsTunnelDHPublicKeyItem*> 	pendingDHItems ;		
 
     // Overloaded from RsTurtleClientService

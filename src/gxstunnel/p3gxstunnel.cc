@@ -154,6 +154,52 @@ void p3GxsTunnelService::flush()
 			    ++it ;
     }
         
+    // Connection ACKs go on the tunnel whose DH session they confirm, not on the tunnel the contact sends on. The ACK
+    // is sent once, and a peer that keyed only one of several tunnels dug at the same time drops what comes on the
+    // others (a peer on older code keeps the first one): sent on another tunnel, it would be lost, and that peer
+    // would never learn that the tunnel can talk. Each ACK gets one try on its own tunnel; if that tunnel is gone or
+    // the send fails, it goes the usual way below.
+    {
+	    RS_STACK_MUTEX(mGxsTunnelMtx); /********** STACK LOCKED MTX ******/
+
+	    for(std::list<RsGxsTunnelItem*>::iterator it=pendingGxsTunnelItems.begin();it!=pendingGxsTunnelItems.end();)
+	    {
+		    std::map<RsGxsTunnelItem*,TurtleVirtualPeerId>::iterator ack = mAckTunnels.find(*it) ;
+
+		    if(ack == mAckTunnels.end())
+		    {
+			    ++it ;
+			    continue ;
+		    }
+		    const TurtleVirtualPeerId vpid = ack->second ;
+		    mAckTunnels.erase(ack) ;
+
+		    std::map<RsGxsTunnelId,GxsTunnelPeerInfo>::iterator contact = _gxs_tunnel_contacts.find(RsGxsTunnelId((*it)->PeerId())) ;
+		    std::map<TurtleVirtualPeerId,GxsTunnelDHInfo>::const_iterator tunnel = _gxs_tunnel_virtual_peer_ids.find(vpid) ;
+
+		    if(contact == _gxs_tunnel_contacts.end() || tunnel == _gxs_tunnel_virtual_peer_ids.end()
+		            || tunnel->second.tunnel_id != contact->first || tunnel->second.status != RS_GXS_TUNNEL_DH_STATUS_KEY_AVAILABLE)
+		    {
+			    ++it ;
+			    continue ;
+		    }
+
+		    // locked_sendEncryptedTunnelData() sends on the contact's tunnel: point it at this one for this item only.
+		    const TurtleVirtualPeerId selected = contact->second.virtual_peer_id ;
+		    contact->second.virtual_peer_id = vpid ;
+		    const bool sent = locked_sendEncryptedTunnelData(*it) ;
+		    contact->second.virtual_peer_id = selected ;
+
+		    if(sent)
+		    {
+			    delete *it ;
+			    it = pendingGxsTunnelItems.erase(it) ;
+		    }
+		    else
+			    ++it ;
+	    }
+    }
+
     // Flush items that could not be sent, probably because of a Mutex protected zone.
     //
     {
@@ -1113,6 +1159,7 @@ void p3GxsTunnelService::handleRecvDHPublicKey(RsGxsTunnelDHPublicKeyItem *item)
     cs->status = RS_GXS_TUNNEL_FLAG_ACK_DISTANT_CONNECTION;
     cs->PeerId(RsPeerId(tunnel_id)) ;
 
+    mAckTunnels[cs] = vpid ;	// sent on this tunnel, see flush()
     pendingGxsTunnelItems.push_back(cs) ;
 }
 
@@ -1689,6 +1736,13 @@ bool p3GxsTunnelService::getTunnelInfo(const RsGxsTunnelId& tunnel_id,GxsTunnelI
 void p3GxsTunnelService::locked_dropPendingData(const RsGxsTunnelId& tunnel_id)
 {
     const RsPeerId peer(tunnel_id) ;
+
+    // Before the items below are freed: mAckTunnels is keyed by them.
+    for(auto it(mAckTunnels.begin());it!=mAckTunnels.end();)
+        if(it->first->PeerId() == peer)
+            it = mAckTunnels.erase(it) ;
+        else
+            ++it ;
 
     for(auto it(pendingGxsTunnelDataItems.begin());it!=pendingGxsTunnelDataItems.end();)
         if(it->second.data_item->PeerId() == peer)
