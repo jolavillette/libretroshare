@@ -465,6 +465,8 @@ bool RsLoginHandler::tryAutoLogin(const RsPeerId& ssl_id,std::string& ssl_passwd
 	}
 	else
 	{
+		RsInfo() << "Auto-login: no stored password in "
+		         << getAutologinFileName(ssl_id);
 		free(pbDataEnt);
 		return false;
 	}
