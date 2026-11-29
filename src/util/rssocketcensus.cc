@@ -23,7 +23,9 @@
 // Debug probe: logs every socket this process holds, with the TCP segment and
 // byte counters the kernel keeps for it. On Android nothing outside the
 // process may read them, so this is the only way to tell which connection
-// carries the packets the system counts for the application.
+// carries the packets the system counts for the application. It also counts
+// what each JSON API event stream sends, to tell which events keep the
+// interface of the app busy.
 //
 // Off unless RS_SOCKET_CENSUS is set to anything but 0: the Android service
 // sets it in a debuggable APK, a desktop node gets it on its launch line.
@@ -35,6 +37,7 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <string>
 #include <utility>
 
 #ifdef WINDOWS_SYS
@@ -53,6 +56,18 @@ struct UdpCount
 std::mutex udpCountMtx;
 /// By remote address and port, both in network byte order.
 std::map<std::pair<uint32_t, uint16_t>, UdpCount> udpCounts;
+
+/// What one JSON API event stream sent to its client.
+struct StreamCount
+{
+	int mType = 0;
+	uint32_t mEvents = 0;
+	uint64_t mBytes = 0;
+	std::string mLast;
+};
+std::mutex streamCountMtx;
+/// By event handler id, one per stream.
+std::map<uint32_t, StreamCount> streamCounts;
 }
 
 /// Read once: the Android service sets the variable before the core starts.
@@ -76,6 +91,22 @@ void rsCountUdpPacket(bool sent, const struct sockaddr_in& remote, int size)
 	                    remote.sin_addr.s_addr, remote.sin_port )]);
 	++count.mPackets[sent ? 1 : 0];
 	count.mBytes[sent ? 1 : 0] += size > 0 ? size : 0;
+}
+
+void rsCountJsonApiEvent(
+        uint32_t stream, int streamType, const std::string& message )
+{
+	if(!censusOn()) return;
+
+	std::lock_guard<std::mutex> lock(streamCountMtx);
+	if(streamCounts.size() > 100 && !streamCounts.count(stream)) return;
+	StreamCount& count(streamCounts[stream]);
+	count.mType = streamType;
+	++count.mEvents;
+	count.mBytes += message.size();
+	// The start of the event names its kind and code; it stops before the
+	// text of a chat message.
+	count.mLast = message.substr(0, 160);
 }
 
 #ifdef __linux__
@@ -159,11 +190,30 @@ static void logUdpCounts()
 		RsInfo() << "Socket census: UDP " << it->second;
 }
 
+/// Logs what each JSON API event stream sent since the last call.
+static void logJsonApiEvents()
+{
+	std::map<uint32_t, StreamCount> counts;
+	{
+		std::lock_guard<std::mutex> lock(streamCountMtx);
+		counts.swap(streamCounts);
+	}
+
+	RsInfo() << "Socket census: JSON API events since the last census, "
+	         << counts.size() << " streams";
+	for(const auto& count: counts)
+		RsInfo() << "Socket census: events stream " << count.first
+		         << " type " << count.second.mType << ": "
+		         << count.second.mEvents << " events "
+		         << count.second.mBytes << " B, last " << count.second.mLast;
+}
+
 void rsLogSocketCensus()
 {
 	if(!censusOn()) return;
 
 	logUdpCounts();
+	logJsonApiEvents();
 
 	DIR* dir = opendir("/proc/self/fd");
 	if(!dir) return;
