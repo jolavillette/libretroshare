@@ -25,12 +25,14 @@
 // process may read them, so this is the only way to tell which connection
 // carries the packets the system counts for the application. It also counts
 // what each JSON API event stream sends, to tell which events keep the
-// interface of the app busy.
+// interface of the app busy, and logs the bandwidth totals the core gives the
+// app's statistics.
 //
 // Off unless RS_SOCKET_CENSUS is set to anything but 0: the Android service
 // sets it in a debuggable APK, a desktop node gets it on its launch line.
 
 #include "util/rsdebug.h"
+#include "retroshare/rsconfig.h"
 
 #include <cstdint>
 #include <cstdlib>
@@ -190,6 +192,32 @@ static void logUdpCounts()
 		RsInfo() << "Socket census: UDP " << it->second;
 }
 
+/// Logs what rsConfig returns for the bandwidth statistics, in total and per
+/// friend: the app's Statistics page showed zero totals on a phone while the
+/// desktop, same core, showed them.
+static void logBandwidth()
+{
+	if(!rsConfig)
+	{
+		RsInfo() << "Socket census: bandwidth: no rsConfig";
+		return;
+	}
+	RsConfigDataRates total;
+	int ret = rsConfig->getTotalBandwidthRates(total);
+	std::map<RsPeerId, RsConfigDataRates> peers;
+	int peersRet = rsConfig->getAllBandwidthRates(peers);
+	RsInfo() << "Socket census: bandwidth total (ret " << ret << ") in "
+	         << total.mTotalIn << " B out " << total.mTotalOut
+	         << " B, rate in " << total.mRateIn << " out " << total.mRateOut
+	         << " kB/s; " << peers.size() << " friends (ret " << peersRet << ")";
+	for(const auto& peer: peers)
+		RsInfo() << "Socket census: bandwidth friend " << peer.first
+		         << " in " << peer.second.mTotalIn << " B out "
+		         << peer.second.mTotalOut << " B, rate in "
+		         << peer.second.mRateIn << " out " << peer.second.mRateOut
+		         << " kB/s";
+}
+
 /// Logs what each JSON API event stream sent since the last call.
 static void logJsonApiEvents()
 {
@@ -214,6 +242,7 @@ void rsLogSocketCensus()
 
 	logUdpCounts();
 	logJsonApiEvents();
+	logBandwidth();
 
 	DIR* dir = opendir("/proc/self/fd");
 	if(!dir) return;
