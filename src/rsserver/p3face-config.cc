@@ -66,7 +66,7 @@ void RsServer::ConfigFinalSave()
 	//ftserver->saveFileTransferStatus();
 
 #ifdef RS_AUTOLOGIN
-	if(!RsInit::getAutoLogin()) RsInit::RsClearAutoLogin();
+	if(RsInit::autoLoginForgetRequested()) RsInit::RsClearAutoLogin();
 #endif // RS_AUTOLOGIN
 
 	//AuthSSL::getAuthSSL()->FinalSaveCertificates();
