@@ -43,6 +43,7 @@
 #include "util/folderiterator.h"
 #include "util/rsstring.h"
 #include "retroshare/rsinit.h"
+#include "retroshare/rsevents.h"
 #include "retroshare/rsmail.h"
 #include "retroshare/rstor.h"
 #include "retroshare/rsiface.h"
@@ -426,6 +427,8 @@ int RsInit::InitRetroShare(const RsConfigOptions& conf)
 
 	if (existingUser)
 	{
+		RsSystemEvent::sendStartupStep(RsStartupStep::CHECKING_SAVED_PASSWORD);
+
 		if(RsLoginHandler::getSSLPassword(preferredId,false,rsInitConfig->passwd))
 		{
 			RsInit::setAutoLogin(true);
@@ -980,6 +983,8 @@ int RsServer::StartupRetroShare()
 	// Load up Certificates, and Old Configuration (if present)
 	std::cerr << "Load up Certificates, and Old Configuration (if present)." << std::endl;
 
+	RsSystemEvent::sendStartupStep(RsStartupStep::LOADING_CERTIFICATES);
+
 	std::string emergencySaveDir = RsAccounts::AccountDirectory();
 	std::string emergencyPartialsDir = RsAccounts::AccountDirectory();
 	if (emergencySaveDir != "")
@@ -1041,6 +1046,8 @@ int RsServer::StartupRetroShare()
 	//        }
 	//p3DhtMgr  *mDhtMgr  = new OpenDHTMgr(ownId, mConnMgr, rsInitConfig->configDir);
 	/**************************** BITDHT ***********************************/
+
+	RsSystemEvent::sendStartupStep(RsStartupStep::SETTING_UP_NETWORK);
 
 	// Make up an address. XXX
 
@@ -1323,6 +1330,8 @@ int RsServer::StartupRetroShare()
 	// possible entries include: /usr/lib/retroshare, ~/.retroshare/extensions/, etc.
 #endif
 
+	RsSystemEvent::sendStartupStep(RsStartupStep::LOADING_PLUGINS);
+
 	mPluginsManager = new RsPluginManager(rsInitConfig->main_executable_hash) ;
 	rsPlugins  = mPluginsManager ;
 	mConfigMgr->addConfiguration("plugins.cfg", mPluginsManager);
@@ -1360,6 +1369,8 @@ int RsServer::StartupRetroShare()
 #endif
 
     	/**** Reputation system ****/
+
+    	RsSystemEvent::sendStartupStep(RsStartupStep::OPENING_IDENTITIES);
 
     	p3GxsReputation *mReputations = new p3GxsReputation(mLinkMgr) ;
     	rsReputations = mReputations ;
@@ -1429,6 +1440,8 @@ int RsServer::StartupRetroShare()
     
         /**** Posted GXS service ****/
 
+        RsSystemEvent::sendStartupStep(RsStartupStep::OPENING_BOARDS);
+
         RsGeneralDataService* posted_ds = new RsDataService(currGxsDir + "/", "posted_db",
                         RS_SERVICE_GXS_TYPE_POSTED, 
 			NULL, rsInitConfig->gxs_passwd);
@@ -1464,6 +1477,8 @@ int RsServer::StartupRetroShare()
 
 	/************************* Forum GXS service ******************************/
 
+	RsSystemEvent::sendStartupStep(RsStartupStep::OPENING_FORUMS);
+
 	RsGeneralDataService* gxsforums_ds = new RsDataService(
 	            currGxsDir + "/", "gxsforums_db", RS_SERVICE_GXS_TYPE_FORUMS,
 	            nullptr, rsInitConfig->gxs_passwd );
@@ -1483,6 +1498,8 @@ int RsServer::StartupRetroShare()
 
 
         /**** Channel GXS service ****/
+
+        RsSystemEvent::sendStartupStep(RsStartupStep::OPENING_CHANNELS);
 
         RsGeneralDataService* gxschannels_ds = new RsDataService(currGxsDir + "/", "gxschannels_db",
                                                             RS_SERVICE_GXS_TYPE_CHANNELS, NULL, rsInitConfig->gxs_passwd);
@@ -1577,6 +1594,8 @@ int RsServer::StartupRetroShare()
         pqih->addService(wire_ns, true);
 #endif
 
+	RsSystemEvent::sendStartupStep(RsStartupStep::OPENING_MAIL);
+
 #	ifdef RS_GXS_TRANS
 	RsGeneralDataService* gxstrans_ds = new RsDataService(
 	            currGxsDir + "/", "gxstrans_db", RS_SERVICE_TYPE_GXS_TRANS,
@@ -1623,6 +1642,8 @@ int RsServer::StartupRetroShare()
 	rsGRouter = gr ;
 	pqih->addService(gr,true) ;
 #endif
+
+    RsSystemEvent::sendStartupStep(RsStartupStep::OPENING_FILES);
 
     p3FileDatabase *fdb = new p3FileDatabase(serviceCtrl) ;
     p3turtle *tr = new p3turtle(serviceCtrl,mLinkMgr) ;
@@ -1867,6 +1888,8 @@ int RsServer::StartupRetroShare()
 	/**************************************************************************/
 	std::cerr << "(2) Load configuration files" << std::endl;
 
+	RsSystemEvent::sendStartupStep(RsStartupStep::LOADING_CONFIGURATION);
+
 	mConfigMgr->loadConfiguration();
 
 	/**************************************************************************/
@@ -1998,6 +2021,8 @@ int RsServer::StartupRetroShare()
 	/**************************************************************************/
 	/* Start up Threads */
 	/**************************************************************************/
+
+	RsSystemEvent::sendStartupStep(RsStartupStep::STARTING_SERVICES);
 
 	// auto proxy threads
 #ifdef RS_USE_I2P_SAM3
