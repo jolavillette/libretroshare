@@ -205,6 +205,54 @@ const SecretSchema *libsecret_get_schema(void)
 	};
 	return &the_schema;
 }
+
+/* The synchronous calls of libsecret wait for the Secret Service of the session bus and
+ * have no timeout of their own. On a session bus that knows how to start the service
+ * but where it never comes up (a remote desktop session whose keyring daemon sits on
+ * another bus), each call blocks for the activation timeout of D-Bus, 25 seconds.
+ * So the bus is asked first, with a short timeout; a negative answer is kept for the
+ * life of the process, since the activation it started is still pending on the bus. */
+static bool libsecret_service_reachable()
+{
+	static const gint START_TIMEOUT_MS = 3000;
+	static bool unreachable = false;
+
+	if(unreachable)
+		return false;
+
+	bool reachable = false;
+	GError *error = nullptr;
+	GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &error);
+
+	if(bus)
+	{
+		GVariant *reply = g_dbus_connection_call_sync(
+		            bus, "org.freedesktop.DBus", "/org/freedesktop/DBus",
+		            "org.freedesktop.DBus", "StartServiceByName",
+		            g_variant_new("(su)", "org.freedesktop.secrets", 0u),
+		            G_VARIANT_TYPE("(u)"), G_DBUS_CALL_FLAGS_NONE,
+		            START_TIMEOUT_MS, nullptr, &error );
+		if(reply)
+		{
+			reachable = true;
+			g_variant_unref(reply);
+		}
+		g_object_unref(bus);
+	}
+
+	if(!reachable)
+	{
+		unreachable = true;
+		RsWarn() << __PRETTY_FUNCTION__
+		         << " No Secret Service (keyring) answers on the session bus, the"
+		         << " node password cannot be remembered: "
+		         << (error ? error->message : "no session bus") << std::endl;
+	}
+	if(error)
+		g_error_free(error);
+
+	return reachable;
+}
 #endif
 
 
@@ -317,6 +365,9 @@ bool RsLoginHandler::tryAutoLogin(const RsPeerId& ssl_id,std::string& ssl_passwd
 		return false ;
 	}
 #elif defined(HAS_LIBSECRET)
+	if(!libsecret_service_reachable())
+		return false;
+
 	// do synchronous lookup
 
 #ifdef DEBUG_RSLOGINHANDLER
@@ -546,6 +597,9 @@ bool RsLoginHandler::enableAutoLogin(const RsPeerId& ssl_id,const std::string& s
 		return false ;
 	}
 #elif defined(HAS_LIBSECRET)
+	if(!libsecret_service_reachable())
+		return false;
+
 	// do synchronous store
 
 	GError *error = nullptr;
@@ -735,6 +789,9 @@ bool RsLoginHandler::clearAutoLogin(const RsPeerId& ssl_id)
 		return false ;
 	}
 #elif defined(HAS_LIBSECRET)
+	if(!libsecret_service_reachable())
+		return false;
+
 	// do synchronous clear
 
 	GError *error = nullptr;
