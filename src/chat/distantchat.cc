@@ -102,8 +102,26 @@ bool DistantChatService::handleOutgoingItem(RsChatItem *item)
     // in the tunnel service until it is there. Anything else (a typing notice) is not worth a tunnel.
 
     RsGxsTunnelService::GxsTunnelInfo tinfo ;
+    bool tunnel_known = mGxsTunnels->getTunnelInfo(RsGxsTunnelId(dcpid),tinfo) ;
 
-    if(!mGxsTunnels->getTunnelInfo(RsGxsTunnelId(dcpid),tinfo))
+    // The tunnel service may still hold a contact that cannot bring a tunnel back: one the peer closed, or one made
+    // by a tunnel the peer had dug and that is gone, for which this side asks for nothing. A message would wait in
+    // it for ever. Requesting the tunnel registers this service on that contact, closing it then removes the
+    // contact, and the request below starts a new one that this side digs for.
+
+    if(is_message && tunnel_known && tinfo.tunnel_status != RsGxsTunnelService::RS_GXS_TUNNEL_STATUS_CAN_TALK
+       && (tinfo.is_client_side || tinfo.tunnel_status == RsGxsTunnelService::RS_GXS_TUNNEL_STATUS_REMOTELY_CLOSED))
+    {
+        RsGxsTunnelId stale_id ;
+        uint32_t error_code = 0 ;
+
+        mGxsTunnels->requestSecuredTunnel(to_id,from_id,stale_id,DISTANT_CHAT_GXS_TUNNEL_SERVICE_ID,error_code) ;
+        mGxsTunnels->closeExistingTunnel(RsGxsTunnelId(dcpid),DISTANT_CHAT_GXS_TUNNEL_SERVICE_ID) ;
+
+        tunnel_known = mGxsTunnels->getTunnelInfo(RsGxsTunnelId(dcpid),tinfo) ;
+    }
+
+    if(!tunnel_known)
     {
         if(!is_message)
             return true ;
