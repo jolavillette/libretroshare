@@ -647,7 +647,8 @@ bool RsLoginHandler::enableAutoLogin(const RsPeerId& ssl_id,const std::string& s
 
 	DATA_BLOB DataIn;
 	DATA_BLOB DataEnt;
-	DATA_BLOB DataOut;
+	DATA_BLOB DataOut = { 0, nullptr };
+	bool saved = false;
 	BYTE *pbDataInput = (BYTE *) strdup(ssl_passwd.c_str());
 	DWORD cbDataInput = strlen((char *)pbDataInput)+1;
 	BYTE *pbDataEnt   =(BYTE *)  strdup(entropy.c_str());
@@ -698,10 +699,10 @@ bool RsLoginHandler::enableAutoLogin(const RsPeerId& ssl_id,const std::string& s
 		FILE *fp = RsDirUtil::rs_fopen(getAutologinFileName(ssl_id).c_str(), "wb");
 		if (fp != NULL)
 		{
-			fwrite(DataOut.pbData, 1, DataOut.cbData, fp);
-			fclose(fp);
+			saved = fwrite(DataOut.pbData, 1, DataOut.cbData, fp) == DataOut.cbData;
+			saved = (fclose(fp) == 0) && saved;
 
-			std::cerr << "AutoLogin Data saved: ";
+			std::cerr << (saved ? "AutoLogin Data saved" : "AutoLogin Data could not be written");
 			std::cerr << std::endl;
 		}
 	}
@@ -713,8 +714,9 @@ bool RsLoginHandler::enableAutoLogin(const RsPeerId& ssl_id,const std::string& s
 
 	free(pbDataInput);
 	free(pbDataEnt);
-	LocalFree(DataOut.pbData);
-	return false;
+	/* left unset when the encryption failed */
+	if (DataOut.pbData) LocalFree(DataOut.pbData);
+	return saved;
 #endif
 	/******************************** WINDOWS/UNIX SPECIFIC PART ******************/
 
