@@ -775,12 +775,10 @@ bool RsInit::getAutoLogin(){
 }
 
 void RsInit::setAutoLogin(bool autoLogin){
-	/* Turning auto-login off is the request to forget the saved password. A flag
-	 * that was never on says nothing: the lookup of the password may have failed. */
-	if(autoLogin)
-		rsInitConfig->forgetAutoLogin = false;
-	else if(rsInitConfig->autoLogin)
-		rsInitConfig->forgetAutoLogin = true;
+	/* Turning auto-login off is the request to forget the saved password, also
+	 * when the flag was already off: the lookup of the password may have failed at
+	 * start while a password is saved. A flag left off by the start asks nothing. */
+	rsInitConfig->forgetAutoLogin = !autoLogin;
 
 	rsInitConfig->autoLogin = autoLogin;
 }
