@@ -257,7 +257,8 @@ static bool libsecret_service_reachable(const char *operation)
 		            "org.freedesktop.DBus", "NameHasOwner",
 		            g_variant_new("(s)", SECRETS),
 		            G_VARIANT_TYPE("(b)"), G_DBUS_CALL_FLAGS_NONE,
-		            BUS_TIMEOUT_MS, nullptr, nullptr );
+		            BUS_TIMEOUT_MS, nullptr, &error );
+		const bool busAnswers = (reply != nullptr);
 		if(reply)
 		{
 			gboolean owned = FALSE;
@@ -266,9 +267,12 @@ static bool libsecret_service_reachable(const char *operation)
 			g_variant_unref(reply);
 		}
 
-		if(!reachable && std::chrono::steady_clock::now() < startPendingUntil)
+		/* A bus that does not answer is not asked anything more. */
+		if(reachable || !busAnswers)
+			;
+		else if(std::chrono::steady_clock::now() < startPendingUntil)
 			reason = "the service was asked to start and has not come up";
-		else if(!reachable)
+		else
 		{
 			reply = g_dbus_connection_call_sync(
 			            bus, "org.freedesktop.DBus", "/org/freedesktop/DBus",
