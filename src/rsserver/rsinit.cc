@@ -712,6 +712,11 @@ bool RsInit::LoadCertificates(bool autoLoginNT,LoadCertificateStatus& error_code
 			std::cerr << "RetroShare will AutoLogin next time" << std::endl;
 			rsInitConfig->autoLogin = true ;
 		}
+		else if(rsInitConfig->autoLogin)
+			/* auto-login start: the password just read is stored again */
+			RsWarn() << __PRETTY_FUNCTION__ << " The password of the node could"
+			         << " not be saved again: the next start may ask for it"
+			         << std::endl;
 		else
 			RsErr() << __PRETTY_FUNCTION__ << " The password of the node could"
 			        << " not be saved: no AutoLogin next time" << std::endl;
