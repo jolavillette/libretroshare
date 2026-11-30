@@ -171,6 +171,7 @@ struct RsInitConfig
 		std::string gxs_passwd;
 
 		bool autoLogin;                  /* autoLogin allowed */
+		bool forgetAutoLogin;            /* erase the saved password at exit */
 		bool startMinimised; 		/* Icon or Full Window */
 
 		/* Key Parameters that must be set before
@@ -244,6 +245,7 @@ void RsInit::InitRsConfig()
 	rsInitConfig->inet = std::string("127.0.0.1");
 
 	rsInitConfig->autoLogin      = false; // .
+	rsInitConfig->forgetAutoLogin = false;
 	rsInitConfig->startMinimised = false;
 	rsInitConfig->passwd         = "";
 	rsInitConfig->debugLevel	= PQL_WARNING;
@@ -936,7 +938,16 @@ bool RsInit::getAutoLogin(){
 }
 
 void RsInit::setAutoLogin(bool autoLogin){
+	/* Turning auto-login off is the request to forget the saved password, also
+	 * when the flag was already off: the lookup of the password may have failed at
+	 * start while a password is saved. A flag left off by the start asks nothing. */
+	rsInitConfig->forgetAutoLogin = !autoLogin;
+
 	rsInitConfig->autoLogin = autoLogin;
+}
+
+bool RsInit::autoLoginForgetRequested(){
+	return rsInitConfig->forgetAutoLogin;
 }
 
 /* Setup Hidden Location; */
