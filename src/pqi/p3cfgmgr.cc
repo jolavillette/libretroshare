@@ -26,8 +26,11 @@
 #include "pqi/pqibin.h"
 #include "pqi/pqistore.h"
 #include <errno.h>
+#include <condition_variable>
+#include <deque>
 #include <mutex>
 #include <set>
+#include <thread>
 #include <rsserver/p3face.h>
 #include <util/rsdiscspace.h>
 #include "util/rsstring.h"
@@ -160,12 +163,19 @@ void	p3ConfigMgr::addConfiguration(std::string file, pqiConfig *conf)
 }
 
 
+static void finishConfigFileCommits();
+
 void    p3ConfigMgr::completeConfiguration()
 {
 	saveConfiguration();
 
-	RsStackMutex stack(cfgMtx); /***** LOCK STACK MUTEX ****/
-	mConfigSaveActive = false;
+	{
+		RsStackMutex stack(cfgMtx); /***** LOCK STACK MUTEX ****/
+		mConfigSaveActive = false;
+	}
+
+	// the last saves are on the disk and in place before the program goes on
+	finishConfigFileCommits();
 }
 
 
@@ -176,6 +186,131 @@ namespace {
 // backup, which stays the only good copy until the new one is on the disk.
 std::mutex sBadCurrentMtx;
 std::set<std::string> sBadCurrentFiles;
+
+// Puts the files written by p3Config::saveConfig() in place, on a thread of
+// its own: the flush to the disk that must come before the renames can take a
+// few hundred ms on a hard disk, and the core tick does not wait for it. Until
+// the renames, the previous copy of the file stays the good one.
+class ConfigFileCommitter
+{
+public:
+	struct Commit
+	{
+		std::string newCfg, newSign, cfg, sign;
+	};
+
+	// Never destroyed: its thread can still be waiting when the static
+	// objects are destroyed at exit.
+	static ConfigFileCommitter& instance()
+	{
+		static ConfigFileCommitter* committer = new ConfigFileCommitter;
+		return *committer;
+	}
+
+	// Returns once no commit of this config file is pending, so that its
+	// "_new" files can be written again.
+	void waitIdle(const std::string& cfg)
+	{
+		std::unique_lock<std::mutex> lock(mMtx);
+		mCond.wait(lock, [&]() { return mPending.count(cfg) == 0; });
+	}
+
+	void push(const Commit& c)
+	{
+		std::lock_guard<std::mutex> lock(mMtx);
+
+		// started first: if it cannot start, nothing is left pending
+		if(!mThread.joinable())
+		{
+			mStop = false;
+			mThread = std::thread(&ConfigFileCommitter::run, this);
+		}
+
+		mPending.insert(c.cfg);
+		mQueue.push_back(c);
+		mCond.notify_all();
+	}
+
+	// Returns once every pending commit is done, and ends the thread.
+	void drainAndStop()
+	{
+		{
+			std::unique_lock<std::mutex> lock(mMtx);
+			mCond.wait(lock, [&]() { return mPending.empty(); });
+			mStop = true;
+			mCond.notify_all();
+		}
+		if(mThread.joinable())
+			mThread.join();
+	}
+
+private:
+	void run()
+	{
+		std::unique_lock<std::mutex> lock(mMtx);
+
+		for(;;)
+		{
+			mCond.wait(lock, [&]() { return mStop || !mQueue.empty(); });
+
+			if(mQueue.empty())
+				return;
+
+			Commit c = mQueue.front();
+			mQueue.pop_front();
+
+			lock.unlock();
+			commit(c);
+			lock.lock();
+
+			mPending.erase(c.cfg);
+			mCond.notify_all();
+		}
+	}
+
+	static void commit(const Commit& c)
+	{
+		// On the disk before the renames: a rename can reach the disk before
+		// the data of the file it names.
+		if(!RsDirUtil::syncFileToDisk(c.newCfg) || !RsDirUtil::syncFileToDisk(c.newSign))
+			RsWarn() << "Could not flush " << c.newCfg << " to the disk";
+
+		bool currentIsBad;
+		{
+			std::lock_guard<std::mutex> lock(sBadCurrentMtx);
+			currentIsBad = sBadCurrentFiles.count(c.cfg) > 0;
+		}
+
+		if(currentIsBad)
+		{
+			// keep the backup, which loaded, and drop the copy that did not
+			if(RsDirUtil::fileExists(c.cfg)) RsDirUtil::removeFile(c.cfg);
+			if(RsDirUtil::fileExists(c.sign)) RsDirUtil::removeFile(c.sign);
+		}
+		else if( (RsDirUtil::fileExists(c.cfg) && !RsDirUtil::renameFile(c.cfg, c.cfg + ".tmp")) ||
+		         (RsDirUtil::fileExists(c.sign) && !RsDirUtil::renameFile(c.sign, c.sign + ".tmp")) )
+		{
+			RsErr() << "Failed to rename " << c.cfg << " and its signature to .tmp: " << c.newCfg << " not used";
+			return;
+		}
+
+		if(!RsDirUtil::renameFile(c.newCfg, c.cfg) || !RsDirUtil::renameFile(c.newSign, c.sign))
+		{
+			RsErr() << "Failed to rename " << c.newCfg << " to " << c.cfg;
+			return;
+		}
+
+		std::lock_guard<std::mutex> lock(sBadCurrentMtx);
+		sBadCurrentFiles.erase(c.cfg);
+	}
+
+	std::mutex mMtx;
+	std::condition_variable mCond;
+	std::deque<Commit> mQueue;
+	std::set<std::string> mPending;
+	std::thread mThread;
+	bool mStop = false;
+};
 }
 
 p3Config::p3Config()
@@ -324,8 +459,17 @@ bool p3Config::saveConfiguration()
 		return saveConfig();
 }
 
+static void finishConfigFileCommits()
+{
+	ConfigFileCommitter::instance().drainAndStop();
+}
+
 bool p3Config::saveConfig()
 {
+	// The previous save of this file can still be on its way to the disk: its
+	// "_new" files are not written again before it is in place.
+	ConfigFileCommitter::instance().waitIdle(Filename());
+
 	bool cleanup = true;
 	std::list<RsItem *> toSave;
 	saveList(cleanup, toSave); // a service can keep its data locked until saveDone()
@@ -334,9 +478,6 @@ bool p3Config::saveConfig()
 	// temporarily append new to files as these will replace current configuration
 	std::string newCfgFname = Filename() + "_new";
 	std::string newSignFname = Filename() + ".sgn" + "_new";
-
-	std::string tmpCfgFname = Filename() + ".tmp";
-	std::string tmpSignFname = Filename() + ".sgn" + ".tmp";
 
 	std::string cfgFname = Filename();
 	std::string signFname = Filename() + ".sgn";
@@ -366,8 +507,7 @@ bool p3Config::saveConfig()
             strHash = cfg_bio->gethash();
         }
 
-        // The items are written: the service's data is unlocked before the
-        // flush to the disk below, which can take a few hundred ms.
+        // The items are written: the service's data can be unlocked.
         saveDone();
         done = true;
 
@@ -383,45 +523,11 @@ bool p3Config::saveConfig()
         if(!signbio.writetofile(newSignFname.c_str()))
             throw std::runtime_error("(EE) Error while writing to signature file " + newSignFname + ": file dropped!!");
 
-        // On the disk before the renames: a rename can reach the disk before
-        // the data of the file it names.
-        if(!RsDirUtil::syncFileToDisk(newCfgFname) || !RsDirUtil::syncFileToDisk(newSignFname))
-            RsWarn() << "Could not flush " << newCfgFname << " to the disk";
-
-        bool currentIsBad;
-        {
-            std::lock_guard<std::mutex> lock(sBadCurrentMtx);
-            currentIsBad = sBadCurrentFiles.count(cfgFname) > 0;
-        }
-
-        if(currentIsBad)
-        {
-            // keep the backup, which loaded, and drop the copy that did not
-            if(RsDirUtil::fileExists(cfgFname)) RsDirUtil::removeFile(cfgFname);
-            if(RsDirUtil::fileExists(signFname)) RsDirUtil::removeFile(signFname);
-        }
-        else
-        {
-            // now rewrite current files to temp files
-            // rename back-up to current file
-            if(RsDirUtil::fileExists(cfgFname) && !RsDirUtil::renameFile(cfgFname, tmpCfgFname))
-                throw std::runtime_error("p3Config::backedUpFileSave() Failed to rename backup meta files: " + cfgFname + " to " + tmpCfgFname);
-            if(RsDirUtil::fileExists(signFname) && !RsDirUtil::renameFile(signFname, tmpSignFname))
-                throw std::runtime_error("p3Config::backedUpFileSave() Failed to rename backup meta files: " + signFname + " to " + tmpSignFname);
-        }
-
-        // now rewrite current files to temp files; rename back-up to current file
-
-        if(!RsDirUtil::renameFile(newCfgFname, cfgFname))
-            throw std::runtime_error("p3Config::backedUpFileSave() Failed to rename backup meta files: " + newCfgFname + " to " + cfgFname);
-        if(!RsDirUtil::renameFile(newSignFname, signFname))
-            throw std::runtime_error("p3Config::backedUpFileSave() Failed to rename backup meta files: " + newSignFname + " to " + signFname);
+        // The flush to the disk and the renames are done by ConfigFileCommitter
+        ConfigFileCommitter::instance().push({newCfgFname, newSignFname, cfgFname, signFname});
 
         setHash(strHash);
         ok = true;
-
-        std::lock_guard<std::mutex> lock(sBadCurrentMtx);
-        sBadCurrentFiles.erase(cfgFname);
     }
     catch (std::runtime_error& e)
     {
