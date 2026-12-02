@@ -34,7 +34,7 @@ mark_as_advanced(FETCH_sam3_GIT_TAG)
 if(NOT FETCH_sam3_GIT_TAG)
 	# A commit, not a branch: everybody builds the same sources, and git does
 	# not go back to the network once they are there.
-	# RetroShare's libsam3 submodule (i2p/libsam3 pull request 30).
+	# RetroShare's libsam3 submodule.
 	set(FETCH_sam3_GIT_TAG
 		412ab6e7ea9a3ca69dc7fed8ae67f025b4f922f5
 	)
@@ -69,12 +69,8 @@ if(FETCH_sam3_SOURCE_DIR)
 			"${FETCH_sam3_SOURCE_DIR}" <SOURCE_DIR>
 	)
 else()
-	# The pinned commit is the head of i2p/libsam3 pull request 30, which is on
-	# no branch of i2p/libsam3: a clone of that repository does not have it.
-	# Fetch it from the repository where it is on a branch
-	# (fix/cross-platform-and-security). Back to i2p/libsam3 once it is merged.
 	set(sam3_external_SOURCE
-		GIT_REPOSITORY "https://github.com/jolavillette/libsam3.git"
+		GIT_REPOSITORY "https://github.com/i2p/libsam3.git"
 		GIT_TAG ${FETCH_sam3_GIT_TAG}
 		GIT_PROGRESS TRUE
 	)
