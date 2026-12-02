@@ -841,11 +841,12 @@ if(RS_BRODCAST_DISCOVERY)
 			${PROJECT_NAME} PRIVATE "${UDP_DISCOVERY_DEVEL_DIR}" )
 	else()
 		rs_fetch_fallback_guard(udp-discovery-cpp)
+		# Same commit as the supportlibs/udp-discovery-cpp submodule: peers on
+		# the local network only find each other with the same protocol.
 		FetchContent_Declare(
 			udp-discovery-cpp
-			GIT_REPOSITORY "https://github.com/truvorskameikin/udp-discovery-cpp.git"
-			GIT_TAG "origin/master"
-			GIT_SHALLOW TRUE
+			GIT_REPOSITORY "https://github.com/jolavillette/udp-discovery-cpp.git"
+			GIT_TAG 437786ad13b98be829505afd5a679ebca8c032ae
 			GIT_PROGRESS TRUE
 			TIMEOUT 10
 		)
