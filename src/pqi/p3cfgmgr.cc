@@ -26,6 +26,8 @@
 #include "pqi/pqibin.h"
 #include "pqi/pqistore.h"
 #include <errno.h>
+#include <mutex>
+#include <set>
 #include <rsserver/p3face.h>
 #include <util/rsdiscspace.h>
 #include "util/rsstring.h"
@@ -168,6 +170,14 @@ void    p3ConfigMgr::completeConfiguration()
 
 
 
+namespace {
+// Config files whose current copy failed to load while the backup (.tmp)
+// loaded. At their next save the bad copy is removed, not renamed over the
+// backup, which stays the only good copy until the new one is on the disk.
+std::mutex sBadCurrentMtx;
+std::set<std::string> sBadCurrentFiles;
+}
+
 p3Config::p3Config()
 	:pqiConfig()
 {
@@ -233,7 +243,11 @@ bool p3Config::loadConfig()
 			pass = false;
 		}
 		else
+		{
 			pass = true;
+			std::lock_guard<std::mutex> lock(sBadCurrentMtx);
+			sBadCurrentFiles.insert(cfgFname);
+		}
 	}
 
 
@@ -314,7 +328,8 @@ bool p3Config::saveConfig()
 {
 	bool cleanup = true;
 	std::list<RsItem *> toSave;
-	saveList(cleanup, toSave);
+	saveList(cleanup, toSave); // a service can keep its data locked until saveDone()
+	bool done = false;
 
 	// temporarily append new to files as these will replace current configuration
 	std::string newCfgFname = Filename() + "_new";
@@ -351,6 +366,11 @@ bool p3Config::saveConfig()
             strHash = cfg_bio->gethash();
         }
 
+        // The items are written: the service's data is unlocked before the
+        // flush to the disk below, which can take a few hundred ms.
+        saveDone();
+        done = true;
+
         /* sign data */
         std::string signature;
 
@@ -358,19 +378,37 @@ bool p3Config::saveConfig()
             throw std::runtime_error("(EE) Error while signing config file " + Filename() + ": file dropped!!");
 
         /* write signature to configuration */
-        BinMemInterface *signbio = new BinMemInterface(signature.c_str(), signature.length(), BIN_FLAGS_READABLE);
+        BinMemInterface signbio(signature.c_str(), signature.length(), BIN_FLAGS_READABLE);
 
-        if(!signbio->writetofile(newSignFname.c_str()))
+        if(!signbio.writetofile(newSignFname.c_str()))
             throw std::runtime_error("(EE) Error while writing to signature file " + newSignFname + ": file dropped!!");
 
-        delete signbio;
+        // On the disk before the renames: a rename can reach the disk before
+        // the data of the file it names.
+        if(!RsDirUtil::syncFileToDisk(newCfgFname) || !RsDirUtil::syncFileToDisk(newSignFname))
+            RsWarn() << "Could not flush " << newCfgFname << " to the disk";
 
-        // now rewrite current files to temp files
-        // rename back-up to current file
-        if(RsDirUtil::fileExists(cfgFname) && !RsDirUtil::renameFile(cfgFname, tmpCfgFname))
-            throw std::runtime_error("p3Config::backedUpFileSave() Failed to rename backup meta files: " + cfgFname + " to " + tmpCfgFname);
-        if(RsDirUtil::fileExists(signFname) && !RsDirUtil::renameFile(signFname, tmpSignFname))
-            throw std::runtime_error("p3Config::backedUpFileSave() Failed to rename backup meta files: " + signFname + " to " + tmpSignFname);
+        bool currentIsBad;
+        {
+            std::lock_guard<std::mutex> lock(sBadCurrentMtx);
+            currentIsBad = sBadCurrentFiles.count(cfgFname) > 0;
+        }
+
+        if(currentIsBad)
+        {
+            // keep the backup, which loaded, and drop the copy that did not
+            if(RsDirUtil::fileExists(cfgFname)) RsDirUtil::removeFile(cfgFname);
+            if(RsDirUtil::fileExists(signFname)) RsDirUtil::removeFile(signFname);
+        }
+        else
+        {
+            // now rewrite current files to temp files
+            // rename back-up to current file
+            if(RsDirUtil::fileExists(cfgFname) && !RsDirUtil::renameFile(cfgFname, tmpCfgFname))
+                throw std::runtime_error("p3Config::backedUpFileSave() Failed to rename backup meta files: " + cfgFname + " to " + tmpCfgFname);
+            if(RsDirUtil::fileExists(signFname) && !RsDirUtil::renameFile(signFname, tmpSignFname))
+                throw std::runtime_error("p3Config::backedUpFileSave() Failed to rename backup meta files: " + signFname + " to " + tmpSignFname);
+        }
 
         // now rewrite current files to temp files; rename back-up to current file
 
@@ -381,6 +419,9 @@ bool p3Config::saveConfig()
 
         setHash(strHash);
         ok = true;
+
+        std::lock_guard<std::mutex> lock(sBadCurrentMtx);
+        sBadCurrentFiles.erase(cfgFname);
     }
     catch (std::runtime_error& e)
     {
@@ -388,7 +429,8 @@ bool p3Config::saveConfig()
         ok = false;
     }
 
-    saveDone(); // callback to inherited class to unlock any Mutexes protecting saveList() data
+    if(!done)
+        saveDone(); // callback to inherited class to unlock any Mutexes protecting saveList() data
     return ok;
 }
 
