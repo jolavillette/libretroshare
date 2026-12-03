@@ -112,48 +112,33 @@ class RsStackMutex
 {
 public:
 
-	explicit RsStackMutex(RsMutex& mtx): mMtx(mtx)
+#ifdef RS_MUTEX_DEBUG
+	/* RS_STACK_MUTEX passes its own site. A lock taken without it (RsStackMutex stack(mtx), about half of the
+	 * library's locks) gets its caller's site from the compiler, so its waits and holds are timed and named too. */
+	explicit RsStackMutex(RsMutex& mtx, const char* function_name = __builtin_FUNCTION(),
+	                      const char* file_name = __builtin_FILE(), int lineno = __builtin_LINE())
+	  : mMtx(mtx), _function_name(function_name), _file_name(file_name), _lineno(lineno)
 	{
-		mMtx.lock();
-#ifdef RS_MUTEX_DEBUG
-		double ts = getCurrentTS();
-		_time_stamp = ts;
-		_lineno = 0;
-		_function_name = "[no info]";
-		_file_name = "";
-		setHolder();
-#endif
-	}
-
-	RsStackMutex(RsMutex &mtx, const char *function_name, const char *file_name,
-	             int lineno) : mMtx(mtx)
-#ifdef RS_MUTEX_DEBUG
-	  , _function_name(function_name), _file_name(file_name), _lineno(lineno)
-#endif
-	{
-#ifdef RS_MUTEX_DEBUG
-		double ts = getCurrentTS();
-		_time_stamp = ts;
+		_time_stamp = getCurrentTS();
 		pthread_t owner = mMtx.owner();
 		const char* holderFunction = mMtx._holder_function;
 		const char* holderFile = mMtx._holder_file;
 		int holderLine = mMtx._holder_line;
-#else
-		// remove unused parameter warnings
-		(void) function_name; (void) file_name; (void) lineno;
-#endif
 
 		mMtx.lock();
 
-#ifdef RS_MUTEX_DEBUG
-		ts = getCurrentTS();
-
+		double ts = getCurrentTS();
 		if(ts - _time_stamp > 1.0)
 			logWait(ts - _time_stamp, owner, holderFunction, holderFile, holderLine);
-		_time_stamp = ts ;	// This is to re-init the locking time without accounting for how much we waited.
+		_time_stamp = ts; // the hold is timed from here, without the wait
 		setHolder();
-#endif
 	}
+#else
+	explicit RsStackMutex(RsMutex& mtx): mMtx(mtx) { mMtx.lock(); }
+
+	RsStackMutex(RsMutex& mtx, const char* /*function_name*/, const char* /*file_name*/, int /*lineno*/)
+	  : mMtx(mtx) { mMtx.lock(); }
+#endif
 
 	~RsStackMutex()
 	{

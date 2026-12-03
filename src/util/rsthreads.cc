@@ -321,7 +321,7 @@ void RsStackMutex::logWait(double waited, pthread_t owner, const char* holderFun
 	RsWarn() << "Mutex " << static_cast<const void*>(&mMtx) << " \"" << mMtx.name() << "\" waited for " << waited
 	         << " seconds in thread " << pthread_self() << " in " << _function_name << " in file " << _file_name
 	         << ":" << _lineno << "; held when the wait began by thread " << owner << " in "
-	         << (holderFunction ? holderFunction : "[not an RS_STACK_MUTEX]") << " in file "
+	         << (holderFunction ? holderFunction : "[no site recorded]") << " in file "
 	         << (holderFile ? holderFile : "") << ":" << holderLine;
 }
 
