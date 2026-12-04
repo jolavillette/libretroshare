@@ -282,6 +282,17 @@ void p3DistantRooms::periodic(uint64_t now)
 	}
 }
 
+std::string p3DistantRooms::nameIn(const Room& room, const RsGxsId& id) const
+{
+	std::string name = room.state.nameOf(id);
+	if(name.empty())
+	{
+		RsIdentityDetails details;
+		if(mIdentity->getIdDetails(id, details)) name = details.mNickname;
+	}
+	return name;
+}
+
 uint64_t p3DistantRooms::helloPeriodMs() const
 {
 	return std::max<uint64_t>(1000, HELLO_PERIOD_MS/mTimeScale);
@@ -350,6 +361,13 @@ bool p3DistantRooms::makeEvent(Room& room, RsDistantRoomEventItem& ev, std::vect
 	ev.mSendTime = static_cast<uint64_t>(time(nullptr));
 	if(ev.mKind != Kind::CREATE && ev.mPrev.empty())
 		ev.mPrev.push_back(room.state.lastHash());
+	// Every event but CREATE carries its author's nickname, so that members
+	// who do not know the identity can name it.
+	if(ev.mKind != Kind::CREATE && ev.mName.empty())
+	{
+		RsIdentityDetails details;
+		if(mIdentity->getIdDetails(room.ownId, details)) ev.mName = details.mNickname;
+	}
 
 	if(!sign(&ev, ev.mSignature, room.ownId)) return false;
 	bytes = RsDistantRoomCodec::toBytes(&ev);
@@ -897,9 +915,16 @@ bool p3DistantRooms::getRoomMessages(
 	if(!room) return false;
 
 	messages.clear();
+	std::map<RsGxsId, std::string> names;
 	for(const StoredMsg& m : room->messages)
 		if(m.msg.mRecvTime > sinceRecvTimeMs)
+		{
 			messages.push_back(m.msg);
+			auto n = names.find(m.msg.mAuthor);
+			if(n == names.end())
+				n = names.emplace(m.msg.mAuthor, nameIn(*room, m.msg.mAuthor)).first;
+			messages.back().mAuthorName = n->second;
+		}
 	return true;
 }
 
@@ -942,6 +967,7 @@ bool p3DistantRooms::getRoomInfo(const RsDistantRoomId& roomId, RsDistantRoomInf
 		dm.mRole = m.second.role;
 		dm.mReachable = room->isConductor
 		        && (m.first == room->ownId || mRouter->reachable(roomId, m.first));
+		dm.mName = nameIn(*room, m.first);
 		info.mMembers.push_back(dm);
 	}
 	return true;

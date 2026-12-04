@@ -63,6 +63,7 @@ public:
 		RsTlvPublicRSAKey key;
 		bool hasKey = false;
 		uint64_t joinedAtMs = 0;	/// when its JOIN (or CREATE) was accepted here
+		std::string name;			/// nickname signed in its last event but CREATE
 	};
 
 	explicit DistantRoomState(const RsDistantRoomId& roomId) : mRoomId(roomId) {}
@@ -95,6 +96,8 @@ public:
 	const RsGxsId& conductorId() const { return mConductorId; }
 	const RsTlvPublicRSAKey& conductorKey() const { return mConductorKey; }
 	const std::map<RsGxsId, Member>& members() const { return mMembers; }
+	/// nickname a member signed in its last event but CREATE; empty if none
+	std::string nameOf(const RsGxsId& id) const;
 	RsDistantRoomRole roleOf(const RsGxsId& id) const;
 	bool isMember(const RsGxsId& id) const { return roleOf(id) != RsDistantRoomRole::NONE; }
 	bool isInvited(const RsGxsId& id) const { return mInvites.count(id) > 0; }
