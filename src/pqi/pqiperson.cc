@@ -27,6 +27,9 @@
 #include "util/rsstring.h"
 #include "retroshare/rspeers.h"
 
+#include <map>
+#include <mutex>
+
 static struct RsLog::logInfo pqipersonzoneInfo = {RsLog::Default, "pqiperson"};
 #define pqipersonzone &pqipersonzoneInfo
 
@@ -54,6 +57,20 @@ pqiperson::~pqiperson()
 }
 
 int pqiperson::SendItem(RsItem *i,uint32_t& serialized_size)
+{
+	// Read now: the streamer owns the item once it has it.
+	const uint16_t service = i->PacketService();
+	const uint8_t subtype = i->PacketSubType();
+
+	int sent = sendToActive(i, serialized_size);
+
+	// Outside mPersonMtx: MobileLink takes its own mutex.
+	if(sent) pqipg->noteOutgoing(PeerId(), service, subtype, serialized_size);
+
+	return sent;
+}
+
+int pqiperson::sendToActive(RsItem *i,uint32_t& serialized_size)
 {
 	RS_STACK_MUTEX(mPersonMtx);
 
@@ -104,6 +121,10 @@ bool pqiperson::RecvItem(RsItem *item)
 	std::cerr << "pqiperson::RecvItem()" << std::endl;
 #endif
 
+	RsRawItem* raw = dynamic_cast<RsRawItem*>(item);
+	pqipg->noteIncoming( PeerId(), item->PacketService(),
+	                     item->PacketSubType(), raw ? raw->getRawLength() : 0 );
+
 	return pqipg->recvItem((RsRawItem *) item);
 }
 
@@ -134,6 +155,12 @@ int	pqiperson::tick()
 {
 	int activeTick = 0;
 
+	// A phone in background and its home stay silent much longer than the
+	// heartbeat allows (MobileLink).
+	rstime_t tolerance = pqipg ? pqipg->silenceTolerance(PeerId()) : 0;
+	rstime_t heartbeatTimeout = tolerance ? tolerance : HEARTBEAT_REPEAT_TIME * 20;
+	rstime_t incomingTimeout = tolerance ? tolerance : 60;
+
 	{
 		RS_STACK_MUTEX(mPersonMtx);
 
@@ -149,7 +176,7 @@ int	pqiperson::tick()
 #endif
         
 		//if lastHeartbeatReceived is 0, it might be not activated so don't do a net reset.
-		if ( active  && time(NULL)  > lastHeartbeatReceived + HEARTBEAT_REPEAT_TIME * 20)
+		if ( active  && time(NULL)  > lastHeartbeatReceived + heartbeatTimeout)
 		{
 			int ageLastIncoming = time(NULL) - activepqi->getLastIncomingTS();
 
@@ -161,9 +188,9 @@ int	pqiperson::tick()
 					  << "secs ago" << std::endl;
 #endif
 	
-			if (ageLastIncoming > 60) // Check timeout
+			if (ageLastIncoming > incomingTimeout) // Check timeout
 			{
-				std::cerr << "pqiperson::tick() " << PeerId().toStdString() << " No Heartbeat & No Packets for 60 secs -> assume dead." << std::endl;
+				std::cerr << "pqiperson::tick() " << PeerId().toStdString() << " No Heartbeat & No Packets for " << incomingTimeout << " secs -> assume dead." << std::endl;
 				this->reset_locked();
 			}
 	
@@ -579,6 +606,31 @@ int	pqiperson::connect(uint32_t type, const sockaddr_storage &raddr,
 	return 1;
 }
 
+/// Debug probe, util/rssocketcensus.cc.
+bool rsSocketCensusOn();
+
+/// Debug probe (bugs.md #1), once a minute per friend: is the link seen as
+/// active when its counters are asked for, and what do they say.
+static void probeRates(
+        const RsPeerId& peer, bool active, const void* pqi,
+        const RsBwRates& rates )
+{
+	if(!rsSocketCensusOn()) return;
+	static std::mutex probeMtx;
+	static std::map<RsPeerId, rstime_t> lastProbe;
+	const rstime_t now = time(nullptr);
+	{
+		std::lock_guard<std::mutex> lock(probeMtx);
+		rstime_t& last(lastProbe[peer]);
+		if(now < last + 60) return;
+		last = now;
+	}
+	RsInfo() << "Socket census: rates of " << peer << " active " << active
+	         << " pqi " << pqi << " total in " << rates.mTotalIn << " B out "
+	         << rates.mTotalOut << " B, rate in " << rates.mRateIn << " out "
+	         << rates.mRateOut << " kB/s";
+}
+
 void pqiperson::getRates(RsBwRates &rates)
 {
 	RS_STACK_MUTEX(mPersonMtx);
@@ -586,11 +638,13 @@ void pqiperson::getRates(RsBwRates &rates)
 	/* Check if the peer connection is established and active */
 	if ((!active) || (activepqi == NULL))
 	{
+		probeRates(PeerId(), active, activepqi, rates);
 		return;
 	}
 
 	/* Forward the request to the active streamer (pqiconnect) */
 	activepqi->getRates(rates);
+	probeRates(PeerId(), active, activepqi, rates);
 
 	/* Clean debug message for the relay layer */
 	//RsDbg() << "OUTQUEUEBYTES [Person] Peer: " << PeerId() << " | Relaying rate request";

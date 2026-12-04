@@ -26,9 +26,13 @@
 #include "util/rsnet.h"
 
 #include "services/p3bwctrl.h"
+#include "services/p3mobilelink.h"
 #include "rsitems/rsbwctrlitems.h"
 
 #include <sys/time.h>
+
+/// Debug probe, util/rssocketcensus.cc.
+bool rsSocketCensusOn();
 
 /****
  * #define DEBUG_BWCTRL		1
@@ -114,6 +118,16 @@ bool p3BandwidthControl::checkAvailableBandwidth()
 	//RsDbg() << "OUTQUEUEBYTES [p3bwctrl] checkAvailableBandwidth: triggering ExtractRates";
 
 	mPg->ExtractRates(rateMap, total);
+
+	// Debug probe (bugs.md #1), once a minute: what the connections gave.
+	{
+		static int probeCount = 0;
+		if(rsSocketCensusOn() && ++probeCount % 12 == 1)
+			RsInfo() << "Socket census: bandwidth check " << rateMap.size()
+			         << " connections, total in " << total.mTotalIn
+			         << " B out " << total.mTotalOut << " B, rate in "
+			         << total.mRateIn << " out " << total.mRateOut << " kB/s";
+	}
 	std::map<RsPeerId, RsBwRates>::iterator it;
 	std::map<RsPeerId, BwCtrlData>::iterator bit;
 
@@ -177,6 +191,11 @@ bool p3BandwidthControl::checkAvailableBandwidth()
 			// save value sent,
 			bit->second.mAllocated = ALLOC_FACTOR * 1000.0 * it->second.mMaxRateIn;
 			bit->second.mLastSend = now;
+
+			// None between a phone in background and its home (MobileLink):
+			// the last allowance stands.
+			if(mMobileLink && mMobileLink->isQuietLink(bit->first))
+				continue;
 
 			RsBwCtrlAllowedItem *item = new RsBwCtrlAllowedItem();
 			item->PeerId(bit->first);

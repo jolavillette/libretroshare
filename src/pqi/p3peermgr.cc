@@ -82,6 +82,7 @@ static const std::string kConfigKeyProxyServerIpAddrTor = "PROXY_SERVER_IPADDR";
 static const std::string kConfigKeyProxyServerPortTor = "PROXY_SERVER_PORT";
 static const std::string kConfigKeyProxyServerIpAddrI2P = "PROXY_SERVER_IPADDR_I2P";
 static const std::string kConfigKeyProxyServerPortI2P = "PROXY_SERVER_PORT_I2P";
+static const std::string kConfigKeyNoDialNode = "NO_DIAL_NODE"; // one pair per node
 
 void  printConnectState(std::ostream &out, peerState &peer);
 
@@ -337,6 +338,54 @@ void p3PeerMgrIMPL::tick()
 const RsPeerId& p3PeerMgrIMPL::getOwnId()
 {
     return AuthSSL::getAuthSSL()->OwnId();
+}
+
+bool p3PeerMgrIMPL::addToNoDialList(const RsPeerId& sslId)
+{
+	{
+		RS_STACK_MUTEX(mPeerMtx);
+
+		if(mFriendList.find(sslId) == mFriendList.end()) return false;
+		if(!mNoDialList.insert(sslId).second) return true;
+	}
+
+	IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
+	mNetMgr->netAssistFriend(sslId, false);
+	return true;
+}
+
+bool p3PeerMgrIMPL::removeFromNoDialList(const RsPeerId& sslId)
+{
+	bool dhtVisible = false;
+	{
+		RS_STACK_MUTEX(mPeerMtx);
+
+		if(!mNoDialList.erase(sslId)) return false;
+
+		auto it = mFriendList.find(sslId);
+		dhtVisible = it != mFriendList.end() && it->second.vs_dht != RS_VS_DHT_OFF;
+	}
+
+	IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
+
+	if(!mLinkMgr->isOnline(sslId))
+	{
+		if(dhtVisible) mNetMgr->netAssistFriend(sslId, true);
+		mLinkMgr->retryConnect(sslId);
+	}
+	return true;
+}
+
+bool p3PeerMgrIMPL::isInNoDialList(const RsPeerId& sslId)
+{
+	RS_STACK_MUTEX(mPeerMtx);
+	return mNoDialList.find(sslId) != mNoDialList.end();
+}
+
+void p3PeerMgrIMPL::getNoDialList(std::set<RsPeerId>& sslIds)
+{
+	RS_STACK_MUTEX(mPeerMtx);
+	sslIds = mNoDialList;
 }
 
 
@@ -1160,6 +1209,11 @@ bool p3PeerMgrIMPL::addSslOnlyFriend( const RsPeerId& sslId, const RsPgpId& pgp_
 	pstate.gpg_id = pgp_id;
 	pstate.id = sslId;
 
+	/* Like addFriend() (p3Peers passes "now"), stamp a new friend with the time
+	 * it was added. Otherwise lastcontact stays 0 until the first successful
+	 * connection and the GUI shows 1970-01-01 as "last contact". */
+	if(!alreadySslFriend) pstate.lastcontact = time(nullptr);
+
 	/* At this point if we got info about the peer just update with the new
 	 * values. */
 	if(!dt.name.empty())     pstate.name = dt.name;
@@ -1190,8 +1244,8 @@ bool p3PeerMgrIMPL::addSslOnlyFriend( const RsPeerId& sslId, const RsPgpId& pgp_
 		 * exist yet. This is essential: addSslOnlyFriend() is the entry point
 		 * used by short invites (webui, mobile, QR code...) and, unlike
 		 * addFriend(), it would otherwise leave mFriendsPermissionFlags without
-		 * an entry for this friend. Later on, gossip discovery and loadList call
-		 * addFriend() with the RS_NODE_PERM_ALL "keep the existing flags" mask,
+		 * an entry for this friend. Later on, loadList calls addFriend() with
+		 * the RS_NODE_PERM_ALL "keep the existing flags" mask,
 		 * relying on the per-friend entry to reduce it (service_flags &= entry).
 		 * With no entry that mask is written verbatim, silently granting the peer
 		 * DIRECT_DL | ALLOW_PUSH | REQUIRE_WL. Registering RS_NODE_PERM_NONE here
@@ -2398,6 +2452,13 @@ bool p3PeerMgrIMPL::saveList(bool &cleanup, std::list<RsItem *>& saveData)
 	kv.value = sockaddr_storage_porttostring(proxy_addr_i2p);
 	vitem->tlvkvs.pairs.push_back(kv) ;
 
+	for(const RsPeerId& id : mNoDialList)
+	{
+		kv.key = kConfigKeyNoDialNode;
+		kv.value = id.toStdString();
+		vitem->tlvkvs.pairs.push_back(kv) ;
+	}
+
 	saveData.push_back(vitem);
 
 	/* save groups */
@@ -2637,6 +2698,11 @@ bool  p3PeerMgrIMPL::loadList(std::list<RsItem *>& load)
 				    std::cerr << std::endl ;
 #endif
 			    }
+			    else if (kit->key == kConfigKeyNoDialNode)
+			    {
+				    RsPeerId id(kit->value);
+				    if(!id.isNull()) mNoDialList.insert(id);
+			    }
 			    else if (kit->key == kConfigKeyProxyServerPortI2P)
 			    {
                     uint16_t p = atoi(kit->value.c_str());
@@ -2671,6 +2737,15 @@ bool  p3PeerMgrIMPL::loadList(std::list<RsItem *>& load)
             info.id      = gitem2->id ;
             info.name    = gitem2->name ;
             info.flag    = gitem2->flag ;
+
+            // Node groups only make sense for friends. Older GUIs let the own profile be added by mistake and
+            // then offered no way to remove it from the friend list, so drop it here and re-save.
+            if(info.peerIds.erase(mOwnState.gpg_id) > 0)
+            {
+                RsWarn() << "Removed own PGP profile " << mOwnState.gpg_id << " from node group \"" << info.name
+                         << "\" (" << info.id << "): the own profile cannot be a group member." ;
+                IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_OFTEN);
+            }
 
             std::cerr << "(II) Loaded group in new format. ID = " << info.id << std::endl;
             groupList[info.id] = info ;
@@ -2741,6 +2816,13 @@ bool  p3PeerMgrIMPL::loadList(std::list<RsItem *>& load)
                 }
         }
     }
+
+    // The nodes were added, and their DHT search started, before this list
+    // was read.
+    std::set<RsPeerId> noDial;
+    getNoDialList(noDial);
+    for(const RsPeerId& id : noDial)
+	    mNetMgr->netAssistFriend(id, false);
 
     // If we are hidden - don't want ExtAddrFinder - ever!
     if (isHidden())
@@ -2998,6 +3080,15 @@ bool p3PeerMgrIMPL::assignPeersToGroup(const RsNodeGroupId &groupId, const std::
 
                     if (assign)
                     {
+                        // The own profile is not a friend and must never become a group member: the friend
+                        // list cannot display it, so the user would have no way to undo the assignment.
+                        if (*peerIt == mOwnState.gpg_id)
+                        {
+                            RsWarn() << "Refusing to add own PGP profile " << *peerIt << " to node group \""
+                                     << groupItem.name << "\" (" << groupItem.id << ")." ;
+                            continue;
+                        }
+
                         groupItem.peerIds.insert(*peerIt);
                         changed = true;
                     }
