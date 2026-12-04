@@ -34,6 +34,7 @@
 #include <rsserver/p3face.h>
 #include <util/rsdiscspace.h>
 #include "util/rsstring.h"
+#include "util/rssteptimer.h"
 
 #include "rsitems/rsconfigitems.h"
 
@@ -105,6 +106,7 @@ void p3ConfigMgr::loadConfig()
 {
 	std::list<pqiConfig *>::iterator cit;
 	RsFileHash dummyHash ;
+	RsStepTimer timer("LOGIN-TIMING config");
 	for (cit = mConfigs.begin(); cit != mConfigs.end(); ++cit)
 	{
 #ifdef CONFIG_DEBUG
@@ -114,6 +116,7 @@ void p3ConfigMgr::loadConfig()
 #endif
 
 		(*cit)->loadConfiguration(dummyHash);
+		timer.step((*cit)->Filename());
 
 		/* force config to NOT CHANGED */
         (*cit)->resetChanges();
