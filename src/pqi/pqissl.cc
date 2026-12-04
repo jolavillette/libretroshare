@@ -77,6 +77,19 @@ static const int PQISSL_SSL_CONNECT_TIMEOUT = 30;
 static const rstime_t PQISSL_EARLY_CLOSE_WINDOW = 30;
 /* Consecutive early closes before the peer is reported as refusing us. */
 static const uint32_t PQISSL_EARLY_CLOSE_THRESHOLD = 3;
+/* A link we dial over TLS 1.3 waits this long after the handshake for the
+ * peer's first byte (see pqissl::waitPeerAcceptance_locked()). */
+static const rstime_t PQISSL_PEER_ACCEPT_TIMEOUT = 30;
+
+/* Alert reasons in the OpenSSL error queue are SSL_AD_REASON_OFFSET + the
+ * alert number. */
+static bool isTlsAlert(unsigned long sslErr)
+{
+	const int reason = ERR_GET_REASON(sslErr);
+	return sslErr != 0
+	        && reason >= SSL_AD_REASON_OFFSET
+	        && reason < SSL_AD_REASON_OFFSET + 256;
+}
 
 /********** PQI SSL STUFF ******************************************
  *
@@ -1158,6 +1171,54 @@ int pqissl::SSL_Connection_Complete()
 	return 1;
 }
 
+/* In TLS 1.3 the client's handshake completes as soon as it has sent its
+ * Finished message, before the server has checked the client's certificate.
+ * A friend that has not accepted us (yet) refuses us one round trip later,
+ * with an alert. Over Tor or I2P that takes one to three seconds: announcing
+ * the link at once would show the friend connected, then disconnected.
+ * So a link we dial over TLS 1.3 is handed to the rest of RS only once the
+ * peer has sent its first byte: a peer that accepted us sends its service
+ * list as soon as the link is up on its side. SSL_peek() leaves that byte to
+ * readdata().
+ * Returns 1 when the link can be announced, 0 while waiting, -1 when the
+ * peer refused or closed the link. */
+int pqissl::waitPeerAcceptance_locked()
+{
+#ifdef TLS1_3_VERSION
+	if (actAsServer() || SSL_version(ssl_connection) < TLS1_3_VERSION)
+		return 1;
+
+	if (mAcceptTS == 0) // first call after the handshake
+	{
+		mAcceptTS = time(nullptr);
+		mReceivedSinceAccept = false;
+		ssl_connect_timeout = mAcceptTS + PQISSL_PEER_ACCEPT_TIMEOUT;
+	}
+
+	char byte;
+	ERR_clear_error();
+	const int ret = SSL_peek(ssl_connection, &byte, 1);
+	if (ret > 0) return 1;
+
+	const int serr = SSL_get_error(ssl_connection, ret);
+	if (serr == SSL_ERROR_WANT_READ || serr == SSL_ERROR_WANT_WRITE) return 0;
+
+	const unsigned long sslErr = (serr == SSL_ERROR_SSL) ? ERR_get_error() : 0;
+	if (!isTlsAlert(sslErr))
+		RsInfo() << __PRETTY_FUNCTION__ << " Peer " << PeerId() << " at "
+		         << remote_addr << " closed the link we dialed before sending "
+		         << "anything (SSL error " << serr << ")" << std::endl;
+
+	notePeerClosed_locked(sslErr);
+	ERR_clear_error();
+	reset_locked();
+	waiting = WAITING_FAIL_INTERFACE;
+	return -1;
+#else
+	return 1;
+#endif
+}
+
 int pqissl::Authorise_SSL_Connection()
 {
 	Dbg3() << __PRETTY_FUNCTION__ << std::endl;
@@ -1166,13 +1227,23 @@ int pqissl::Authorise_SSL_Connection()
 
 	if (time(nullptr) > ssl_connect_timeout)
 	{
-		RsInfo() << __PRETTY_FUNCTION__ << " Connection timed out reset!"
-		         << std::endl;
+		if (waiting == WAITING_SSL_AUTHORISE && mAcceptTS != 0) // see below
+			RsInfo() << __PRETTY_FUNCTION__ << " Peer " << PeerId()
+			         << " sent nothing within " << PQISSL_PEER_ACCEPT_TIMEOUT
+			         << " s after the handshake, reset!" << std::endl;
+		else
+			RsInfo() << __PRETTY_FUNCTION__ << " Connection timed out reset!"
+			         << std::endl;
 		reset_locked();
 	}
 
+	/* Once the handshake is done (mAcceptTS set by
+	 * waitPeerAcceptance_locked()), only the peer's first byte is awaited. */
+	const bool handshakeDone = waiting == WAITING_SSL_AUTHORISE && mAcceptTS != 0;
+
 	int err;
-	if (0 >= (err = SSL_Connection_Complete())) return err;
+	if (!handshakeDone && 0 >= (err = SSL_Connection_Complete())) return err;
+	if (0 >= (err = waitPeerAcceptance_locked())) return err;
 
 	Dbg3() << __PRETTY_FUNCTION__ << "SSL_Connection_Complete success."
 	       << std::endl;
@@ -1549,14 +1620,11 @@ void pqissl::notePeerClosed_locked(unsigned long sslErr)
 
 	/* In TLS 1.3 our handshake completes before the peer has checked our
 	 * certificate, so a rejection arrives as an alert on the first read
-	 * instead of failing SSL_connect(): same meaning as the handshake-time
-	 * PEER_REFUSED_CONNECTION. Alert reasons are SSL_AD_REASON_OFFSET + the
-	 * alert number. */
-	const int reason = ERR_GET_REASON(sslErr);
-	const bool tlsAlert = sslErr != 0
-	        && reason >= SSL_AD_REASON_OFFSET
-	        && reason < SSL_AD_REASON_OFFSET + 256;
-	const int alert = reason - SSL_AD_REASON_OFFSET;
+	 * (waitPeerAcceptance_locked() for a link we dial) instead of failing
+	 * SSL_connect(): same meaning as the handshake-time
+	 * PEER_REFUSED_CONNECTION. */
+	const bool tlsAlert = isTlsAlert(sslErr);
+	const int alert = ERR_GET_REASON(sslErr) - SSL_AD_REASON_OFFSET;
 
 	if(!tlsAlert)
 	{

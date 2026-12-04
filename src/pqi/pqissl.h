@@ -106,6 +106,12 @@ const int WINDOWS_TCP_BUFFER_SIZE = 512 * 1024; // 512 KB
 //                 |                       |                    - on success: set "waiting" to WAITING_SSL_AUTHORISE
 //                 |                       |                    - on failure: set "waiting" to WAITING_FAIL_INTERFACE
 //                 |                       |
+//                 |                       +----- waitPeerAcceptance_locked()
+//                 |                       |           |
+//                 |                       |           +----- link we dial over TLS 1.3: wait for the peer's first byte
+//                 |                       |                    - while waiting: stay in WAITING_SSL_AUTHORISE
+//                 |                       |                    - on refusal or close: set "waiting" to WAITING_FAIL_INTERFACE
+//                 |                       |
 //                 |                       +----- set "waiting" to WAITING_NOT
 //                 |                       |
 //                 |                       +----- accept_locked()
@@ -221,6 +227,7 @@ virtual int Basic_Connection_Complete();
 	// differences are achieved via the net_internal_* fns.
 int Initiate_SSL_Connection();
 int SSL_Connection_Complete();
+int waitPeerAcceptance_locked();
 int Authorise_SSL_Connection();
 
 	// check connection timeout.
