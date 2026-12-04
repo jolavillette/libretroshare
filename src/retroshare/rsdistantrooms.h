@@ -173,7 +173,8 @@ struct RsDistantRoomStats : RsSerializable
 	uint32_t mItemsReceived = 0;
 	uint32_t mRejectedBadSignature = 0;	/// signature missing or wrong
 	uint32_t mRejectedNotAllowed = 0;	/// author lacks the right under the policy
-	uint32_t mRejectedDuplicate = 0;	/// counter already seen from that author
+	/// conductor: message counter already seen from that author (a replay)
+	uint32_t mRejectedDuplicate = 0;
 	uint32_t mRejectedBadChain = 0;		/// change event not following the log
 	uint32_t mRejectedMalformed = 0;	/// unknown version, room or format
 	uint32_t mForwarded = 0;			/// conductor: copies sent to members

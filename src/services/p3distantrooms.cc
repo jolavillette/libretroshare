@@ -518,6 +518,7 @@ bool p3DistantRooms::handleEvent(
 			return true;
 		}
 		Verdict v = room.state.applyEvent(ev, bytes, now);
+		if(v == Verdict::DUPLICATE) return true;	// a member sending again what we hold
 		if(v != Verdict::OK)
 		{
 			count(v);
@@ -543,6 +544,8 @@ bool p3DistantRooms::handleEvent(
 	}
 
 	Verdict v = room.state.applyEvent(ev, bytes, now);
+	// The conductor sends an event live and again in a catch-up that crossed it.
+	if(v == Verdict::DUPLICATE) return true;
 	if((v == Verdict::BAD_CHAIN || v == Verdict::NOT_ALLOWED) && mayDefer)
 		return false;	// an earlier event has not arrived yet
 	if(v != Verdict::OK)
@@ -568,9 +571,13 @@ bool p3DistantRooms::handleMessage(
 		return true;
 	}
 
-	Verdict v = room.state.checkMessage(msg);
+	Verdict v = room.state.checkMessage(msg, room.isConductor);
 	if(v == Verdict::NOT_ALLOWED && mayDefer && !room.isConductor)
 		return false;	// its author's JOIN has not arrived yet
+	// From the conductor, a message sent live and again in a catch-up that
+	// crossed it. On the conductor a duplicate is counted: members do not send
+	// a message twice within a HELLO period, a replay does.
+	if(v == Verdict::DUPLICATE && !room.isConductor) return true;
 	if(v != Verdict::OK)
 	{
 		count(v);

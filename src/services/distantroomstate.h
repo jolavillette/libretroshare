@@ -38,8 +38,9 @@
  *  - an event is accepted if its signature is its author's, its author has the
  *    right under the state before it, and every hash in mPrev is an event
  *    already in the log (CREATE: none);
- *  - a message is accepted if its author is a member with the post right, the
- *    signature is the author's, and (author, counter) was not seen before.
+ *  - a message is accepted if its author is a member with the post right (on
+ *    the conductor, see checkMessage()), the signature is the author's, and
+ *    (author, counter) was not seen before.
  * The order of the log is the order of acceptance, which in a hosted room is
  * the conductor's order.
  */
@@ -69,8 +70,15 @@ public:
 	/** Check an event and, if accepted, apply it and append it to the log. */
 	Verdict applyEvent(const RsDistantRoomEventItem& ev, const std::vector<uint8_t>& bytes, uint64_t nowMs);
 
-	/** Check a message without storing it. */
-	Verdict checkMessage(const RsDistantRoomMsgItem& msg) const;
+	/**
+	 * Check a message without storing it.
+	 * @param checkPostRight judge the post right under the current state. The
+	 *	conductor does, when it accepts the message. A member does not: it gets
+	 *	old messages in catch-ups, posted before a change of role or policy that
+	 *	the current state would hold against them. It checks the signature, and
+	 *	that the author is or was a member.
+	 */
+	Verdict checkMessage(const RsDistantRoomMsgItem& msg, bool checkPostRight = true) const;
 
 	/** Record an accepted message as seen. */
 	void markSeen(const RsGxsId& author, uint64_t counter);
