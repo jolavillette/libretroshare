@@ -19,6 +19,7 @@ list(
 	retroshare/rsgxsservice.h
 	retroshare/rsgxstrans.h
 	retroshare/rsgxstunnel.h
+	retroshare/rsdistantrooms.h
 	retroshare/rsids.h
 	retroshare/rsphoto.h
 	retroshare/rsplugin.h
@@ -352,6 +353,7 @@ list(
 	APPEND RS_SOURCES
 	rsitems/rsbanlistitems.cc
 	rsitems/rsbwctrlitems.cc
+	rsitems/rsdistantroomitems.cc
 	rsitems/rsconfigitems.cc
 	rsitems/rsfiletransferitems.cc
 	rsitems/rsgxscommentitems.cc
@@ -384,6 +386,7 @@ list(
 	rsitems/itempriorities.h
 	rsitems/rsbanlistitems.h
 	rsitems/rsbwctrlitems.h
+	rsitems/rsdistantroomitems.h
 	rsitems/rsconfigitems.h
 	rsitems/rsfiletransferitems.h
 	rsitems/rsgxschannelitems.h
@@ -500,7 +503,10 @@ list(
 	services/p3msgservice.cc
 	services/p3idservice.cc
 	services/p3gxschannels.cc
-	services/p3gxsforums.cc )
+	services/p3gxsforums.cc
+	services/distantroomrouter.cc
+	services/distantroomstate.cc
+	services/p3distantrooms.cc )
 
 list(
 	APPEND RS_IMPLEMENTATION_HEADERS
@@ -520,6 +526,9 @@ list(
 	services/p3service.h
 	services/p3serviceinfo.h
 	services/p3statusservice.h
+	services/distantroomrouter.h
+	services/distantroomstate.h
+	services/p3distantrooms.h
 	services/rseventsservice.h )
 
 if(RS_USE_CALENDAR)

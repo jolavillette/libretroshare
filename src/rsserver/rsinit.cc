@@ -69,6 +69,7 @@
 #include <fcntl.h>
 
 #include "gxstunnel/p3gxstunnel.h"
+#include "services/p3distantrooms.h"
 #include "retroshare/rsgxsdistsync.h"
 #include "file_sharing/p3filelists.h"
 
@@ -1646,6 +1647,11 @@ int RsServer::StartupRetroShare()
 	ftserver->connectToTurtleRouter(tr) ;
     ftserver->connectToFileDatabase(fdb) ;
     chatSrv->connectToGxsTunnelService(mGxsTunnels) ;
+
+	p3DistantRooms* distantRooms = new p3DistantRooms(mGxsIdService);
+	distantRooms->connectToGxsTunnelService(mGxsTunnels);
+	rsDistantRooms = distantRooms;
+
     gr->connectToTurtleRouter(tr) ;
 #ifdef ENABLE_GROUTER
 	msgSrv->connectToGlobalRouter(gr) ;
@@ -1804,6 +1810,7 @@ int RsServer::StartupRetroShare()
 	mConfigMgr->addConfiguration("general.cfg"     , mGeneralConfig);
 	mConfigMgr->addConfiguration("msgs.cfg"        , msgSrv);
 	mConfigMgr->addConfiguration("chat.cfg"        , chatSrv);
+	mConfigMgr->addConfiguration("distantrooms.cfg", distantRooms);
 	mConfigMgr->addConfiguration("p3History.cfg"   , mHistoryMgr);
 	mConfigMgr->addConfiguration("p3Status.cfg"    , mStatusSrv);
 	mConfigMgr->addConfiguration("turtle.cfg"      , tr);
@@ -2050,6 +2057,7 @@ int RsServer::StartupRetroShare()
 #	ifdef RS_GXS_TRANS
 	startServiceThread(mGxsTrans, "gxs trans");
 	startServiceThread(gxstrans_ns, "gxs trans ns");
+	startServiceThread(distantRooms, "distant rooms");
 #	endif // def RS_GXS_TRANS
 
 #endif // RS_ENABLE_GXS
