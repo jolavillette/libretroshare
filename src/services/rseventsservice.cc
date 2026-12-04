@@ -21,8 +21,13 @@
  *                                                                             *
  *******************************************************************************/
 
+#include <chrono>
+#include <cstdlib>
 #include <string>
 #include <thread>
+#ifdef __GNUC__
+#	include <cxxabi.h>
+#endif
 
 #include "services/rseventsservice.h"
 
@@ -160,6 +165,8 @@ std::error_condition RsEventsService::registerEventsHandler(
     }
 
 	auto handler = std::make_shared<Handler>();
+	handler->id = hId;
+	handler->callbackType = &multiCallback.target_type();
 	handler->callback = std::move(multiCallback);
 	mHandlerMaps[static_cast<std::size_t>(eventType)][hId] = std::move(handler);
 	return std::error_condition();
@@ -179,6 +186,36 @@ struct RunningHandler
 	static thread_local RunningHandler* top;
 };
 thread_local RunningHandler* RunningHandler::top = nullptr;
+
+/* Timing lines, always on: a callback running longer than SLOW_HANDLER_MS, and
+ * an unregisterEventsHandler() waiting longer than SLOW_UNREGISTER_MS for a
+ * dispatch that runs the handler on another thread (plus one line per second
+ * while it waits). */
+constexpr int64_t SLOW_HANDLER_MS = 200;
+constexpr int64_t SLOW_UNREGISTER_MS = 20;
+
+std::string callbackName(const std::type_info* t)
+{
+	if(!t) return "?";
+#ifdef __GNUC__
+	int status = 0;
+	char* demangled = abi::__cxa_demangle(t->name(), nullptr, nullptr, &status);
+	if(demangled && status == 0)
+	{
+		std::string name(demangled);
+		free(demangled);
+		return name;
+	}
+	free(demangled);
+#endif
+	return t->name();
+}
+
+int64_t msSince(std::chrono::steady_clock::time_point start)
+{
+	return std::chrono::duration_cast<std::chrono::milliseconds>(
+	            std::chrono::steady_clock::now() - start ).count();
+}
 }
 
 std::error_condition RsEventsService::unregisterEventsHandler(
@@ -221,11 +258,25 @@ void RsEventsService::waitNotRunning(const Handler& h)
 	/* Waiters counter first, so releaseHandler() either sees it or we see its
 	 * decrement (both are seq_cst) */
 	++mUnregisterWaiters;
+	const int busyType = h.runningEventType.load();
+	const auto start = std::chrono::steady_clock::now();
 	{
 		std::unique_lock<std::mutex> lock(mUnregisterMtx);
-		mUnregisterCv.wait(lock, done);
+		while(!mUnregisterCv.wait_for(lock, std::chrono::seconds(1), done))
+			RsWarn() << "RSEVENTS: unregister of handler " << h.id << " ("
+			         << callbackName(h.callbackType) << ") still waiting after "
+			         << msSince(start) << " ms in thread " << pthread_self()
+			         << ", handler running event type "
+			         << h.runningEventType.load();
 	}
 	--mUnregisterWaiters;
+
+	const int64_t waited = msSince(start);
+	if(waited >= SLOW_UNREGISTER_MS)
+		RsWarn() << "RSEVENTS: unregister of handler " << h.id << " ("
+		         << callbackName(h.callbackType) << ") waited " << waited
+		         << " ms in thread " << pthread_self()
+		         << " for a dispatch of event type " << busyType;
 }
 
 void RsEventsService::releaseHandler(Handler& h)
@@ -308,8 +359,19 @@ void RsEventsService::handleEvent(std::shared_ptr<const RsEvent> event)
 		for(; next < handlers.size(); ++next)
 		{
 			{
-				RunningHandler running(handlers[next].get());
-				handlers[next]->callback(event);
+				Handler& h = *handlers[next];
+				RunningHandler running(&h);
+				h.runningEventType = static_cast<int>(event->mType);
+				const auto start = std::chrono::steady_clock::now();
+				h.callback(event);
+				const int64_t took = msSince(start);
+				h.runningEventType = -1;
+				if(took >= SLOW_HANDLER_MS)
+					RsWarn() << "RSEVENTS: handler " << h.id << " ("
+					         << callbackName(h.callbackType) << ") took " << took
+					         << " ms on event type "
+					         << static_cast<int>(event->mType) << " in thread "
+					         << pthread_self();
 			}
 			releaseHandler(*handlers[next]);
 		}
