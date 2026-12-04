@@ -24,6 +24,21 @@
 
 #include "util/rsdir.h"
 
+namespace
+{
+/// An RSA key TLV cannot be written empty (SetTlv checks the key first), and
+/// most kinds of event carry no key: a presence byte comes first, then the key
+/// only if it is set.
+void processOptionalKey(
+        RsGenericSerializer::SerializeJob j, RsGenericSerializer::SerializeContext& ctx,
+        RsTlvPublicRSAKey& key, const std::string& name )
+{
+	uint8_t present = key.keyId.isNull() ? 0 : 1;
+	RsTypeSerializer::serial_process(j, ctx, present, name + "Present");
+	if(present) RsTypeSerializer::serial_process(j, ctx, key, name);
+}
+}
+
 RsItem* RsDistantRoomSerialiser::create_item(uint16_t service, uint8_t subtype) const
 {
 	if(service != static_cast<uint16_t>(RsServiceType::DISTANT_ROOM)) return nullptr;
@@ -73,8 +88,8 @@ void RsDistantRoomEventItem::serial_process(
 	RS_SERIAL_PROCESS(mTarget);
 	RS_SERIAL_PROCESS(mRole);
 	RS_SERIAL_PROCESS(mPolicy);
-	RS_SERIAL_PROCESS(mKey);
-	RS_SERIAL_PROCESS(mTargetKey);
+	processOptionalKey(j, ctx, mKey, "mKey");
+	processOptionalKey(j, ctx, mTargetKey, "mTargetKey");
 	RS_SERIAL_PROCESS(mRef);
 	if(!(ctx.mFlags & RsSerializationFlags::SIGNATURE))
 		RS_SERIAL_PROCESS(mSignature);
@@ -99,7 +114,7 @@ void RsDistantRoomInvitationItem::serial_process(
 	RS_SERIAL_PROCESS(mRoomId);
 	RS_SERIAL_PROCESS(mName);
 	RS_SERIAL_PROCESS(mConductorId);
-	RS_SERIAL_PROCESS(mConductorKey);
+	processOptionalKey(j, ctx, mConductorKey, "mConductorKey");
 	RS_SERIAL_PROCESS(mInvitee);
 	RS_SERIAL_PROCESS(mInviteEvent);
 }
@@ -114,7 +129,7 @@ void RsDistantRoomConfigItem::serial_process(
 	RS_SERIAL_PROCESS(mIsConductor);
 	RS_SERIAL_PROCESS(mOwnId);
 	RS_SERIAL_PROCESS(mConductorId);
-	RS_SERIAL_PROCESS(mConductorKey);
+	processOptionalKey(j, ctx, mConductorKey, "mConductorKey");
 	RS_SERIAL_PROCESS(mOwnCounter);
 	RS_SERIAL_PROCESS(mEvents);
 	RS_SERIAL_PROCESS(mMessages);
