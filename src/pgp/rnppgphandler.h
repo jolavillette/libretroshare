@@ -79,7 +79,16 @@ public:
         bool LoadCertificate(const unsigned char *data,uint32_t data_len,bool armoured,RsPgpId& id,std::string& error_string) override;
 
         bool locked_writeKeyringToDisk(bool secret, const std::string& keyring_file) override;
+        bool locked_serialiseKeyring(bool secret, std::string& data) override;
+        bool locked_serialiseNewKeys(std::string& data) override;
+
+        // Public keys imported as new since the keyring file was last written, and not in it yet.
+        std::set<RsPgpId> _new_public_keys;
         bool locked_updateKeyringFromDisk(bool secret, const std::string& keyring_file) override;
+
+        bool locked_saveKeyring(bool secret);
+        bool locked_importKeyring(const std::string& path, uint32_t flags);
+        bool locked_importKeyringFile(const std::string& path, uint32_t flags);
 
         bool importKeyPairData(rnp_input_t input);
         bool encryptData(const RsPgpId& key_id, bool armored, rnp_input_t input, rnp_output_t output);
