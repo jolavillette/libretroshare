@@ -52,9 +52,9 @@ enum class RsServiceType : uint16_t
 	/// For GXS identity authenticated tunnels, do not confuse with @GXS_DISTANT
 	GXS_TUNNEL                 = 0x0028,
 
-	/// Distant rooms, carried by GXS tunnels only (items never go to friends)
-	DISTANT_ROOM               = 0x002B,	// 0x0029 MobileLink, 0x002A MobilePush (combo)
-
+	/// Distant rooms, carried by GXS tunnels only (items never go to friends).
+	/// 0x0029 and 0x002A are taken by MobileLink and MobilePush (combo).
+	DISTANT_ROOM               = 0x002B,
 	BANLIST                    = 0x0101,
 	STATUS                     = 0x0102,
     FRIEND_SERVER              = 0x0103,
