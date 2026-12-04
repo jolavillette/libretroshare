@@ -1556,6 +1556,7 @@ void pqissl::notePeerClosed_locked(unsigned long sslErr)
 	const bool tlsAlert = sslErr != 0
 	        && reason >= SSL_AD_REASON_OFFSET
 	        && reason < SSL_AD_REASON_OFFSET + 256;
+	const int alert = reason - SSL_AD_REASON_OFFSET;
 
 	if(!tlsAlert)
 	{
@@ -1565,7 +1566,8 @@ void pqissl::notePeerClosed_locked(unsigned long sslErr)
 
 	if(tlsAlert)
 		RsWarn() << "Peer " << PeerId() << " at " << remote_addr
-		         << " rejected us with a TLS alert right after the handshake"
+		         << " rejected us with a TLS alert right after the handshake: "
+		         << SSL_alert_desc_string_long(alert) << " (" << alert << ")"
 		         << std::endl;
 	else
 		RsWarn() << "Peer " << PeerId() << " at " << remote_addr
