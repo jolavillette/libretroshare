@@ -2057,10 +2057,11 @@ int RsServer::StartupRetroShare()
 #	ifdef RS_GXS_TRANS
 	startServiceThread(mGxsTrans, "gxs trans");
 	startServiceThread(gxstrans_ns, "gxs trans ns");
-	startServiceThread(distantRooms, "distant rooms");
 #	endif // def RS_GXS_TRANS
 
 #endif // RS_ENABLE_GXS
+
+	startServiceThread(distantRooms, "distant rooms");
 
 #ifdef RS_BROADCAST_DISCOVERY
     if(broadcastDiscoveryService)
