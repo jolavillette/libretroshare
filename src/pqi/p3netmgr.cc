@@ -114,7 +114,8 @@ p3NetMgrIMPL::p3NetMgrIMPL()
     : mPeerMgr(nullptr), mLinkMgr(nullptr)
     , mNetMtx("p3NetMgr"), mNetMode(RS_NET_MODE_UDP), mVsDisc(RS_VS_DISC_FULL), mVsDht(RS_VS_DHT_FULL)// default to full.
     , mNetInitTS(0), mNetStatus(RS_NET_UNKNOWN), mStatusChanged(false)
-    , mUseExtAddrFinder(true), mNetExtAddrFinderTs(0), mDoNotNetCheckUntilTs(0)
+    , mUseExtAddrFinder(true), mNetExtAddrFinderTs(0)
+    , mNetResetHeld(false), mNetResetPending(false), mDoNotNetCheckUntilTs(0)
 {
 
 	{
@@ -293,6 +294,42 @@ void p3NetMgrIMPL::netReset()
 #ifdef NETMGR_DEBUG_RESET
 	std::cerr << "p3NetMgrIMPL::netReset() done" << std::endl;
 #endif
+}
+
+
+void p3NetMgrIMPL::requestNetReset()
+{
+	{
+		RS_STACK_MUTEX(mNetMtx); /****** STACK LOCK MUTEX *******/
+		if (mNetResetHeld)
+		{
+			mNetResetPending = true;
+			return;
+		}
+	}
+	netReset();
+}
+
+void p3NetMgrIMPL::holdNetReset()
+{
+	RS_STACK_MUTEX(mNetMtx); /****** STACK LOCK MUTEX *******/
+	mNetResetHeld = true;
+}
+
+void p3NetMgrIMPL::releaseNetReset()
+{
+	bool pending;
+	{
+		RS_STACK_MUTEX(mNetMtx); /****** STACK LOCK MUTEX *******/
+		pending = mNetResetPending;
+		mNetResetHeld = false;
+		mNetResetPending = false;
+	}
+	if (pending)
+	{
+		RsInfo() << __PRETTY_FUNCTION__ << " resetting the network once for the held changes" << std::endl;
+		netReset();
+	}
 }
 
 
@@ -1200,7 +1237,7 @@ bool    p3NetMgrIMPL::setLocalAddress(const struct sockaddr_storage &addr)
 		std::cerr << "p3NetMgrIMPL::setLocalAddress() Calling NetReset" << std::endl;
 #endif
         rslog(RSL_WARNING, p3netmgrzone, "p3NetMgr::setLocalAddress() local address changed, resetting network");
-		netReset();
+		requestNetReset();
 	}
 	return true;
 }
@@ -1247,7 +1284,7 @@ bool    p3NetMgrIMPL::setExtAddress(const struct sockaddr_storage &addr)
         }
 
 		rslog(RSL_WARNING, p3netmgrzone, "p3NetMgr::setExtAddress() ext address changed, resetting network");
-		netReset();
+		requestNetReset();
 	}
 	return true;
 }
@@ -1294,7 +1331,7 @@ bool    p3NetMgrIMPL::setNetworkMode(uint32_t netMode)
 		std::cerr << "p3NetMgrIMPL::setNetworkMode() Calling NetReset" << std::endl;
 #endif
 		rslog(RSL_WARNING, p3netmgrzone, "p3NetMgr::setNetworkMode() Net Mode changed, resetting network");
-		netReset();
+		requestNetReset();
 	}
 	return true;
 }
