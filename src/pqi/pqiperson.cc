@@ -40,7 +40,7 @@ static struct RsLog::logInfo pqipersonzoneInfo = {RsLog::Default, "pqiperson"};
 pqiperson::pqiperson(const RsPeerId& id, pqipersongrp *pg) :
 	PQInterface(id), mNotifyMtx("pqiperson-notify"), mPersonMtx("pqiperson"),
 	active(false), activepqi(NULL), inConnectAttempt(false),// waittimes(0),
-	pqipg(pg) {} // TODO: must check id!
+	pqipg(pg), mAwaitingFirstItem(false) {} // TODO: must check id!
 
 pqiperson::~pqiperson()
 {
@@ -117,6 +117,11 @@ RsItem *pqiperson::GetItem()
 
 bool pqiperson::RecvItem(RsItem *item)
 {
+	/* The peer talks to us: the link is shown to the user (p3LinkMgr). */
+	if( mAwaitingFirstItem.load(std::memory_order_relaxed) &&
+	        mAwaitingFirstItem.exchange(false) )
+		pqipg->notifyFirstItem(PeerId());
+
 #ifdef PERSON_DEBUG
 	std::cerr << "pqiperson::RecvItem()" << std::endl;
 #endif
@@ -339,6 +344,7 @@ int pqiperson::handleNotifyEvent_locked(NetInterface *ni, int newState,
 			else
 				pqipg->notifyConnect(PeerId(), type, true, false, remote_peer_address);
 		}
+		mAwaitingFirstItem = true; // after notifyConnect(): see RecvItem()
 
 		if ((active) && (activepqi != pqi)) // already connected - trouble
 		{
