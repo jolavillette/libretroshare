@@ -53,7 +53,7 @@ enum class RsServiceType : uint16_t
 	GXS_TUNNEL                 = 0x0028,
 
 	/// Distant rooms, carried by GXS tunnels only (items never go to friends)
-	DISTANT_ROOM               = 0x002A,
+	DISTANT_ROOM               = 0x002B,	// 0x0029 MobileLink, 0x002A MobilePush (combo)
 
 	BANLIST                    = 0x0101,
 	STATUS                     = 0x0102,
