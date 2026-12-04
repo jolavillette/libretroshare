@@ -220,7 +220,7 @@ DistantRoomState::Verdict DistantRoomState::applyEvent(
 	return Verdict::OK;
 }
 
-DistantRoomState::Verdict DistantRoomState::checkMessage(const RsDistantRoomMsgItem& msg) const
+DistantRoomState::Verdict DistantRoomState::checkMessage(const RsDistantRoomMsgItem& msg, bool checkPostRight) const
 {
 	if(msg.mVersion < 1 || msg.mRoomId != mRoomId || msg.mText.empty())
 		return Verdict::MALFORMED;
@@ -231,7 +231,7 @@ DistantRoomState::Verdict DistantRoomState::checkMessage(const RsDistantRoomMsgI
 	auto& m = const_cast<RsDistantRoomMsgItem&>(msg);	// serialisation is not const
 	if(!verifySignature(&m, msg.mSignature, it->second.key)) return Verdict::BAD_SIGNATURE;
 
-	if(!mayPost(msg.mAuthor)) return Verdict::NOT_ALLOWED;
+	if(checkPostRight && !mayPost(msg.mAuthor)) return Verdict::NOT_ALLOWED;
 	if(seen(msg.mAuthor, msg.mCounter)) return Verdict::DUPLICATE;
 	return Verdict::OK;
 }
