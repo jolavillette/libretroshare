@@ -1616,7 +1616,7 @@ bool p3PeerMgrIMPL::UpdateOwnAddress( const sockaddr_storage& pLocalAddr,
 	if(addrProbe())
 	{
 		RS_STACK_MUTEX(mPeerMtx);
-		addrProbeLogNew( AuthSSL::getAuthSSL()->OwnId(), probeBefore,
+		addrProbeLogNew( mOwnState.id, probeBefore,
 		                 mOwnState.ipAddrs, addrProbeWay("own address") );
 	}
 
