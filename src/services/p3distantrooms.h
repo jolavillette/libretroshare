@@ -136,6 +136,7 @@ private:
 		RsGxsId conductorId;		/// from the creation or the invitation
 		RsTlvPublicRSAKey conductorKey;
 		uint64_t ownCounter = 0;	/// last counter of ownId, events and messages
+		uint64_t savedCounter = 0;	/// ownCounter as the configuration file holds it
 		std::vector<StoredMsg> messages;
 		/// member: own items not confirmed; mTime = last sent, 0 = never sent
 		std::vector<RsDistantRoomBlob> outbox;
