@@ -56,6 +56,15 @@ class RsIdentity;
  *  - the conductor keeps messages for the retention of the policy: an absent
  *    member gets them when it comes back, through HELLO.
  *
+ * Mesh room (no conductor): every member checks every item, keeps it, and
+ * passes a new one on to the members it links to (the router chooses them),
+ * except the one it came from. Neighbours send each other HELLO when their
+ * link comes up and every HELLO period, with the heads of their log and the
+ * recent message counters per author, and answer with what the other lacks.
+ * A member's own events take effect at once and spread the same way. An
+ * invitee links to the contacts of its invitation, gets the log from them,
+ * applies its own JOIN once it holds the INVITE, and joins the ring.
+ *
  * Threads: the tunnel callbacks only queue; one thread of the service does
  * the work. Calls to the tunnel service are made without the service mutex.
  */
@@ -143,6 +152,13 @@ private:
 		/// member: items that wait for an event not arrived yet
 		std::vector<Pending> pending;
 		uint64_t lastHelloMs = 0;	/// member: last HELLO sent
+
+		/// from the creation or the invitation; then the log says it
+		RsDistantRoomRouting routing = RsDistantRoomRouting::HOSTED;
+		/// mesh: members to link to until our JOIN takes effect
+		std::vector<RsGxsId> contacts;
+		/// mesh: last HELLO sent to a neighbour out of turn, because it held more
+		std::map<RsGxsId, uint64_t> helloAnsweredMs;
 	};
 
 	struct Incoming
@@ -162,14 +178,23 @@ private:
 
 	/* Called with the mutex. */
 	Room* findRoom(const RsDistantRoomId& roomId);
+	/// the room an item on a link of these rooms is for, nullptr if none
+	Room* roomOfItem(const std::vector<RsDistantRoomId>& roomIds, const std::vector<uint8_t>& bytes);
 	DistantRoomRoute routeOf(const Room& room) const;
+	static bool isMesh(const Room& room);
+	/// mesh: an identity this node exchanges the room's items with
+	static bool meshPeer(const Room& room, const RsGxsId& id);
 	bool sign(RsItem* item, RsTlvKeySignature& signature, const RsGxsId& id);
 	bool makeEvent(Room& room, RsDistantRoomEventItem& ev, std::vector<uint8_t>& bytes);
 	bool submitOwnEvent(Room& room, RsDistantRoomEventItem& ev, Sha1CheckSum* hash = nullptr);
 	void storeMessage(Room& room, const RsDistantRoomMsgItem& msg, const std::vector<uint8_t>& bytes, uint64_t nowMs);
-	std::vector<RsGxsId> recipients(const Room& room, const RsGxsId& except) const;
-	void forwardEvent(Room& room, const RsDistantRoomEventItem& ev, const std::vector<uint8_t>& bytes);
-	void forwardMessage(Room& room, const RsGxsId& author, const std::vector<uint8_t>& bytes);
+	/// members but us and the two given
+	std::vector<RsGxsId> recipients(const Room& room, const RsGxsId& except, const RsGxsId& except2 = RsGxsId()) const;
+	/// from: the member it came from in a mesh room, not sent back to it
+	void forwardEvent(Room& room, const RsDistantRoomEventItem& ev, const std::vector<uint8_t>& bytes, const RsGxsId& from = RsGxsId());
+	void forwardMessage(Room& room, const RsGxsId& author, const std::vector<uint8_t>& bytes, const RsGxsId& from = RsGxsId());
+	/// mesh: what follows an event that took effect here
+	void meshEventApplied(Room& room);
 	void receiveForRoom(Room& room, const RsGxsId& from, const std::vector<uint8_t>& bytes);
 	/// false: the item waits for an earlier event (member side, mayDefer only)
 	bool handleItem(Room& room, const RsGxsId& from, const std::vector<uint8_t>& bytes, bool firstTry, bool mayDefer);
@@ -177,6 +202,9 @@ private:
 	bool handleMessage(Room& room, const RsGxsId& from, const RsDistantRoomMsgItem& msg, const std::vector<uint8_t>& bytes, bool mayDefer);
 	void handleHello(Room& room, const RsGxsId& from, const RsDistantRoomHelloItem& hello);
 	void answerHello(Room& room, const RsGxsId& member, const RsDistantRoomHelloItem& hello);
+	void answerMeshHello(Room& room, const RsGxsId& peer, const RsDistantRoomHelloItem& hello);
+	/// mesh: the HELLO shows an item we lack
+	bool helloHoldsMore(const Room& room, const RsDistantRoomHelloItem& hello) const;
 	void tellRemoved(Room& room, const RsGxsId& id, const RsDistantRoomHelloItem& hello);
 	/// Member side: our identity was expelled; the room keeps its history, without a link.
 	static bool removed(const Room& room);
@@ -201,6 +229,7 @@ private:
 	uint32_t mTimeScale;
 	uint64_t mLastPurgeMs;
 	uint64_t mLastLinkCheckMs;
+	uint64_t mLastRouterTickMs;
 	std::atomic<uint64_t> mRevision;	/// read without mMtx, see getRoomsRevision()
 
 	RsMutex mQueueMtx;	/// what the tunnel callbacks hand over
