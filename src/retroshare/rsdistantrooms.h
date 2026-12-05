@@ -99,8 +99,8 @@ struct RsDistantRoomPolicy : RsSerializable
 	uint32_t mHistorySecs = 30*86400;
 	/// fixed at creation: a change of settings keeps the routing of the room
 	RsDistantRoomRouting mRouting = RsDistantRoomRouting::HOSTED;
-	/// mesh: chords per member on top of the ring, each one two more tunnels;
-	/// 0 = ring only. Fixed at creation.
+	/// mesh: rings in a shuffled order on top of the sorted one, each one up
+	/// to two more tunnels per member; 0 = the sorted ring only. Fixed at creation.
 	uint8_t mMeshChords = 1;
 
 	void serial_process( RsGenericSerializer::SerializeJob j,
@@ -125,6 +125,9 @@ struct RsDistantRoomMember : RsSerializable
 	/// nickname the member signed in its last change event, else the one of
 	/// the identity if this node knows it; empty if neither
 	std::string mName;
+	/// mesh room: the member announced itself lately (we always are); hosted
+	/// room: as mReachable
+	bool mOnline = false;
 
 	void serial_process( RsGenericSerializer::SerializeJob j,
 	                     RsGenericSerializer::SerializeContext& ctx ) override
@@ -133,6 +136,7 @@ struct RsDistantRoomMember : RsSerializable
 		RS_SERIAL_PROCESS(mRole);
 		RS_SERIAL_PROCESS(mReachable);
 		RS_SERIAL_PROCESS(mName);
+		RS_SERIAL_PROCESS(mOnline);
 	}
 };
 
