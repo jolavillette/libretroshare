@@ -101,6 +101,9 @@ public:
 	RsDistantRoomRole roleOf(const RsGxsId& id) const;
 	bool isMember(const RsGxsId& id) const { return roleOf(id) != RsDistantRoomRole::NONE; }
 	bool isInvited(const RsGxsId& id) const { return mInvites.count(id) > 0; }
+	/// Index in the log of the EXPEL or LEAVE that removed id, -1 if it was not removed
+	/// (or joined again since).
+	int removedAt(const RsGxsId& id) const;
 	bool canSeeMembers(RsDistantRoomRole role) const;
 	bool mayPost(const RsGxsId& id) const;
 
@@ -129,6 +132,7 @@ private:
 	RsTlvPublicRSAKey mConductorKey;
 	std::map<RsGxsId, Member> mMembers;			/// every identity that was a member, role NONE once gone
 	std::map<RsGxsId, Sha1CheckSum> mInvites;	/// pending invitations: invitee -> INVITE hash
+	std::map<RsGxsId, int> mRemovedAt;			/// expelled members and invitees, members who left
 
 	std::vector<RsDistantRoomBlob> mLog;
 	std::map<Sha1CheckSum, int> mEventIndex;

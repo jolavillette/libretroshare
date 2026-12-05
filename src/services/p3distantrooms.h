@@ -174,6 +174,9 @@ private:
 	bool handleMessage(Room& room, const RsGxsId& from, const RsDistantRoomMsgItem& msg, const std::vector<uint8_t>& bytes, bool mayDefer);
 	void handleHello(Room& room, const RsGxsId& from, const RsDistantRoomHelloItem& hello);
 	void answerHello(Room& room, const RsGxsId& member, const RsDistantRoomHelloItem& hello);
+	void tellRemoved(Room& room, const RsGxsId& id, const RsDistantRoomHelloItem& hello);
+	/// Member side: our identity was expelled; the room keeps its history, without a link.
+	static bool removed(const Room& room);
 	void sendHello(Room& room, const RsGxsId& to, uint64_t nowMs);
 	void resendOutbox(Room& room, uint64_t nowMs);
 	void pruneOutbox(Room& room, uint64_t confirmedCounter);

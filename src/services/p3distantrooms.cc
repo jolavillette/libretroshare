@@ -229,7 +229,7 @@ void p3DistantRooms::periodic(uint64_t now)
 	{
 		Room& room = *r.second;
 
-		if(!room.isConductor)
+		if(!room.isConductor && !removed(room))
 		{
 			// Asks again for the link to the conductor if the first request failed.
 			if(linkCheck) mRouter->addRoute(routeOf(room));
@@ -574,6 +574,8 @@ bool p3DistantRooms::handleEvent(
 
 	if(room.name.empty() || ev.mKind == Kind::CREATE) room.name = room.state.name();
 	pruneOutbox(room, 0);
+	// Expelled: nothing more to say to the conductor, and nothing to get from it.
+	if(removed(room)) mRouter->removeRoute(room.state.roomId());
 	IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
 	return true;
 }
@@ -613,8 +615,8 @@ void p3DistantRooms::handleHello(Room& room, const RsGxsId& from, const RsDistan
 {
 	if(room.isConductor)
 	{
-		// A member whose JOIN is still on its way, or who left: nothing for it.
 		if(room.state.isMember(from)) answerHello(room, from, hello);
+		else tellRemoved(room, from, hello);	// a JOIN still on its way: nothing for it yet
 		return;
 	}
 
@@ -658,6 +660,29 @@ void p3DistantRooms::answerHello(Room& room, const RsGxsId& member, const RsDist
 	}
 
 	sendHello(room, member, nowMs());
+}
+
+void p3DistantRooms::tellRemoved(Room& room, const RsGxsId& id, const RsDistantRoomHelloItem& hello)
+{
+	// Expelled while away, or before its JOIN came: it learns it from the log up
+	// to the event that removed it, nothing after, and stops calling.
+	const int last = room.state.removedAt(id);
+	if(last < 0) return;
+
+	const std::vector<RsDistantRoomBlob>& log = room.state.log();
+	size_t start = 0;
+	if(!hello.mLastEvent.isNull())
+	{
+		int i = room.state.eventIndex(hello.mLastEvent);
+		start = i >= 0 ? static_cast<size_t>(i) + 1 : 0;
+	}
+	for(size_t i = start; i <= static_cast<size_t>(last) && i < log.size(); ++i)
+		if(mRouter->sendTo(room.state.roomId(), id, log[i].mBytes)) ++mStats.mForwarded;
+}
+
+bool p3DistantRooms::removed(const Room& room)
+{
+	return !room.isConductor && room.state.removedAt(room.ownId) >= 0;
 }
 
 void p3DistantRooms::sendHello(Room& room, const RsGxsId& to, uint64_t now)
@@ -952,6 +977,7 @@ bool p3DistantRooms::getRoomInfo(const RsDistantRoomId& roomId, RsDistantRoomInf
 	info.mOwnRole = s.roleOf(room->ownId);
 	info.mPolicy = s.policy();
 	info.mConductorReachable = room->isConductor || mRouter->reachable(roomId, room->conductorId);
+	info.mRemoved = removed(*room);
 	info.mEventCount = static_cast<uint32_t>(s.log().size());
 	info.mMessageCount = static_cast<uint32_t>(room->messages.size());
 
@@ -1072,6 +1098,7 @@ bool p3DistantRooms::getRoomStats(RsDistantRoomStats& stats)
 {
 	RS_STACK_MUTEX(mMtx);
 	stats = mStats;
+	stats.mLinksUp = mRouter->linksUp();
 	return true;
 }
 
@@ -1191,7 +1218,7 @@ bool p3DistantRooms::loadList(std::list<RsItem*>& items)
 				storeMessage(*room, *msg, b.mBytes, b.mTime);
 			}
 
-			mRouter->addRoute(routeOf(*room));
+			if(!removed(*room)) mRouter->addRoute(routeOf(*room));
 			mRooms[c->mRoomId] = std::move(room);
 		}
 		delete it;
