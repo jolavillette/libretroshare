@@ -59,7 +59,8 @@ const uint64_t PRESENCE_TTL_MS     = 300*1000;	/// mesh: a member not heard of f
 const uint64_t PRESENCE_RETRY_MS   = 5000;	/// our announce could not be signed: tried again
 const int      OWN_KEY_WAIT_STEPS  = 100;		/// 100 ms each: a new identity reaches the cache in a few seconds
 /// Own counters a node may use between two saves of its configuration: after a
-/// restart it starts past them, so that a crash never makes it use one twice.
+/// restart it starts past them, so that a crash never makes it use one twice,
+/// even if the clock went back (see loadList()).
 const uint64_t OWN_COUNTER_SKIP    = 1000;
 
 uint64_t nowMs()
@@ -1713,9 +1714,12 @@ bool p3DistantRooms::loadList(std::list<RsItem*>& items)
 			room->conductorId = c->mConductorId;
 			room->conductorKey = c->mConductorKey;
 			// The counters used since the last save were lost if the node
-			// crashed: the next ones start past them.
+			// crashed: the next ones start past them. A save takes up to 2 s
+			// even when asked at once, and a node may crash again before it:
+			// the counter starts at the clock too, in milliseconds, which no
+			// node posting fewer than 1000 messages a second can have reached.
 			room->savedCounter = c->mOwnCounter;
-			room->ownCounter = c->mOwnCounter + OWN_COUNTER_SKIP;
+			room->ownCounter = std::max(c->mOwnCounter + OWN_COUNTER_SKIP, nowMs());
 			room->outbox = c->mOutbox;
 			room->routing = c->mRouting;
 			room->contacts = c->mContacts;
