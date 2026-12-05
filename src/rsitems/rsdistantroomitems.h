@@ -39,7 +39,8 @@
  * Every item starts with a version byte (RS_DISTANT_ROOM_ITEM_VERSION). Fields
  * are only ever appended: a node reads what it knows of a newer item.
  *
- * RsDistantRoomMsgItem and RsDistantRoomEventItem are signed by their author:
+ * RsDistantRoomMsgItem, RsDistantRoomEventItem and RsDistantRoomPresenceItem
+ * are signed by their author:
  * the signature covers the item serialised without it
  * (RsSerializationFlags::SIGNATURE). They are kept and forwarded as they are.
  */
@@ -51,6 +52,7 @@ static const uint8_t RS_PKT_SUBTYPE_DISTANT_ROOM_EVENT      = 0x02;
 static const uint8_t RS_PKT_SUBTYPE_DISTANT_ROOM_HELLO      = 0x03;
 static const uint8_t RS_PKT_SUBTYPE_DISTANT_ROOM_INVITATION = 0x04;
 static const uint8_t RS_PKT_SUBTYPE_DISTANT_ROOM_CONFIG     = 0x05;
+static const uint8_t RS_PKT_SUBTYPE_DISTANT_ROOM_PRESENCE   = 0x06;
 
 /// Kinds of change events, the room state is the result of the log.
 enum class RsDistantRoomEventKind : uint8_t
@@ -164,6 +166,26 @@ public:
 	/// per author: bit k set if the message of counter mHighWater - k is held
 	/// (k < 64), so that a neighbour sends what missed a flood
 	std::map<RsGxsId, uint64_t> mRecent;
+	/// mHighWater and mRecent name only the authors whose messages changed
+	/// lately here: an author left out says nothing of what we hold of it
+	bool mPartial = false;
+};
+
+/**
+ * Mesh room: a member says it is online. Every member passes on the latest
+ * one of each author, and links to the members heard of lately only.
+ */
+class RsDistantRoomPresenceItem : public RsDistantRoomItem
+{
+public:
+	RsDistantRoomPresenceItem() : RsDistantRoomItem(RS_PKT_SUBTYPE_DISTANT_ROOM_PRESENCE) {}
+
+	void serial_process( RsGenericSerializer::SerializeJob j,
+	                     RsGenericSerializer::SerializeContext& ctx ) override;
+
+	RsGxsId mAuthor;
+	uint64_t mSeq = 0;	/// milliseconds since the epoch, author's clock: the latest one counts
+	RsTlvKeySignature mSignature;
 };
 
 /** Handed over out of band (base64); everything the invitee needs to join. */
