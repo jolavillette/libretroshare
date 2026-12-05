@@ -49,6 +49,7 @@ const size_t   PENDING_MAX_ITEMS   = 1000;
 const uint64_t PURGE_PERIOD_MS     = 5*1000;
 const uint64_t LINK_CHECK_MS       = 10*1000;
 const uint64_t ROUTER_TICK_MS      = 1000;
+const uint64_t LINK_POLL_MS        = 5000;	/// links asked from the tunnel service
 const uint64_t HELLO_ANSWER_MS     = 2000;	/// mesh: at most one HELLO out of turn per neighbour
 const int      OWN_KEY_WAIT_STEPS  = 100;		/// 100 ms each: a new identity reaches the cache in a few seconds
 
@@ -62,7 +63,7 @@ uint64_t nowMs()
 
 p3DistantRooms::p3DistantRooms(p3IdService* identities) :
     mMtx("p3DistantRooms"), mRouter(new DistantRoomRouters),
-    mTimeScale(1), mLastPurgeMs(0), mLastLinkCheckMs(0), mLastRouterTickMs(0), mRevision(0),
+    mTimeScale(1), mLastPurgeMs(0), mLastLinkCheckMs(0), mLastRouterTickMs(0), mLastLinkPollMs(0), mRevision(0),
     mQueueMtx("p3DistantRooms incoming"), mTunnels(nullptr),
     mGixs(identities), mIdentity(identities) {}
 
@@ -140,6 +141,28 @@ void p3DistantRooms::threadTick()
 		}
 	}
 
+	// Links the tunnel service no longer carries. It marks a tunnel down 26 s
+	// after the peer falls silent, but tells its clients only when turtle drops
+	// the tunnel, a minute or more later: asked here instead.
+	std::vector<RsGxsTunnelId> dead;
+	const uint64_t pollNow = nowMs();
+	if(mTunnels && pollNow >= mLastLinkPollMs + LINK_POLL_MS)
+	{
+		mLastLinkPollMs = pollNow;
+		std::vector<RsGxsTunnelId> up;
+		{
+			RS_STACK_MUTEX(mMtx);
+			up = mRouter->upLinks();
+		}
+		for(const RsGxsTunnelId& t : up)
+		{
+			RsGxsTunnelService::GxsTunnelInfo info;
+			if( !mTunnels->getTunnelInfo(t, info)
+			        || info.tunnel_status != RsGxsTunnelService::RS_GXS_TUNNEL_STATUS_CAN_TALK )
+				dead.push_back(t);
+		}
+	}
+
 	{
 		RS_STACK_MUTEX(mMtx);
 		const uint64_t now = nowMs();
@@ -185,6 +208,10 @@ void p3DistantRooms::threadTick()
 			}
 			receiveForRoom(*room, from, i.bytes);
 		}
+
+		// After the queued items: the poll is more recent than them.
+		for(const RsGxsTunnelId& t : dead)
+			if(mRouter->linkDown(t)) stateChanged();
 
 		periodic(now);
 	}
