@@ -1453,7 +1453,12 @@ bool p3DistantRooms::getRoomInfo(const RsDistantRoomId& roomId, RsDistantRoomInf
 	const bool mesh = isMesh(*room);
 	const std::vector<RsGxsId> peers = mRouter->peers(roomId);
 	info.mLinks = static_cast<uint32_t>(peers.size());
-	if(mesh) info.mPresent = static_cast<uint32_t>(presentMembers(*room, nowMs()).size());
+	std::vector<RsGxsId> present;
+	if(mesh)
+	{
+		present = presentMembers(*room, nowMs());
+		info.mPresent = static_cast<uint32_t>(present.size());
+	}
 	info.mConductorReachable = room->isConductor
 	        || (mesh ? !peers.empty() : mRouter->reachable(roomId, room->conductorId));
 	info.mRemoved = removed(*room);
@@ -1472,6 +1477,8 @@ bool p3DistantRooms::getRoomInfo(const RsDistantRoomId& roomId, RsDistantRoomInf
 		dm.mRole = m.second.role;
 		dm.mReachable = (room->isConductor || mesh)
 		        && (m.first == room->ownId || mRouter->reachable(roomId, m.first));
+		dm.mOnline = mesh ? m.first == room->ownId || std::binary_search(present.begin(), present.end(), m.first)
+		                  : dm.mReachable;
 		dm.mName = nameIn(*room, m.first);
 		info.mMembers.push_back(dm);
 	}
