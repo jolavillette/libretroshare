@@ -751,15 +751,15 @@ void DistantChatService::sendReceiptItem(const DistantChatPeerId& dcpid,uint8_t 
         start += RS_CHAT_RECEIPT_MAX_MSGS ;
 
         uint32_t size = RsChatSerialiser().size(&item) ;
-        RsTemporaryMemory mem(size) ;
+        std::vector<uint8_t> mem(size) ;
 
-        if(!RsChatSerialiser().serialise(&item,mem,&size))
+        if(!RsChatSerialiser().serialise(&item,mem.data(),&size))
         {
             std::cerr << "(EE) DistantChatService::sendReceiptItem(): serialisation error." << std::endl;
             return ;
         }
 
-        mGxsTunnels->sendData(RsGxsTunnelId(dcpid),DISTANT_CHAT_GXS_TUNNEL_SERVICE_ID,mem,size) ;
+        mGxsTunnels->sendData(RsGxsTunnelId(dcpid),DISTANT_CHAT_GXS_TUNNEL_SERVICE_ID,mem.data(),size) ;
     }
     while(start < msgs.size()) ;
 }

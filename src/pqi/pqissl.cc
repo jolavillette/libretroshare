@@ -42,6 +42,7 @@
 #include <retroshare/rsbanlist.h>
 
 #include "rsserver/p3face.h"
+#include "pqi/pqiperson.h"
 
 static struct RsLog::logInfo pqisslzoneInfo = {RsLog::Default, "pqisslzone"};
 #define pqisslzone &pqisslzoneInfo
@@ -338,6 +339,12 @@ bool pqissl::actAsServer()
 #else
 	return (bool)SSL_is_server(ssl_connection);
 #endif
+}
+
+bool pqissl::keepsOwnDialedLink()
+{
+	pqiperson *person = dynamic_cast<pqiperson*>(parent());
+	return person && person->keepsOwnDialedLink();
 }
 
 /* returns ...
