@@ -21,6 +21,7 @@
  *******************************************************************************/
 #pragma once
 
+#include <atomic>
 #include <list>
 #include <map>
 #include <memory>
@@ -88,6 +89,7 @@ public:
 	bool leaveRoom(const RsDistantRoomId& roomId) override;
 	bool eraseRoomHistory(const RsDistantRoomId& roomId) override;
 	bool getRoomStats(RsDistantRoomStats& stats) override;
+	bool getRoomsRevision(uint64_t& revision) override;
 	bool injectRoomItem( const RsDistantRoomId& roomId, const RsGxsId& fromId,
 	                     const std::string& itemBase64 ) override;
 	bool getLastRoomItem(const RsDistantRoomId& roomId, std::string& itemBase64) override;
@@ -187,6 +189,9 @@ private:
 	/// nickname of a participant: signed in the room, else from the identity cache
 	std::string nameIn(const Room& room, const RsGxsId& id) const;
 	uint64_t helloPeriodMs() const;
+	/// What the API answers changed: moves the revision, and saves if priority says so.
+	void stateChanged(RsConfigMgr::CheckPriority priority);
+	void stateChanged() { ++mRevision; }
 
 	RsMutex mMtx;	/// rooms, router, statistics
 	std::map<RsDistantRoomId, std::unique_ptr<Room> > mRooms;
@@ -195,6 +200,7 @@ private:
 	uint32_t mTimeScale;
 	uint64_t mLastPurgeMs;
 	uint64_t mLastLinkCheckMs;
+	std::atomic<uint64_t> mRevision;	/// read without mMtx, see getRoomsRevision()
 
 	RsMutex mQueueMtx;	/// what the tunnel callbacks hand over
 	std::vector<Incoming> mIncoming;

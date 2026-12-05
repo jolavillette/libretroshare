@@ -60,7 +60,7 @@ uint64_t nowMs()
 
 p3DistantRooms::p3DistantRooms(p3IdService* identities) :
     mMtx("p3DistantRooms"), mRouter(new DistantRoomStarRouter),
-    mTimeScale(1), mLastPurgeMs(0), mLastLinkCheckMs(0),
+    mTimeScale(1), mLastPurgeMs(0), mLastLinkCheckMs(0), mRevision(0),
     mQueueMtx("p3DistantRooms incoming"), mTunnels(nullptr),
     mGixs(identities), mIdentity(identities) {}
 
@@ -151,16 +151,26 @@ void p3DistantRooms::threadTick()
 			{
 				if(i.status == RsGxsTunnelService::RS_GXS_TUNNEL_STATUS_CAN_TALK)
 				{
-					if(mRouter->linkUp(i.tunnel)) onLinkUp(i.tunnel, now);
+					if(mRouter->linkUp(i.tunnel))
+					{
+						onLinkUp(i.tunnel, now);
+						stateChanged();	// reachability
+					}
 				}
 				else if(i.status == RsGxsTunnelService::RS_GXS_TUNNEL_STATUS_TUNNEL_DN
 				        || i.status == RsGxsTunnelService::RS_GXS_TUNNEL_STATUS_REMOTELY_CLOSED)
-					mRouter->linkDown(i.tunnel);
+				{
+					if(mRouter->linkDown(i.tunnel)) stateChanged();
+				}
 				continue;
 			}
 
 			// Data came through it: the link is up.
-			if(mRouter->linkUp(i.tunnel)) onLinkUp(i.tunnel, now);
+			if(mRouter->linkUp(i.tunnel))
+			{
+				onLinkUp(i.tunnel, now);
+				stateChanged();
+			}
 
 			RsDistantRoomId roomId;
 			RsGxsId from;
@@ -216,7 +226,8 @@ void p3DistantRooms::flushWork()
 	if(failed.empty() && opened.empty()) return;
 
 	RS_STACK_MUTEX(mMtx);
-	for(const RsGxsTunnelId& t : failed) mRouter->linkDown(t);
+	for(const RsGxsTunnelId& t : failed)
+		if(mRouter->linkDown(t)) stateChanged();
 	for(const auto& o : opened) mRouter->linkKnown(o.first, o.second.second, o.second.first);
 }
 
@@ -278,7 +289,7 @@ void p3DistantRooms::periodic(uint64_t now)
 			}
 			else ++it;
 
-		if(erased) IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_LESS);
+		if(erased) stateChanged(RsConfigMgr::CheckPriority::SAVE_LESS);
 	}
 }
 
@@ -402,7 +413,7 @@ bool p3DistantRooms::submitOwnEvent(Room& room, RsDistantRoomEventItem& ev, Sha1
 	}
 
 	if(hash) *hash = RsDirUtil::sha1sum(bytes.data(), bytes.size());
-	IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
+	stateChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
 	return true;
 }
 
@@ -418,6 +429,7 @@ void p3DistantRooms::storeMessage(
 	m.msg.mRecvTime = static_cast<rstime_t>(now);
 	m.msg.mText = msg.mText;
 	room.messages.push_back(std::move(m));
+	stateChanged();
 }
 
 std::vector<RsGxsId> p3DistantRooms::recipients(const Room& room, const RsGxsId& except) const
@@ -543,7 +555,7 @@ bool p3DistantRooms::handleEvent(
 			return true;
 		}
 		forwardEvent(room, ev, bytes);
-		IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
+		stateChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
 		return true;
 	}
 
@@ -576,7 +588,7 @@ bool p3DistantRooms::handleEvent(
 	pruneOutbox(room, 0);
 	// Expelled: nothing more to say to the conductor, and nothing to get from it.
 	if(removed(room)) mRouter->removeRoute(room.state.roomId());
-	IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
+	stateChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
 	return true;
 }
 
@@ -607,7 +619,7 @@ bool p3DistantRooms::handleMessage(
 	room.state.markSeen(msg.mAuthor, msg.mCounter);
 	storeMessage(room, msg, bytes, nowMs());
 	if(room.isConductor) forwardMessage(room, msg.mAuthor, bytes);
-	IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_OFTEN);
+	stateChanged(RsConfigMgr::CheckPriority::SAVE_OFTEN);
 	return true;
 }
 
@@ -727,7 +739,7 @@ void p3DistantRooms::pruneOutbox(Room& room, uint64_t confirmedCounter)
 		}
 		else ++it;
 	}
-	if(changed) IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_OFTEN);
+	if(changed) stateChanged(RsConfigMgr::CheckPriority::SAVE_OFTEN);
 }
 
 /******************************************************************************/
@@ -808,7 +820,7 @@ bool p3DistantRooms::createRoom(
 	mRouter->addRoute(routeOf(*room));
 	mRooms[id] = std::move(room);
 	roomId = id;
-	IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
+	stateChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
 	return true;
 }
 
@@ -886,7 +898,7 @@ bool p3DistantRooms::joinRoom(const std::string& invitation, RsDistantRoomId& ro
 	mRouter->addRoute(routeOf(*room));
 	roomId = inv->mRoomId;
 	mRooms[roomId] = std::move(room);
-	IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
+	stateChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
 	return true;
 }
 
@@ -927,7 +939,7 @@ bool p3DistantRooms::sendRoomMessage(
 	}
 
 	counter = msg.mCounter;
-	IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_OFTEN);
+	stateChanged(RsConfigMgr::CheckPriority::SAVE_OFTEN);
 	return true;
 }
 
@@ -1072,7 +1084,7 @@ bool p3DistantRooms::leaveRoom(const RsDistantRoomId& roomId)
 
 		mRouter->removeRoute(roomId);
 		mRooms.erase(roomId);
-		IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
+		stateChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
 	}
 
 	flushWork();
@@ -1090,7 +1102,7 @@ bool p3DistantRooms::eraseRoomHistory(const RsDistantRoomId& roomId)
 	for(const StoredMsg& m : room->messages)
 		room->state.forgetUpTo(m.msg.mAuthor, m.msg.mCounter);
 	room->messages.clear();
-	IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
+	stateChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
 	return true;
 }
 
@@ -1100,6 +1112,18 @@ bool p3DistantRooms::getRoomStats(RsDistantRoomStats& stats)
 	stats = mStats;
 	stats.mLinksUp = mRouter->linksUp();
 	return true;
+}
+
+bool p3DistantRooms::getRoomsRevision(uint64_t& revision)
+{
+	revision = mRevision;
+	return true;
+}
+
+void p3DistantRooms::stateChanged(RsConfigMgr::CheckPriority priority)
+{
+	++mRevision;
+	IndicateConfigChanged(priority);
 }
 
 bool p3DistantRooms::injectRoomItem(

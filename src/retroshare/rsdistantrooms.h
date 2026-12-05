@@ -291,6 +291,18 @@ public:
 	                          RsDistantRoomInfo& info ) = 0;
 
 	/**
+	 * @brief Revision of what getRooms(), getRoomInfo() and getRoomMessages()
+	 *	answer: it moves whenever they may answer something new. It reads a
+	 *	counter and never waits, so a client may call it often and read the
+	 *	rooms only when it moved. Nicknames found later in the identity cache
+	 *	do not move it.
+	 * @jsonapi{development}
+	 * @param[out] revision current revision
+	 * @return true
+	 */
+	virtual bool getRoomsRevision(uint64_t& revision) = 0;
+
+	/**
 	 * @brief Change the room rules (owner and admins)
 	 * @jsonapi{development}
 	 * @param[in] roomId room
