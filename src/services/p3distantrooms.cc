@@ -25,6 +25,7 @@
 #include <algorithm>
 #include <chrono>
 #include <ctime>
+#include <limits>
 #include <thread>
 
 #include "rsitems/rsdistantroomitems.h"
@@ -57,6 +58,9 @@ const uint64_t PRESENCE_PERIOD_MS  = 120*1000;	/// mesh: presence announce, divi
 const uint64_t PRESENCE_TTL_MS     = 300*1000;	/// mesh: a member not heard of for this long is away
 const uint64_t PRESENCE_RETRY_MS   = 5000;	/// our announce could not be signed: tried again
 const int      OWN_KEY_WAIT_STEPS  = 100;		/// 100 ms each: a new identity reaches the cache in a few seconds
+/// Own counters a node may use between two saves of its configuration: after a
+/// restart it starts past them, so that a crash never makes it use one twice.
+const uint64_t OWN_COUNTER_SKIP    = 1000;
 
 uint64_t nowMs()
 {
@@ -901,6 +905,15 @@ void p3DistantRooms::handleHello(Room& room, const RsGxsId& from, const RsDistan
 	// The conductor's HELLO: what it holds of ours.
 	auto hw = hello.mHighWater.find(room.ownId);
 	pruneOutbox(room, hw == hello.mHighWater.end() ? 0 : hw->second);
+
+	// It holds a later message of ours than we know of (our state came back
+	// from an older save): our counter goes past it.
+	if( hw != hello.mHighWater.end() && hw->second > room.ownCounter
+	        && hw->second < std::numeric_limits<uint64_t>::max()/2 )
+	{
+		room.ownCounter = hw->second;
+		stateChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
+	}
 }
 
 void p3DistantRooms::answerHello(Room& room, const RsGxsId& member, const RsDistantRoomHelloItem& hello)
@@ -1401,7 +1414,10 @@ bool p3DistantRooms::sendRoomMessage(
 	}
 
 	counter = msg.mCounter;
-	stateChanged(RsConfigMgr::CheckPriority::SAVE_OFTEN);
+	// Saved soon enough that the counters skipped at load cover those used
+	// since the last save.
+	stateChanged( room->ownCounter >= room->savedCounter + OWN_COUNTER_SKIP/2
+	              ? RsConfigMgr::CheckPriority::SAVE_NOW : RsConfigMgr::CheckPriority::SAVE_OFTEN );
 	return true;
 }
 
@@ -1649,9 +1665,9 @@ bool p3DistantRooms::saveList(bool& cleanup, std::list<RsItem*>& items)
 	cleanup = true;
 	RS_STACK_MUTEX(mMtx);
 
-	for(const auto& r : mRooms)
+	for(auto& r : mRooms)
 	{
-		const Room& room = *r.second;
+		Room& room = *r.second;
 		auto* c = new RsDistantRoomConfigItem;
 		c->mRoomId = r.first;
 		c->mName = room.name;
@@ -1660,6 +1676,7 @@ bool p3DistantRooms::saveList(bool& cleanup, std::list<RsItem*>& items)
 		c->mConductorId = room.conductorId;
 		c->mConductorKey = room.conductorKey;
 		c->mOwnCounter = room.ownCounter;
+		room.savedCounter = room.ownCounter;
 		c->mEvents = room.state.log();
 		// mHistorySecs 0: members keep the history in memory only.
 		if(room.isConductor || room.state.policy().mHistorySecs)
@@ -1688,7 +1705,10 @@ bool p3DistantRooms::loadList(std::list<RsItem*>& items)
 			room->ownId = c->mOwnId;
 			room->conductorId = c->mConductorId;
 			room->conductorKey = c->mConductorKey;
-			room->ownCounter = c->mOwnCounter;
+			// The counters used since the last save were lost if the node
+			// crashed: the next ones start past them.
+			room->savedCounter = c->mOwnCounter;
+			room->ownCounter = c->mOwnCounter + OWN_COUNTER_SKIP;
 			room->outbox = c->mOutbox;
 			room->routing = c->mRouting;
 			room->contacts = c->mContacts;
