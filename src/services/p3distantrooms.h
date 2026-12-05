@@ -58,12 +58,21 @@ class RsIdentity;
  *
  * Mesh room (no conductor): every member checks every item, keeps it, and
  * passes a new one on to the members it links to (the router chooses them),
- * except the one it came from. Neighbours send each other HELLO when their
- * link comes up and every HELLO period, with the heads of their log and the
- * recent message counters per author, and answer with what the other lacks.
- * A member's own events take effect at once and spread the same way. An
- * invitee links to the contacts of its invitation, gets the log from them,
- * applies its own JOIN once it holds the INVITE, and joins the ring.
+ * except the one it came from; a copy of an item already held is dropped
+ * before its signature is checked. Neighbours send each other HELLO when
+ * their link comes up and every HELLO period, with the heads of their log and
+ * the recent message counters per author, and answer with what the other
+ * lacks. A periodic HELLO names only the authors whose messages changed
+ * lately, but one in FULL_HELLO_EVERY. A member's own events take effect at
+ * once and spread the same way. An invitee links to the contacts of its
+ * invitation, gets the log from them, applies its own JOIN once it holds the
+ * INVITE, and joins the rings.
+ *
+ * Presence: every member announces itself each presence period with a signed
+ * item that spreads like a message (the latest one per author is kept and
+ * passed on, older copies are dropped unchecked); a link that comes up gets
+ * the announces heard lately. The rings join the members heard of within the
+ * presence TTL, so that nobody digs tunnels toward the members who are away.
  *
  * Threads: the tunnel callbacks only queue; one thread of the service does
  * the work. Calls to the tunnel service are made without the service mutex.
@@ -159,6 +168,22 @@ private:
 		std::vector<RsGxsId> contacts;
 		/// mesh: last HELLO sent to a neighbour out of turn, because it held more
 		std::map<RsGxsId, uint64_t> helloAnsweredMs;
+		/// mesh: HELLO periods so far; one in FULL_HELLO_EVERY is full
+		uint32_t helloRounds = 0;
+		/// mesh: when the messages held of each author last changed
+		std::map<RsGxsId, uint64_t> authorChangedMs;
+
+		struct Presence
+		{
+			uint64_t seq = 0;		/// of the latest announce
+			uint64_t heardMs = 0;	/// when it came, our clock
+			std::vector<uint8_t> bytes;
+		};
+		/// mesh: latest presence announce of each member, ours included
+		std::map<RsGxsId, Presence> presence;
+		uint64_t nextPresenceMs = 0;	/// mesh: our next announce
+		/// mesh: the members online the router has
+		std::vector<RsGxsId> presentRouted;
 	};
 
 	struct Incoming
@@ -201,6 +226,11 @@ private:
 	bool handleEvent(Room& room, const RsGxsId& from, const RsDistantRoomEventItem& ev, const std::vector<uint8_t>& bytes, bool mayDefer);
 	bool handleMessage(Room& room, const RsGxsId& from, const RsDistantRoomMsgItem& msg, const std::vector<uint8_t>& bytes, bool mayDefer);
 	void handleHello(Room& room, const RsGxsId& from, const RsDistantRoomHelloItem& hello);
+	bool handlePresence(Room& room, const RsGxsId& from, const RsDistantRoomPresenceItem& p, const std::vector<uint8_t>& bytes, bool mayDefer);
+	/// mesh: our announce, to the neighbours
+	void announcePresence(Room& room, uint64_t nowMs);
+	/// mesh: members heard of within the TTL and us, sorted; empty if nobody else
+	std::vector<RsGxsId> presentMembers(const Room& room, uint64_t nowMs) const;
 	void answerHello(Room& room, const RsGxsId& member, const RsDistantRoomHelloItem& hello);
 	void answerMeshHello(Room& room, const RsGxsId& peer, const RsDistantRoomHelloItem& hello);
 	/// mesh: the HELLO shows an item we lack
@@ -208,7 +238,12 @@ private:
 	void tellRemoved(Room& room, const RsGxsId& id, const RsDistantRoomHelloItem& hello);
 	/// Member side: our identity was expelled; the room keeps its history, without a link.
 	static bool removed(const Room& room);
-	void sendHello(Room& room, const RsGxsId& to, uint64_t nowMs);
+	/**
+	 * @param full mesh: every author; else those whose messages changed
+	 *	lately here, and those of answering
+	 */
+	void sendHello( Room& room, const RsGxsId& to, uint64_t nowMs, bool full = true,
+	                const RsDistantRoomHelloItem* answering = nullptr );
 	void resendOutbox(Room& room, uint64_t nowMs);
 	void pruneOutbox(Room& room, uint64_t confirmedCounter);
 	void retryPending(Room& room);
@@ -218,6 +253,8 @@ private:
 	/// nickname of a participant: signed in the room, else from the identity cache
 	std::string nameIn(const Room& room, const RsGxsId& id) const;
 	uint64_t helloPeriodMs() const;
+	uint64_t presencePeriodMs() const;
+	uint64_t presenceTtlMs() const;
 	/// What the API answers changed: moves the revision, and saves if priority says so.
 	void stateChanged(RsConfigMgr::CheckPriority priority);
 	void stateChanged() { ++mRevision; }

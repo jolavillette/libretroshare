@@ -156,6 +156,9 @@ struct RsDistantRoomInfo : RsSerializable
 	uint32_t mEventCount = 0;	/// length of the change log held here
 	uint32_t mMessageCount = 0;	/// messages held here
 	uint32_t mLinks = 0;		/// tunnels of this room that carry data now
+	/// mesh: members heard of lately (presence announces), us included; 0 if
+	/// we have heard of nobody, and then every member counts as online
+	uint32_t mPresent = 0;
 
 	void serial_process( RsGenericSerializer::SerializeJob j,
 	                     RsGenericSerializer::SerializeContext& ctx ) override
@@ -174,6 +177,7 @@ struct RsDistantRoomInfo : RsSerializable
 		RS_SERIAL_PROCESS(mEventCount);
 		RS_SERIAL_PROCESS(mMessageCount);
 		RS_SERIAL_PROCESS(mLinks);
+		RS_SERIAL_PROCESS(mPresent);
 	}
 };
 
@@ -212,6 +216,14 @@ struct RsDistantRoomStats : RsSerializable
 	uint32_t mForwarded = 0;			/// conductor: copies sent to members
 	uint32_t mQueued = 0;				/// conductor: copies waiting for an absent member
 	uint32_t mLinksUp = 0;				/// tunnels of the rooms that carry data now
+	/// tunnels the rooms need that carry no data now: dug for, or waited for
+	uint32_t mLinksWanted = 0;
+	uint32_t mLinksRequested = 0;		/// tunnel requests made since the start
+	uint32_t mHelloSent = 0;			/// HELLO items sent
+	uint64_t mHelloBytes = 0;			/// their size, in bytes
+	uint32_t mPresenceSent = 0;			/// mesh: presence announces sent, ours and passed on
+	/// mesh: copies of items already held, dropped before checking their signature
+	uint32_t mDuplicatesDropped = 0;
 
 	void serial_process( RsGenericSerializer::SerializeJob j,
 	                     RsGenericSerializer::SerializeContext& ctx ) override
@@ -225,6 +237,12 @@ struct RsDistantRoomStats : RsSerializable
 		RS_SERIAL_PROCESS(mForwarded);
 		RS_SERIAL_PROCESS(mQueued);
 		RS_SERIAL_PROCESS(mLinksUp);
+		RS_SERIAL_PROCESS(mLinksWanted);
+		RS_SERIAL_PROCESS(mLinksRequested);
+		RS_SERIAL_PROCESS(mHelloSent);
+		RS_SERIAL_PROCESS(mHelloBytes);
+		RS_SERIAL_PROCESS(mPresenceSent);
+		RS_SERIAL_PROCESS(mDuplicatesDropped);
 	}
 };
 

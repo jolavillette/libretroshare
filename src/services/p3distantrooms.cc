@@ -52,6 +52,11 @@ const uint64_t LINK_CHECK_MS       = 10*1000;
 const uint64_t ROUTER_TICK_MS      = 1000;
 const uint64_t LINK_POLL_MS        = 5000;	/// links asked from the tunnel service
 const uint64_t HELLO_ANSWER_MS     = 2000;	/// mesh: at most one HELLO out of turn per neighbour
+const uint32_t FULL_HELLO_EVERY    = 10;	/// mesh: one periodic HELLO in this many names every author
+const uint64_t CHANGED_PERIODS     = 3;		/// mesh: a partial HELLO names the authors changed within this many HELLO periods
+const uint64_t PRESENCE_PERIOD_MS  = 120*1000;	/// mesh: presence announce, divided by the time scale
+const uint64_t PRESENCE_TTL_MS     = 300*1000;	/// mesh: a member not heard of for this long is away
+const uint64_t PRESENCE_RETRY_MS   = 5000;	/// our announce could not be signed: tried again
 const int      OWN_KEY_WAIT_STEPS  = 100;		/// 100 ms each: a new identity reaches the cache in a few seconds
 /// Own counters a node may use between two saves of its configuration: after a
 /// restart it starts past them, so that a crash never makes it use one twice,
@@ -257,9 +262,10 @@ void p3DistantRooms::flushWork()
 	for(const RsGxsTunnelId& t : toClose)
 		mTunnels->closeExistingTunnel(t, GXS_TUNNEL_SERVICE_ID);
 
-	if(failed.empty() && opened.empty()) return;
+	if(failed.empty() && toOpen.empty()) return;
 
 	RS_STACK_MUTEX(mMtx);
+	mStats.mLinksRequested += static_cast<uint32_t>(toOpen.size());
 	for(const RsGxsTunnelId& t : failed)
 		if(mRouter->linkDown(t)) stateChanged();
 	for(const auto& o : opened) mRouter->linkKnown(o.first, o.second.second, o.second.first);
@@ -281,13 +287,26 @@ void p3DistantRooms::periodic(uint64_t now)
 
 		if(isMesh(room))
 		{
+			const bool member = room.state.initialised() && room.state.isMember(room.ownId);
+			if(member && !removed(room) && now >= room.nextPresenceMs) announcePresence(room, now);
+
+			// Members who came or went: the rings change.
+			std::vector<RsGxsId> present = presentMembers(room, now);
+			if(present != room.presentRouted)
+			{
+				room.presentRouted.swap(present);
+				if(!removed(room)) mRouter->addRoute(routeOf(room));
+				stateChanged();
+			}
+
 			if(!removed(room) && now >= room.lastHelloMs + helloPeriodMs())
 			{
 				room.lastHelloMs = now;
 				mRouter->addRoute(routeOf(room));	// nothing is lost if a change missed it
+				const bool full = room.helloRounds++ % FULL_HELLO_EVERY == 0;
 				const std::vector<RsGxsId> peers = mRouter->peers(r.first);
 				for(const RsGxsId& p : peers)
-					if(meshPeer(room, p)) sendHello(room, p, now);
+					if(meshPeer(room, p)) sendHello(room, p, now, full);
 				// Our JOIN, until it takes effect.
 				for(RsDistantRoomBlob& b : room.outbox)
 				{
@@ -365,6 +384,16 @@ uint64_t p3DistantRooms::helloPeriodMs() const
 	return std::max<uint64_t>(1000, HELLO_PERIOD_MS/mTimeScale);
 }
 
+uint64_t p3DistantRooms::presencePeriodMs() const
+{
+	return std::max<uint64_t>(5000, PRESENCE_PERIOD_MS/mTimeScale);
+}
+
+uint64_t p3DistantRooms::presenceTtlMs() const
+{
+	return std::max<uint64_t>(15000, PRESENCE_TTL_MS/mTimeScale);
+}
+
 void p3DistantRooms::onLinkUp(const RsGxsTunnelId& tunnel, uint64_t now)
 {
 	std::vector<RsDistantRoomId> roomIds;
@@ -382,6 +411,12 @@ void p3DistantRooms::onLinkUp(const RsGxsTunnelId& tunnel, uint64_t now)
 			if(!meshPeer(*room, from)) continue;
 			for(const RsDistantRoomBlob& b : room->outbox) mRouter->sendTo(roomId, from, b.mBytes);
 			sendHello(*room, from, now);
+			// Who is online, as we know it.
+			for(const auto& p : room->presence)
+				if( p.first != from && !p.second.bytes.empty()
+				        && now <= p.second.heardMs + presenceTtlMs()
+				        && mRouter->sendTo(roomId, from, p.second.bytes) )
+					++mStats.mPresenceSent;
 			continue;
 		}
 		if(room->isConductor || from != room->conductorId) continue;
@@ -449,6 +484,7 @@ DistantRoomRoute p3DistantRooms::routeOf(const Room& room) const
 		for(const auto& m : room.state.members())
 			if(m.second.role != Role::NONE) r.mMembers.push_back(m.first);
 		r.mGuests = room.state.invitees();
+		r.mPresent = presentMembers(room, nowMs());
 	}
 	else r.mMembers = room.contacts;	// until our JOIN takes effect
 	return r;
@@ -544,6 +580,7 @@ void p3DistantRooms::storeMessage(
 	m.msg.mRecvTime = static_cast<rstime_t>(now);
 	m.msg.mText = msg.mText;
 	room.messages.push_back(std::move(m));
+	room.authorChangedMs[msg.mAuthor] = now;
 	stateChanged();
 }
 
@@ -596,14 +633,17 @@ void p3DistantRooms::meshEventApplied(Room& room)
 {
 	const uint64_t now = nowMs();
 
-	// Our JOIN takes effect here once we hold its INVITE.
+	// Our JOIN takes effect here once we hold its INVITE; then we say we are online.
 	for(const RsDistantRoomBlob& b : room.outbox)
 	{
 		std::unique_ptr<RsItem> item( RsDistantRoomCodec::fromBytes(
 		                                  b.mBytes.data(), static_cast<uint32_t>(b.mBytes.size()) ) );
 		auto* ev = dynamic_cast<RsDistantRoomEventItem*>(item.get());
 		if(ev && room.state.applyEvent(*ev, b.mBytes, now) == Verdict::OK)
+		{
 			forwardEvent(room, *ev, b.mBytes);
+			room.nextPresenceMs = 0;
+		}
 	}
 	pruneOutbox(room, 0);
 
@@ -672,6 +712,8 @@ bool p3DistantRooms::handleItem(
 		handleHello(room, from, *hello);
 		return true;
 	}
+	if(auto* p = dynamic_cast<RsDistantRoomPresenceItem*>(ri))
+		return handlePresence(room, from, *p, bytes, mayDefer);
 
 	count(Verdict::MALFORMED);
 	return true;
@@ -703,7 +745,11 @@ bool p3DistantRooms::handleEvent(
 		}
 
 		Verdict v = room.state.applyEvent(ev, bytes, now);
-		if(v == Verdict::DUPLICATE) return true;	// came by another way first
+		if(v == Verdict::DUPLICATE)
+		{
+			++mStats.mDuplicatesDropped;	// came by another way first; known by its hash
+			return true;
+		}
 		if((v == Verdict::BAD_CHAIN || v == Verdict::NOT_ALLOWED) && mayDefer)
 			return false;	// an earlier event has not arrived yet
 		if(v != Verdict::OK)
@@ -785,9 +831,16 @@ bool p3DistantRooms::handleMessage(
 			count(Verdict::NOT_ALLOWED);
 			return true;
 		}
+		// Came by another way first: a counter is marked seen only once its
+		// message was checked, so the copy is not checked again.
+		if(room.state.seen(msg.mAuthor, msg.mCounter))
+		{
+			++mStats.mDuplicatesDropped;
+			return true;
+		}
 		Verdict v = room.state.checkMessage(msg, true);
 		if(v == Verdict::NOT_ALLOWED && mayDefer) return false;
-		if(v == Verdict::DUPLICATE) return true;	// came by another way first
+		if(v == Verdict::DUPLICATE) return true;
 		if(v != Verdict::OK)
 		{
 			count(v);
@@ -927,18 +980,21 @@ void p3DistantRooms::answerMeshHello(Room& room, const RsGxsId& peer, const RsDi
 		for(const StoredMsg& m : room.messages)
 		{
 			if(m.msg.mAuthor == peer || m.blob.mTime < joined) continue;
+			// A partial HELLO says nothing of the authors it leaves out.
+			if(hello.mPartial && !hello.mHighWater.count(m.msg.mAuthor)) continue;
 			if(helloHolds(hello, m.msg.mAuthor, m.msg.mCounter)) continue;
 			if(mRouter->sendTo(roomId, peer, m.blob.mBytes)) ++mStats.mForwarded;
 		}
 	}
 
-	// It holds what we lack: our HELLO now, not at the next period.
+	// It holds what we lack: our HELLO now, not at the next period, with the
+	// authors it named.
 	const uint64_t now = nowMs();
 	uint64_t& last = room.helloAnsweredMs[peer];
 	if(helloHoldsMore(room, hello) && now >= last + HELLO_ANSWER_MS)
 	{
 		last = now;
-		sendHello(room, peer, now);
+		sendHello(room, peer, now, false, &hello);
 	}
 }
 
@@ -979,22 +1035,140 @@ bool p3DistantRooms::removed(const Room& room)
 	return !room.isConductor && room.state.removedAt(room.ownId) >= 0;
 }
 
-void p3DistantRooms::sendHello(Room& room, const RsGxsId& to, uint64_t now)
+void p3DistantRooms::sendHello(
+        Room& room, const RsGxsId& to, uint64_t now, bool full,
+        const RsDistantRoomHelloItem* answering )
 {
 	RsDistantRoomHelloItem h;
 	h.mRoomId = room.state.roomId();
 	h.mEventCount = static_cast<uint32_t>(room.state.log().size());
 	h.mLastEvent = room.state.lastHash();
 	h.mHighWater = room.state.highWater();
-	if(isMesh(room))
+	const bool mesh = isMesh(room);
+	if(mesh)
 	{
+		if(!full)
+		{
+			const uint64_t window = CHANGED_PERIODS*helloPeriodMs();
+			for(auto it = h.mHighWater.begin(); it != h.mHighWater.end();)
+			{
+				auto c = room.authorChangedMs.find(it->first);
+				if( (c != room.authorChangedMs.end() && now <= c->second + window)
+				        || (answering && answering->mHighWater.count(it->first)) )
+					++it;
+				else it = h.mHighWater.erase(it);
+			}
+			h.mPartial = true;
+		}
 		h.mHeads = room.state.heads();
 		h.mRecent = room.state.recentSeen(h.mHighWater);
 	}
 
 	std::vector<uint8_t> bytes = RsDistantRoomCodec::toBytes(&h);
-	if(!bytes.empty()) mRouter->sendTo(room.state.roomId(), to, bytes);
-	if(!room.isConductor) room.lastHelloMs = now;
+	if(!bytes.empty() && mRouter->sendTo(room.state.roomId(), to, bytes))
+	{
+		++mStats.mHelloSent;
+		mStats.mHelloBytes += bytes.size();
+	}
+	// Mesh: the period is the room's, set when the round starts.
+	if(!room.isConductor && !mesh) room.lastHelloMs = now;
+}
+
+bool p3DistantRooms::handlePresence(
+        Room& room, const RsGxsId& from, const RsDistantRoomPresenceItem& p,
+        const std::vector<uint8_t>& bytes, bool mayDefer )
+{
+	if(!isMesh(room) || removed(room))
+	{
+		count(Verdict::NOT_ALLOWED);
+		return true;
+	}
+	if(!room.state.initialised()) return !mayDefer;	// the log first
+	if(!meshPeer(room, from))
+	{
+		count(Verdict::NOT_ALLOWED);
+		return true;
+	}
+
+	// The latest announce of each author counts: an older or the same one is
+	// dropped before its signature is checked.
+	auto e = room.presence.find(p.mAuthor);
+	if(e != room.presence.end() && p.mSeq <= e->second.seq)
+	{
+		++mStats.mDuplicatesDropped;
+		return true;
+	}
+
+	auto mi = room.state.members().find(p.mAuthor);
+	if(mi == room.state.members().end() || mi->second.role == Role::NONE || !mi->second.hasKey)
+	{
+		if(mayDefer) return false;	// its JOIN has not arrived yet
+		count(Verdict::NOT_ALLOWED);
+		return true;
+	}
+	auto& item = const_cast<RsDistantRoomPresenceItem&>(p);	// serialisation is not const
+	if(!DistantRoomState::verifySignature(&item, p.mSignature, mi->second.key))
+	{
+		count(Verdict::BAD_SIGNATURE);
+		return true;
+	}
+
+	Room::Presence& n = room.presence[p.mAuthor];
+	n.seq = p.mSeq;
+	n.heardMs = nowMs();
+	n.bytes = bytes;
+
+	// Passed on as a message is; periodic() changes the rings if it is news.
+	const RsDistantRoomId& roomId = room.state.roomId();
+	for(const RsGxsId& peer : mRouter->peers(roomId))
+		if( peer != from && peer != p.mAuthor && meshPeer(room, peer)
+		        && mRouter->sendTo(roomId, peer, bytes) )
+			++mStats.mPresenceSent;
+	return true;
+}
+
+void p3DistantRooms::announcePresence(Room& room, uint64_t now)
+{
+	Room::Presence& own = room.presence[room.ownId];
+
+	RsDistantRoomPresenceItem p;
+	p.mRoomId = room.state.roomId();
+	p.mAuthor = room.ownId;
+	p.mSeq = std::max(now, own.seq + 1);
+	if(!sign(&p, p.mSignature, room.ownId))
+	{
+		// The key is not in the cache yet: asked for, tried again soon.
+		mGixs->requestPrivateKey(room.ownId);
+		room.nextPresenceMs = now + PRESENCE_RETRY_MS;
+		return;
+	}
+	std::vector<uint8_t> bytes = RsDistantRoomCodec::toBytes(&p);
+	if(bytes.empty()) return;
+
+	room.nextPresenceMs = now + presencePeriodMs();
+	own.seq = p.mSeq;
+	own.heardMs = now;
+	own.bytes = bytes;
+
+	const RsDistantRoomId& roomId = room.state.roomId();
+	for(const RsGxsId& peer : mRouter->peers(roomId))
+		if(meshPeer(room, peer) && mRouter->sendTo(roomId, peer, bytes)) ++mStats.mPresenceSent;
+}
+
+std::vector<RsGxsId> p3DistantRooms::presentMembers(const Room& room, uint64_t now) const
+{
+	std::vector<RsGxsId> out;
+	bool others = false;
+	for(const auto& p : room.presence)
+		if( p.first != room.ownId && now <= p.second.heardMs + presenceTtlMs()
+		        && room.state.isMember(p.first) )
+		{
+			out.push_back(p.first);
+			others = true;
+		}
+	if(!others) return out;
+	out.insert(std::lower_bound(out.begin(), out.end(), room.ownId), room.ownId);
+	return out;
 }
 
 void p3DistantRooms::resendOutbox(Room& room, uint64_t now)
@@ -1296,6 +1470,7 @@ bool p3DistantRooms::getRoomInfo(const RsDistantRoomId& roomId, RsDistantRoomInf
 	const bool mesh = isMesh(*room);
 	const std::vector<RsGxsId> peers = mRouter->peers(roomId);
 	info.mLinks = static_cast<uint32_t>(peers.size());
+	if(mesh) info.mPresent = static_cast<uint32_t>(presentMembers(*room, nowMs()).size());
 	info.mConductorReachable = room->isConductor
 	        || (mesh ? !peers.empty() : mRouter->reachable(roomId, room->conductorId));
 	info.mRemoved = removed(*room);
@@ -1425,6 +1600,7 @@ bool p3DistantRooms::getRoomStats(RsDistantRoomStats& stats)
 	RS_STACK_MUTEX(mMtx);
 	stats = mStats;
 	stats.mLinksUp = mRouter->linksUp();
+	stats.mLinksWanted = mRouter->linksWanted();
 	return true;
 }
 

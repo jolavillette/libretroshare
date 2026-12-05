@@ -59,6 +59,7 @@ RsItem* RsDistantRoomSerialiser::create_item(uint16_t service, uint8_t subtype) 
 	case RS_PKT_SUBTYPE_DISTANT_ROOM_HELLO:      return new RsDistantRoomHelloItem();
 	case RS_PKT_SUBTYPE_DISTANT_ROOM_INVITATION: return new RsDistantRoomInvitationItem();
 	case RS_PKT_SUBTYPE_DISTANT_ROOM_CONFIG:     return new RsDistantRoomConfigItem();
+	case RS_PKT_SUBTYPE_DISTANT_ROOM_PRESENCE:   return new RsDistantRoomPresenceItem();
 	default: return nullptr;
 	}
 }
@@ -124,11 +125,24 @@ void RsDistantRoomHelloItem::serial_process(
 	RS_SERIAL_PROCESS(mEventCount);
 	RS_SERIAL_PROCESS(mLastEvent);
 	RS_SERIAL_PROCESS(mHighWater);
-	if(appended(j, ctx, !mHeads.empty() || !mRecent.empty()))
+	if(appended(j, ctx, !mHeads.empty() || !mRecent.empty() || mPartial))
 	{
 		RS_SERIAL_PROCESS(mHeads);
 		RS_SERIAL_PROCESS(mRecent);
+		if(appended(j, ctx, mPartial)) RS_SERIAL_PROCESS(mPartial);
 	}
+}
+
+void RsDistantRoomPresenceItem::serial_process(
+        RsGenericSerializer::SerializeJob j,
+        RsGenericSerializer::SerializeContext& ctx )
+{
+	RS_SERIAL_PROCESS(mVersion);
+	RS_SERIAL_PROCESS(mRoomId);
+	RS_SERIAL_PROCESS(mAuthor);
+	RS_SERIAL_PROCESS(mSeq);
+	if(!(ctx.mFlags & RsSerializationFlags::SIGNATURE))
+		RS_SERIAL_PROCESS(mSignature);
 }
 
 void RsDistantRoomInvitationItem::serial_process(
