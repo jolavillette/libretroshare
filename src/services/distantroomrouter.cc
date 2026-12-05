@@ -170,6 +170,15 @@ std::vector<RsGxsTunnelId> DistantRoomStarRouter::upLinks() const
 	return out;
 }
 
+uint32_t DistantRoomStarRouter::linksWanted() const
+{
+	// A member's link to the conductor; the conductor waits for its members.
+	uint32_t n = 0;
+	for(const auto& r : mRoutes)
+		if(!r.second.mIsConductor && linkTo(r.second, r.second.mConductorId, true).isNull()) ++n;
+	return n;
+}
+
 void DistantRoomStarRouter::linkKnown(const RsGxsTunnelId& link, const RsGxsId& own, const RsGxsId& peer)
 {
 	Link& l = mLinks[link];
@@ -244,20 +253,35 @@ const uint64_t SKIP_DOWN_MS        = 10*1000;	/// one whose link went down, afte
 const uint64_t INITIATOR_GRACE_MS  = 20*1000;	/// the larger identity opens a link after this
 const uint64_t REQUEST_RETRY_MS    = 60*1000;	/// a request that gave no link is made again
 const uint64_t LINGER_MS           = 60*1000;	/// a link nobody needs stays this long
-const uint64_t REWIRE_MS           = 10*60*1000;	/// chords change, divided by the time scale
-const uint64_t REWIRE_MIN_MS       = 60*1000;
+const uint64_t PROBE_MS            = 15*60*1000;	/// absent members are probed this often, divided by the time scale
+const uint64_t PROBE_MIN_MS        = 2*60*1000;
+const uint64_t PROBE_WINDOW_MS     = 60*1000;	/// a probe digs this long
 
-/// Offset of chord c in [2, n-2]: the same on every member for a room and a period.
-size_t chordOffset(const RsDistantRoomId& roomId, uint64_t period, uint8_t c, size_t n)
+/// SHA1 of (room, tag, identity, n): the same on every member.
+Sha1CheckSum mix(const RsDistantRoomId& roomId, uint8_t tag, const RsGxsId& id, uint64_t n)
 {
-	unsigned char buf[RsDistantRoomId::SIZE_IN_BYTES + 9];
-	memcpy(buf, roomId.toByteArray(), RsDistantRoomId::SIZE_IN_BYTES);
-	for(int k = 0; k < 8; ++k)
-		buf[RsDistantRoomId::SIZE_IN_BYTES + k] = static_cast<unsigned char>(period >> (8*k));
-	buf[RsDistantRoomId::SIZE_IN_BYTES + 8] = c;
-	const unsigned char* h = RsDirUtil::sha1sum(buf, sizeof(buf)).toByteArray();
-	const uint32_t v = (uint32_t(h[0]) << 24) | (uint32_t(h[1]) << 16) | (uint32_t(h[2]) << 8) | h[3];
-	return 2 + v % (n - 3);
+	unsigned char buf[RsDistantRoomId::SIZE_IN_BYTES + 1 + RsGxsId::SIZE_IN_BYTES + 8];
+	unsigned char* b = buf;
+	memcpy(b, roomId.toByteArray(), RsDistantRoomId::SIZE_IN_BYTES);
+	b += RsDistantRoomId::SIZE_IN_BYTES;
+	*b++ = tag;
+	memcpy(b, id.toByteArray(), RsGxsId::SIZE_IN_BYTES);
+	b += RsGxsId::SIZE_IN_BYTES;
+	for(int k = 0; k < 8; ++k) *b++ = static_cast<unsigned char>(n >> (8*k));
+	return RsDirUtil::sha1sum(buf, sizeof(buf));
+}
+
+uint64_t firstBytes(const Sha1CheckSum& h, int from)
+{
+	uint64_t v = 0;
+	for(int k = 0; k < 8; ++k) v = (v << 8) | h.toByteArray()[from + k];
+	return v;
+}
+
+void sortUnique(std::vector<RsGxsId>& v)
+{
+	std::sort(v.begin(), v.end());
+	v.erase(std::unique(v.begin(), v.end()), v.end());
 }
 }
 
@@ -265,9 +289,27 @@ void DistantRoomMeshRouter::addRoute(const DistantRoomRoute& route)
 {
 	Room& room = mRooms[route.mRoomId];
 	room.route = route;
-	std::sort(room.route.mMembers.begin(), room.route.mMembers.end());
-	room.route.mMembers.erase( std::unique(room.route.mMembers.begin(), room.route.mMembers.end()),
-	                           room.route.mMembers.end() );
+	sortUnique(room.route.mMembers);
+	sortUnique(room.route.mPresent);
+
+	// The rings, over the members online and us.
+	const std::vector<RsGxsId>& present = room.route.mPresent;
+	std::vector<RsGxsId> on;
+	for(const RsGxsId& id : room.route.mMembers)
+		if( present.empty() || id == route.mOwnId
+		        || std::binary_search(present.begin(), present.end(), id) )
+			on.push_back(id);
+
+	room.rings.assign(1, on);
+	for(uint8_t c = 1; c <= route.mChords; ++c)
+	{
+		std::vector<std::pair<Sha1CheckSum, RsGxsId> > keyed;
+		for(const RsGxsId& id : on) keyed.push_back(std::make_pair(mix(route.mRoomId, c, id, 0), id));
+		std::sort(keyed.begin(), keyed.end());
+		std::vector<RsGxsId> ring;
+		for(const auto& k : keyed) ring.push_back(k.second);
+		room.rings.push_back(ring);
+	}
 }
 
 void DistantRoomMeshRouter::removeRoute(const RsDistantRoomId& roomId)
@@ -333,9 +375,9 @@ bool DistantRoomMeshRouter::usable(const Room& room, const RsGxsId& peer) const
 	return mNowMs < since + SKIP_NEW_MS;
 }
 
-uint64_t DistantRoomMeshRouter::rewireMs() const
+uint64_t DistantRoomMeshRouter::probePeriodMs() const
 {
-	return std::max<uint64_t>(REWIRE_MIN_MS, REWIRE_MS/mTimeScale);
+	return std::max<uint64_t>(PROBE_MIN_MS, PROBE_MS/mTimeScale);
 }
 
 void DistantRoomMeshRouter::computeWanted(Room& room)
@@ -343,41 +385,50 @@ void DistantRoomMeshRouter::computeWanted(Room& room)
 	const std::vector<RsGxsId>& m = room.route.mMembers;
 	const RsGxsId& own = room.route.mOwnId;
 	std::set<RsGxsId> want;
+	room.probes.clear();
 
-	auto self = std::lower_bound(m.begin(), m.end(), own);
-	if(self == m.end() || *self != own)
+	if(!std::binary_search(m.begin(), m.end(), own))
 	{
 		// Not a member yet: the contacts of the invitation.
 		for(const RsGxsId& id : m) if(id != own) want.insert(id);
 	}
-	else if(m.size() > 1)
+	else if(!room.rings.empty() && room.rings[0].size() > 1)
 	{
-		const size_t n = m.size();
-		const size_t i = static_cast<size_t>(self - m.begin());
-		const size_t chords = room.route.mChords;
-
-		if(2 + 2*chords >= n - 1)
+		const size_t n = room.rings[0].size();
+		if(2 + 2*size_t(room.route.mChords) >= n - 1)
 		{
-			for(const RsGxsId& id : m) if(id != own) want.insert(id);
+			for(const RsGxsId& id : room.rings[0]) if(id != own) want.insert(id);
 		}
-		else
+		else for(const std::vector<RsGxsId>& ring : room.rings)
 		{
-			// Ring, both ways, skipping the neighbours given up on.
+			// Each ring, both ways, skipping the neighbours given up on.
+			const size_t i = static_cast<size_t>(std::find(ring.begin(), ring.end(), own) - ring.begin());
+			if(i == n) continue;
 			for(int dir = -1; dir <= 1; dir += 2)
 				for(size_t k = 1; k < n; ++k)
 				{
-					const RsGxsId& p = m[dir > 0 ? (i + k) % n : (i + n - k) % n];
+					const RsGxsId& p = ring[dir > 0 ? (i + k) % n : (i + n - k) % n];
 					want.insert(p);
 					if(usable(room, p)) break;
 				}
+		}
 
-			// Chords: n > 3 + 2 x chords here.
-			const uint64_t period = mNowMs / rewireMs();
-			for(size_t c = 1; c <= chords; ++c)
+		// Probes: two absent members, for a window each probe period. The
+		// window starts at a time of its own on each member.
+		const std::vector<RsGxsId>& on = room.rings[0];
+		if(!room.route.mPresent.empty() && on.size() < m.size())
+		{
+			const uint64_t period = probePeriodMs();
+			const uint64_t t = mNowMs + firstBytes(mix(room.route.mRoomId, 0, own, 0), 0) % period;
+			if(t % period < std::min(PROBE_WINDOW_MS, period/2))
 			{
-				const size_t off = chordOffset(room.route.mRoomId, period, static_cast<uint8_t>(c), n);
-				want.insert(m[(i + off) % n]);
-				want.insert(m[(i + n - off) % n]);
+				std::vector<RsGxsId> absent;
+				for(const RsGxsId& id : m)
+					if(!std::binary_search(on.begin(), on.end(), id)) absent.push_back(id);
+				const Sha1CheckSum h = mix(room.route.mRoomId, 0, own, t / period);
+				for(int k = 0; k < 2; ++k)
+					room.probes.insert(absent[firstBytes(h, 8*k) % absent.size()]);
+				want.insert(room.probes.begin(), room.probes.end());
 			}
 		}
 	}
@@ -396,7 +447,9 @@ void DistantRoomMeshRouter::tick(uint64_t nowMs)
 	mNowMs = nowMs;
 
 	std::map<Pair, uint64_t> wanted;	/// pair -> wanted since (earliest)
-	std::set<Pair> eager;				/// an invitee to its contacts: they will not open it
+	/// an invitee to its contacts, a member to an absent one it probes: the
+	/// other end will not open it
+	std::set<Pair> eager;
 	for(auto& r : mRooms)
 	{
 		computeWanted(r.second);
@@ -407,7 +460,7 @@ void DistantRoomMeshRouter::tick(uint64_t nowMs)
 			const Pair p(r.second.route.mOwnId, w.first);
 			auto it = wanted.emplace(p, w.second).first;
 			it->second = std::min(it->second, w.second);
-			if(joining) eager.insert(p);
+			if(joining || r.second.probes.count(w.first)) eager.insert(p);
 		}
 	}
 
@@ -522,6 +575,19 @@ std::vector<RsGxsTunnelId> DistantRoomMeshRouter::upLinks() const
 	std::vector<RsGxsTunnelId> out;
 	for(const auto& l : mLinks) if(l.second.up) out.push_back(l.first);
 	return out;
+}
+
+uint32_t DistantRoomMeshRouter::linksWanted() const
+{
+	std::set<Pair> down;
+	for(const auto& r : mRooms)
+		for(const auto& w : r.second.wanted)
+		{
+			const Pair p(r.second.route.mOwnId, w.first);
+			const Link* l = linkOf(p);
+			if(!l || !l->up) down.insert(p);
+		}
+	return static_cast<uint32_t>(down.size());
 }
 
 bool DistantRoomMeshRouter::serves(const RsGxsId& own, const RsGxsId&) const
@@ -655,6 +721,11 @@ std::vector<RsGxsId> DistantRoomRouters::peers(const RsDistantRoomId& roomId) co
 uint32_t DistantRoomRouters::linksUp() const
 {
 	return mStar.linksUp() + mMesh.linksUp();
+}
+
+uint32_t DistantRoomRouters::linksWanted() const
+{
+	return mStar.linksWanted() + mMesh.linksWanted();
 }
 
 std::vector<RsGxsTunnelId> DistantRoomRouters::upLinks() const

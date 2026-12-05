@@ -39,12 +39,15 @@ struct DistantRoomRoute
 
 	/* Mesh rooms. */
 	bool mMesh = false;
-	uint8_t mChords = 0;	/// chords per member on top of the ring
+	uint8_t mChords = 0;	/// rings in a shuffled order, on top of the sorted one
 	/// members, our identity included, sorted; before the log has come, the
 	/// contacts of the invitation
 	std::vector<RsGxsId> mMembers;
 	/// invitees: they link to members to send their JOIN and get the log
 	std::vector<RsGxsId> mGuests;
+	/// members announced online lately, our identity included; empty if we
+	/// know of nobody else: then every member counts as online
+	std::vector<RsGxsId> mPresent;
 };
 
 /** A send the service performs once its mutex is released. */
@@ -98,6 +101,8 @@ public:
 	virtual uint32_t linksUp() const = 0;
 	/// The same links, by id: the service asks the tunnel service whether they still do.
 	virtual std::vector<RsGxsTunnelId> upLinks() const = 0;
+	/// Links the rooms need that carry no data now: dug for, or waited for.
+	virtual uint32_t linksWanted() const = 0;
 
 	/// Time passes: the links a room needs, to open or to close.
 	virtual void tick(uint64_t nowMs) { (void)nowMs; }
@@ -147,6 +152,7 @@ public:
 	std::vector<RsGxsId> peers(const RsDistantRoomId& roomId) const override;
 	uint32_t linksUp() const override;
 	std::vector<RsGxsTunnelId> upLinks() const override;
+	uint32_t linksWanted() const override;
 
 	bool serves(const RsGxsId& own, const RsGxsId& peer) const override;
 	void linkKnown(const RsGxsTunnelId& link, const RsGxsId& own, const RsGxsId& peer) override;
@@ -179,14 +185,21 @@ private:
 };
 
 /**
- * Mesh rooms: no conductor. The members, sorted by identity, form a ring; each
- * one links to the next and to the previous one, and to the two members at each
- * of its chord offsets (drawn from the room id and a period that changes every
- * REWIRE period, the same on every member). A ring neighbour whose link goes
- * down (10 s after) or does not come up (30 s after) is skipped: the member
- * links to the next one too, and so on, so that the members online stay
- * joined when some are away. With 2 + 2 x chords links
- * or more per member, every member links to all the others.
+ * Mesh rooms: no conductor. The members online form rings: one in the order of
+ * their identities, and mChords more, each in an order drawn from the room id,
+ * the ring number and the identity (the same on every member). Each member
+ * links to its two neighbours on every ring: about 2 x (1 + mChords) links,
+ * and a path of O(log n) hops between any two members, since the shuffled
+ * rings act as random shortcuts. A ring neighbour whose link goes down (10 s
+ * after) or does not come up (30 s after) is skipped: the member links to the
+ * next one too, and so on, so that the members online stay joined until the
+ * presence announces drop the absent ones from the rings. With 2 + 2 x mChords
+ * links or more per member, every member links to all the others.
+ *
+ * Members the presence announces leave out are not dug for, but for a probe:
+ * now and then, a member asks for a link to the nearest absent member each
+ * way of the sorted ring, for a short while. Two parts of a room that lost
+ * each other (each one thinks the other is away) find each other again so.
  *
  * Both ends of a pair compute the same links. The smaller identity opens the
  * link; the other one opens it only if it is still down after a grace delay,
@@ -212,6 +225,7 @@ public:
 	std::vector<RsGxsId> peers(const RsDistantRoomId& roomId) const override;
 	uint32_t linksUp() const override;
 	std::vector<RsGxsTunnelId> upLinks() const override;
+	uint32_t linksWanted() const override;
 	void tick(uint64_t nowMs) override;
 	void setTimeScale(uint32_t factor) override { mTimeScale = factor ? factor : 1; }
 
@@ -242,7 +256,10 @@ private:
 	struct Room
 	{
 		DistantRoomRoute route;
+		/// the rings, over the members online: the sorted one, then the shuffled ones
+		std::vector<std::vector<RsGxsId> > rings;
 		std::map<RsGxsId, uint64_t> wanted;	/// peer -> wanted since
+		std::set<RsGxsId> probes;			/// absent members probed now: no grace
 	};
 
 	const Link* linkOf(const Pair& p, RsGxsTunnelId* id = nullptr) const;
@@ -250,7 +267,7 @@ private:
 	bool usable(const Room& room, const RsGxsId& peer) const;
 	void computeWanted(Room& room);
 	static bool isParticipant(const Room& room, const RsGxsId& id);
-	uint64_t rewireMs() const;
+	uint64_t probePeriodMs() const;
 
 	std::map<RsDistantRoomId, Room> mRooms;
 	std::map<RsGxsTunnelId, Link> mLinks;
@@ -284,6 +301,7 @@ public:
 	std::vector<RsGxsId> peers(const RsDistantRoomId& roomId) const override;
 	uint32_t linksUp() const override;
 	std::vector<RsGxsTunnelId> upLinks() const override;
+	uint32_t linksWanted() const override;
 	void tick(uint64_t nowMs) override;
 	void setTimeScale(uint32_t factor) override;
 
