@@ -110,6 +110,11 @@ class peerState
     	uint32_t maxDnRate ;
 };
 
+/// Debug probe (RS_ADDR_PROBE, on by default on Android): names, for the
+/// probe lines, where the address lists the calling thread passes to
+/// p3PeerMgr::updateAddressList() come from. Empty when done.
+void addrProbeSetOrigin(const std::string& origin);
+
 class RsNodeGroupItem;
 struct RsGroupInfo;
 
