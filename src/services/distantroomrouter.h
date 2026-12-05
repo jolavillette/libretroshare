@@ -91,7 +91,8 @@ public:
 	virtual bool knowsLink(const RsGxsTunnelId& link) const = 0;
 	/// The link carries data; returns true if it was down.
 	virtual bool linkUp(const RsGxsTunnelId& link) = 0;
-	virtual void linkDown(const RsGxsTunnelId& link) = 0;
+	/// The link went down; returns true if it was up.
+	virtual bool linkDown(const RsGxsTunnelId& link) = 0;
 	/// Room and participant behind a link; false if none.
 	virtual bool resolve( const RsGxsTunnelId& link,
 	                      RsDistantRoomId& roomId, RsGxsId& from ) const = 0;
@@ -124,7 +125,7 @@ public:
 	void linkKnown(const RsGxsTunnelId& link, const RsGxsId& own, const RsGxsId& peer) override;
 	bool knowsLink(const RsGxsTunnelId& link) const override;
 	bool linkUp(const RsGxsTunnelId& link) override;
-	void linkDown(const RsGxsTunnelId& link) override;
+	bool linkDown(const RsGxsTunnelId& link) override;
 	bool resolve( const RsGxsTunnelId& link,
 	              RsDistantRoomId& roomId, RsGxsId& from ) const override;
 	void takeWork( std::vector<std::pair<RsGxsId,RsGxsId> >& toOpen,

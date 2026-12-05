@@ -144,10 +144,12 @@ bool DistantRoomStarRouter::linkUp(const RsGxsTunnelId& link)
 	return true;
 }
 
-void DistantRoomStarRouter::linkDown(const RsGxsTunnelId& link)
+bool DistantRoomStarRouter::linkDown(const RsGxsTunnelId& link)
 {
 	auto l = mLinks.find(link);
-	if(l != mLinks.end()) l->second.up = false;
+	if(l == mLinks.end() || !l->second.up) return false;
+	l->second.up = false;
+	return true;
 }
 
 bool DistantRoomStarRouter::resolve(
