@@ -220,7 +220,9 @@ public:
 
         // When deferred_keyring is given and the handler can serialise the keyring, a keyring that needs saving
         // is not written: its data is returned, for the caller to write once pgphandlerMtx is released.
-        bool locked_syncPublicKeyring(std::string *deferred_keyring = nullptr,bool *deferred_append = nullptr);
+        // disc_space_ok is the free space answer, asked by the caller before it took pgphandlerMtx; without it
+        // the free space is asked here, when there is something to write.
+        bool locked_syncPublicKeyring(std::string *deferred_keyring = nullptr,bool *deferred_append = nullptr,const bool *disc_space_ok = nullptr);
         void locked_readPrivateTrustDatabase() ;
 		bool locked_writePrivateTrustDatabase() ;
         bool locked_syncTrustDatabase() ;

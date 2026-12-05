@@ -440,6 +440,10 @@ bool PGPHandler::syncDatabase()
     std::string keyring_data ;
     bool append_to_keyring = false ;	// keyring_data is the new keys only, to add at the end of the file
 
+    // The free space is asked before taking the mutex too: the system can take seconds to answer when the
+    // disk has to wake up first.
+    const bool disc_space_ok = RsDiscSpace::checkForDiscSpace(RS_PGP_DIRECTORY) ;
+
     {
         RsStackMutex mtx(pgphandlerMtx) ;				// lock access to PGP memory structures.
         flck.reset(new RsStackFileLock(_pgp_lock_filename)) ;	// lock access to PGP directory.
@@ -447,7 +451,7 @@ bool PGPHandler::syncDatabase()
 #ifdef DEBUG_PGPHANDLER
         RsErr() << "Sync-ing keyrings." ;
 #endif
-        locked_syncPublicKeyring(&keyring_data,&append_to_keyring) ;
+        locked_syncPublicKeyring(&keyring_data,&append_to_keyring,&disc_space_ok) ;
         //locked_syncSecretKeyring() ;
 
         // Now sync the trust database as well.
@@ -521,10 +525,12 @@ bool PGPHandler::syncDatabase()
     return true ;
 }
 
-bool PGPHandler::locked_syncPublicKeyring(std::string *deferred_keyring,bool *deferred_append)
+bool PGPHandler::locked_syncPublicKeyring(std::string *deferred_keyring,bool *deferred_append,const bool *disc_space_ok)
 {
     if(deferred_append != nullptr)
         *deferred_append = false ;
+
+    auto discSpaceOk = [disc_space_ok]() { return disc_space_ok != nullptr ? *disc_space_ok : RsDiscSpace::checkForDiscSpace(RS_PGP_DIRECTORY) ; } ;
 
     struct stat64 buf ;
 #ifdef WINDOWS_SYS
@@ -550,7 +556,7 @@ bool PGPHandler::locked_syncPublicKeyring(std::string *deferred_keyring,bool *de
     // Only new keys since the last save: the caller adds them at the end of the file, the keyring is not
     // serialised whole. When this fails, the handler sets _pubring_changed and the keyring is saved below.
 
-    if(!_pubring_changed && deferred_keyring != nullptr && deferred_append != nullptr && RsDiscSpace::checkForDiscSpace(RS_PGP_DIRECTORY))
+    if(!_pubring_changed && deferred_keyring != nullptr && deferred_append != nullptr && discSpaceOk())
     {
         if(locked_serialiseNewKeys(*deferred_keyring) && !deferred_keyring->empty())
         {
@@ -561,7 +567,7 @@ bool PGPHandler::locked_syncPublicKeyring(std::string *deferred_keyring,bool *de
     }
 
     // Now check if the pubring was locally modified, which needs saving it again
-    if(_pubring_changed && RsDiscSpace::checkForDiscSpace(RS_PGP_DIRECTORY))
+    if(_pubring_changed && discSpaceOk())
     {
         if(deferred_keyring != nullptr && locked_serialiseKeyring(false,*deferred_keyring) && !deferred_keyring->empty())
         {
