@@ -189,6 +189,7 @@ struct RsDistantRoomStats : RsSerializable
 	uint32_t mRejectedMalformed = 0;	/// unknown version, room or format
 	uint32_t mForwarded = 0;			/// conductor: copies sent to members
 	uint32_t mQueued = 0;				/// conductor: copies waiting for an absent member
+	uint32_t mLinksUp = 0;				/// tunnels of the rooms that carry data now
 
 	void serial_process( RsGenericSerializer::SerializeJob j,
 	                     RsGenericSerializer::SerializeContext& ctx ) override
@@ -201,6 +202,7 @@ struct RsDistantRoomStats : RsSerializable
 		RS_SERIAL_PROCESS(mRejectedMalformed);
 		RS_SERIAL_PROCESS(mForwarded);
 		RS_SERIAL_PROCESS(mQueued);
+		RS_SERIAL_PROCESS(mLinksUp);
 	}
 };
 

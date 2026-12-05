@@ -1098,6 +1098,7 @@ bool p3DistantRooms::getRoomStats(RsDistantRoomStats& stats)
 {
 	RS_STACK_MUTEX(mMtx);
 	stats = mStats;
+	stats.mLinksUp = mRouter->linksUp();
 	return true;
 }
 

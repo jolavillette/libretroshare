@@ -117,6 +117,13 @@ bool DistantRoomStarRouter::reachable(const RsDistantRoomId& roomId, const RsGxs
 	return r != mRoutes.end() && !linkTo(r->second, id, true).isNull();
 }
 
+uint32_t DistantRoomStarRouter::linksUp() const
+{
+	uint32_t n = 0;
+	for(const auto& l : mLinks) if(l.second.up) ++n;
+	return n;
+}
+
 void DistantRoomStarRouter::linkKnown(const RsGxsTunnelId& link, const RsGxsId& own, const RsGxsId& peer)
 {
 	Link& l = mLinks[link];

@@ -81,6 +81,8 @@ public:
 	                     const std::vector<uint8_t>& item ) = 0;
 
 	virtual bool reachable(const RsDistantRoomId& roomId, const RsGxsId& id) const = 0;
+	/// Links that carry data now, all rooms together.
+	virtual uint32_t linksUp() const = 0;
 
 	/* Carrier side. */
 
@@ -117,6 +119,7 @@ public:
 	bool sendTo( const RsDistantRoomId& roomId, const RsGxsId& to,
 	             const std::vector<uint8_t>& item ) override;
 	bool reachable(const RsDistantRoomId& roomId, const RsGxsId& id) const override;
+	uint32_t linksUp() const override;
 
 	void linkKnown(const RsGxsTunnelId& link, const RsGxsId& own, const RsGxsId& peer) override;
 	bool knowsLink(const RsGxsTunnelId& link) const override;
