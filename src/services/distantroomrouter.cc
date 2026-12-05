@@ -163,6 +163,13 @@ uint32_t DistantRoomStarRouter::linksUp() const
 	return n;
 }
 
+std::vector<RsGxsTunnelId> DistantRoomStarRouter::upLinks() const
+{
+	std::vector<RsGxsTunnelId> out;
+	for(const auto& l : mLinks) if(l.second.up) out.push_back(l.first);
+	return out;
+}
+
 void DistantRoomStarRouter::linkKnown(const RsGxsTunnelId& link, const RsGxsId& own, const RsGxsId& peer)
 {
 	Link& l = mLinks[link];
@@ -232,7 +239,8 @@ void DistantRoomStarRouter::takeWork(
 
 namespace
 {
-const uint64_t SKIP_AFTER_MS       = 30*1000;	/// a ring neighbour down this long is skipped
+const uint64_t SKIP_NEW_MS         = 30*1000;	/// a ring neighbour whose link does not come up is skipped after this
+const uint64_t SKIP_DOWN_MS        = 10*1000;	/// one whose link went down, after this (the tunnel was silent 26 s already)
 const uint64_t INITIATOR_GRACE_MS  = 20*1000;	/// the larger identity opens a link after this
 const uint64_t REQUEST_RETRY_MS    = 60*1000;	/// a request that gave no link is made again
 const uint64_t LINGER_MS           = 60*1000;	/// a link nobody needs stays this long
@@ -317,11 +325,12 @@ bool DistantRoomMeshRouter::usable(const Room& room, const RsGxsId& peer) const
 {
 	const Link* l = linkOf(Pair(room.route.mOwnId, peer));
 	if(l && l->up) return true;
+	if(l && l->wasUp) return mNowMs < l->changedMs + SKIP_DOWN_MS;
 
 	auto w = room.wanted.find(peer);
 	uint64_t since = w == room.wanted.end() ? mNowMs : w->second;
 	if(l) since = std::max(since, l->changedMs);
-	return mNowMs < since + SKIP_AFTER_MS;
+	return mNowMs < since + SKIP_NEW_MS;
 }
 
 uint64_t DistantRoomMeshRouter::rewireMs() const
@@ -508,6 +517,13 @@ uint32_t DistantRoomMeshRouter::linksUp() const
 	return n;
 }
 
+std::vector<RsGxsTunnelId> DistantRoomMeshRouter::upLinks() const
+{
+	std::vector<RsGxsTunnelId> out;
+	for(const auto& l : mLinks) if(l.second.up) out.push_back(l.first);
+	return out;
+}
+
 bool DistantRoomMeshRouter::serves(const RsGxsId& own, const RsGxsId&) const
 {
 	for(const auto& r : mRooms)
@@ -538,6 +554,7 @@ bool DistantRoomMeshRouter::linkUp(const RsGxsTunnelId& link)
 	auto l = mLinks.find(link);
 	if(l == mLinks.end() || l->second.up) return false;
 	l->second.up = true;
+	l->second.wasUp = true;
 	l->second.changedMs = mNowMs;
 	return true;
 }
@@ -638,6 +655,14 @@ std::vector<RsGxsId> DistantRoomRouters::peers(const RsDistantRoomId& roomId) co
 uint32_t DistantRoomRouters::linksUp() const
 {
 	return mStar.linksUp() + mMesh.linksUp();
+}
+
+std::vector<RsGxsTunnelId> DistantRoomRouters::upLinks() const
+{
+	std::vector<RsGxsTunnelId> out = mStar.upLinks();
+	std::vector<RsGxsTunnelId> m = mMesh.upLinks();
+	out.insert(out.end(), m.begin(), m.end());
+	return out;
 }
 
 void DistantRoomRouters::tick(uint64_t nowMs)

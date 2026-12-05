@@ -96,6 +96,8 @@ public:
 	virtual std::vector<RsGxsId> peers(const RsDistantRoomId& roomId) const = 0;
 	/// Links that carry data now, all rooms together.
 	virtual uint32_t linksUp() const = 0;
+	/// The same links, by id: the service asks the tunnel service whether they still do.
+	virtual std::vector<RsGxsTunnelId> upLinks() const = 0;
 
 	/// Time passes: the links a room needs, to open or to close.
 	virtual void tick(uint64_t nowMs) { (void)nowMs; }
@@ -144,6 +146,7 @@ public:
 	bool reachable(const RsDistantRoomId& roomId, const RsGxsId& id) const override;
 	std::vector<RsGxsId> peers(const RsDistantRoomId& roomId) const override;
 	uint32_t linksUp() const override;
+	std::vector<RsGxsTunnelId> upLinks() const override;
 
 	bool serves(const RsGxsId& own, const RsGxsId& peer) const override;
 	void linkKnown(const RsGxsTunnelId& link, const RsGxsId& own, const RsGxsId& peer) override;
@@ -179,9 +182,10 @@ private:
  * Mesh rooms: no conductor. The members, sorted by identity, form a ring; each
  * one links to the next and to the previous one, and to the two members at each
  * of its chord offsets (drawn from the room id and a period that changes every
- * REWIRE period, the same on every member). A ring neighbour whose link stays
- * down is skipped: the member links to the next one too, and so on, so that
- * the members online stay joined when some are away. With 2 + 2 x chords links
+ * REWIRE period, the same on every member). A ring neighbour whose link goes
+ * down (10 s after) or does not come up (30 s after) is skipped: the member
+ * links to the next one too, and so on, so that the members online stay
+ * joined when some are away. With 2 + 2 x chords links
  * or more per member, every member links to all the others.
  *
  * Both ends of a pair compute the same links. The smaller identity opens the
@@ -207,6 +211,7 @@ public:
 	bool reachable(const RsDistantRoomId& roomId, const RsGxsId& id) const override;
 	std::vector<RsGxsId> peers(const RsDistantRoomId& roomId) const override;
 	uint32_t linksUp() const override;
+	std::vector<RsGxsTunnelId> upLinks() const override;
 	void tick(uint64_t nowMs) override;
 	void setTimeScale(uint32_t factor) override { mTimeScale = factor ? factor : 1; }
 
@@ -230,6 +235,7 @@ private:
 		RsGxsId peer;
 		bool up = false;
 		bool opened = false;		/// we asked for it
+		bool wasUp = false;			/// carried data once
 		uint64_t changedMs = 0;		/// known, up or down since
 	};
 
@@ -277,6 +283,7 @@ public:
 	bool reachable(const RsDistantRoomId& roomId, const RsGxsId& id) const override;
 	std::vector<RsGxsId> peers(const RsDistantRoomId& roomId) const override;
 	uint32_t linksUp() const override;
+	std::vector<RsGxsTunnelId> upLinks() const override;
 	void tick(uint64_t nowMs) override;
 	void setTimeScale(uint32_t factor) override;
 

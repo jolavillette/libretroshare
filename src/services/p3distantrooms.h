@@ -229,6 +229,7 @@ private:
 	uint64_t mLastPurgeMs;
 	uint64_t mLastLinkCheckMs;
 	uint64_t mLastRouterTickMs;
+	uint64_t mLastLinkPollMs;	/// service thread only
 	std::atomic<uint64_t> mRevision;	/// read without mMtx, see getRoomsRevision()
 
 	RsMutex mQueueMtx;	/// what the tunnel callbacks hand over
