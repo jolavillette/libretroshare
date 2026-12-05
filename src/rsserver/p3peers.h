@@ -110,11 +110,20 @@ public:
     virtual	bool removeFriend(const RsPgpId& gpgid) override;
     virtual bool removeFriendLocation(const RsPeerId& sslId) override;
 
+	void addToIgnoreList(const RsPgpId& pgpId, const std::string& name) override;
+	void removeFromIgnoreList(const RsPgpId& pgpId) override;
+	bool isIgnored(const RsPgpId& pgpId) override;
+	void getIgnoreList(std::map<RsPgpId, std::string>& ids) override;
+
 	/* keyring management */
     virtual bool removeKeysFromPGPKeyring(const std::set<RsPgpId> &pgp_ids,std::string& backup_file,uint32_t& error_code) override;
 
 	/* Network Stuff */
     virtual	bool connectAttempt(const RsPeerId &id) override;
+    bool addToNoDialList(const RsPeerId& sslId) override;
+    bool removeFromNoDialList(const RsPeerId& sslId) override;
+    bool isInNoDialList(const RsPeerId& sslId) override;
+    void getNoDialList(std::set<RsPeerId>& sslIds) override;
     virtual bool setLocation(const RsPeerId &ssl_id, const std::string &location) override;//location is shown in the gui to differentiate ssl certs
     virtual bool setHiddenNode(const RsPeerId &id, const std::string &hidden_node_address) override;
     virtual bool setHiddenNode(const RsPeerId &id, const std::string &address, uint16_t port) override;
