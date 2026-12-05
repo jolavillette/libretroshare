@@ -866,6 +866,78 @@ build_librnp()
 	git_source_get "$S_dir" "$LIBRNP_SOURCE_REPO" \
 		"${LIBRNP_SOURCE_VERSION}" "src/libsexpp" || return $?
 
+	# rnp validates a protected secret key again each time it decrypts it for
+	# use (a decryption, a signature), and its OpenSSL backend does it with
+	# EVP_PKEY_pairwise_check(), whose primality tests of p and q take 0.6 s for
+	# a 4096-bit RSA key on a phone: at each login, the node's SSL password being
+	# a PGP-encrypted file, and at each PGP signature. The patch keeps that
+	# check's comparisons of the secret fields with the public ones (n = p * q,
+	# e * d = 1 mod lcm(p - 1, q - 1), u * p = 1 mod q), which catch a key whose
+	# public fields were altered, and drops the primality tests. Skipped when
+	# the checkout already has it.
+	grep -q secret_matches_public "${S_dir}/src/lib/crypto/rsa_ossl.cpp" ||
+	git -C "${S_dir}" apply - <<'EOF' || return $?
+--- a/src/lib/crypto/rsa_ossl.cpp
++++ b/src/lib/crypto/rsa_ossl.cpp
+@@ -255,9 +255,56 @@
+ }
+ #endif
+ 
++/* Checks that the secret fields match the public ones: e is odd and above 1,
++ * n = p * q, e * d = 1 mod lcm(p - 1, q - 1) and u * p = 1 mod q. These are the
++ * checks of EVP_PKEY_pairwise_check() and EVP_PKEY_check() without their
++ * primality tests of p and q: about 128 modular exponentiations of half the key
++ * size, 0.6 s for a 4096-bit key on a phone, paid at each use of a protected
++ * secret key since it is validated again once decrypted. A secret key whose
++ * public fields were altered fails these checks whatever p and q are. */
++static bool
++secret_matches_public(const Key &key)
++{
++    rnp::bn          n(key.n);
++    rnp::bn          e(key.e);
++    rnp::bn          d(key.d);
++    rnp::bn          p(key.p);
++    rnp::bn          q(key.q);
++    rnp::bn          u(key.u);
++    rnp::ossl::BNCtx bnctx(BN_CTX_new());
++    if (!n || !e || !d || !p || !q || !u || !bnctx) {
++        /* LCOV_EXCL_START */
++        RNP_LOG("Out of memory");
++        return false;
++        /* LCOV_EXCL_END */
++    }
++    BN_CTX_start(bnctx.get());
++    auto t = BN_CTX_get(bnctx.get());
++    auto p1 = BN_CTX_get(bnctx.get());
++    auto q1 = BN_CTX_get(bnctx.get());
++    auto g = BN_CTX_get(bnctx.get());
++    auto l = BN_CTX_get(bnctx.get());
++    bool ok = t && p1 && q1 && g && l && BN_is_odd(e.get()) && !BN_is_one(e.get()) &&
++              BN_mul(t, p.get(), q.get(), bnctx.get()) && !BN_cmp(t, n.get()) &&
++              BN_sub(p1, p.get(), BN_value_one()) && BN_sub(q1, q.get(), BN_value_one()) &&
++              BN_gcd(g, p1, q1, bnctx.get()) && BN_mul(t, p1, q1, bnctx.get()) &&
++              BN_div(l, NULL, t, g, bnctx.get()) &&
++              BN_mod_mul(t, d.get(), e.get(), l, bnctx.get()) && BN_is_one(t) &&
++              BN_mod_mul(t, u.get(), p.get(), q.get(), bnctx.get()) && BN_is_one(t);
++    BN_CTX_end(bnctx.get());
++    return ok;
++}
++
+ rnp_result_t
+ Key::validate(rnp::RNG &rng, bool secret) const noexcept
+ {
++    if (secret) {
++        if (!secret_matches_public(*this)) {
++            RNP_LOG("Secret key fields do not match the public key");
++            return RNP_ERROR_GENERIC;
++        }
++        return RNP_SUCCESS;
++    }
+ #if defined(CRYPTO_BACKEND_OPENSSL3)
+     auto ctx = init_context(*this, secret);
+     if (!ctx) {
+EOF
+
 	# Patch FindOpenSSLFeatures.cmake to support cross-compilation via
 	# CMAKE_CROSSCOMPILING_EMULATOR (e.g. qemu-user-static).
 	# 1. Prepend emulator to FOF before the feature detection foreach loop
