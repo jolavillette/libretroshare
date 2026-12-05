@@ -28,6 +28,19 @@
 using Kind = RsDistantRoomEventKind;
 using Role = RsDistantRoomRole;
 
+namespace
+{
+/// A member's nickname, cut to 64 bytes on a UTF-8 character boundary.
+std::string boundedName(const std::string& name)
+{
+	const size_t MAX_BYTES = 64;
+	if(name.size() <= MAX_BYTES) return name;
+	size_t n = MAX_BYTES;
+	while(n > 0 && (static_cast<unsigned char>(name[n]) & 0xC0) == 0x80) --n;
+	return name.substr(0, n);
+}
+}
+
 bool DistantRoomState::verifyKey(const RsTlvPublicRSAKey& key, const RsGxsId& id)
 {
 	return !id.isNull() && key.keyId == id && GxsSecurity::checkPublicKey(key);
@@ -47,6 +60,12 @@ RsDistantRoomRole DistantRoomState::roleOf(const RsGxsId& id) const
 {
 	auto it = mMembers.find(id);
 	return it == mMembers.end() ? Role::NONE : it->second.role;
+}
+
+std::string DistantRoomState::nameOf(const RsGxsId& id) const
+{
+	auto it = mMembers.find(id);
+	return it == mMembers.end() ? std::string() : it->second.name;
 }
 
 bool DistantRoomState::canSeeMembers(RsDistantRoomRole role) const
@@ -209,6 +228,12 @@ DistantRoomState::Verdict DistantRoomState::applyEvent(
 		case Kind::CREATE:
 			break;
 		}
+
+		// Every event but CREATE (whose name is the room's) carries the
+		// nickname of its author.
+		auto author = mMembers.find(ev.mAuthor);
+		if(!ev.mName.empty() && author != mMembers.end())
+			author->second.name = boundedName(ev.mName);
 	}
 
 	RsDistantRoomBlob blob;

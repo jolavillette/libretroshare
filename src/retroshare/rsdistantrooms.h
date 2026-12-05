@@ -103,6 +103,9 @@ struct RsDistantRoomMember : RsSerializable
 	RsDistantRoomRole mRole = RsDistantRoomRole::NONE;
 	/// conductor side: a tunnel to this member is up; member side: unknown
 	bool mReachable = false;
+	/// nickname the member signed in its last change event, else the one of
+	/// the identity if this node knows it; empty if neither
+	std::string mName;
 
 	void serial_process( RsGenericSerializer::SerializeJob j,
 	                     RsGenericSerializer::SerializeContext& ctx ) override
@@ -110,6 +113,7 @@ struct RsDistantRoomMember : RsSerializable
 		RS_SERIAL_PROCESS(mId);
 		RS_SERIAL_PROCESS(mRole);
 		RS_SERIAL_PROCESS(mReachable);
+		RS_SERIAL_PROCESS(mName);
 	}
 };
 
@@ -155,6 +159,8 @@ struct RsDistantRoomMessage : RsSerializable
 	rstime_t mSendTime = 0;	/// author's clock
 	rstime_t mRecvTime = 0;	/// this node's clock, milliseconds since the epoch
 	std::string mText;
+	/// author's nickname, as RsDistantRoomMember::mName; empty if unknown
+	std::string mAuthorName;
 
 	void serial_process( RsGenericSerializer::SerializeJob j,
 	                     RsGenericSerializer::SerializeContext& ctx ) override
@@ -164,6 +170,7 @@ struct RsDistantRoomMessage : RsSerializable
 		RS_SERIAL_PROCESS(mSendTime);
 		RS_SERIAL_PROCESS(mRecvTime);
 		RS_SERIAL_PROCESS(mText);
+		RS_SERIAL_PROCESS(mAuthorName);
 	}
 };
 

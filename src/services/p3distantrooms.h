@@ -181,6 +181,8 @@ private:
 	void onLinkUp(const RsGxsTunnelId& tunnel, uint64_t nowMs);
 	void periodic(uint64_t nowMs);
 	void count(Verdict v);
+	/// nickname of a participant: signed in the room, else from the identity cache
+	std::string nameIn(const Room& room, const RsGxsId& id) const;
 	uint64_t helloPeriodMs() const;
 
 	RsMutex mMtx;	/// rooms, router, statistics
