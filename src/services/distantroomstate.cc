@@ -91,6 +91,12 @@ int DistantRoomState::eventIndex(const Sha1CheckSum& h) const
 	return it == mEventIndex.end() ? -1 : it->second;
 }
 
+int DistantRoomState::removedAt(const RsGxsId& id) const
+{
+	auto it = mRemovedAt.find(id);
+	return it == mRemovedAt.end() ? -1 : it->second;
+}
+
 DistantRoomState::Verdict DistantRoomState::checkRights(const RsDistantRoomEventItem& ev) const
 {
 	const Role author = roleOf(ev.mAuthor);
@@ -204,6 +210,7 @@ DistantRoomState::Verdict DistantRoomState::applyEvent(
 		case Kind::JOIN:
 		{
 			mInvites.erase(ev.mAuthor);
+			mRemovedAt.erase(ev.mAuthor);
 			Member& m = mMembers[ev.mAuthor];
 			m.role = mPolicy.mJoinRole == Role::OWNER ? Role::ADMIN : mPolicy.mJoinRole;
 			if(m.role == Role::NONE) m.role = Role::READER;
@@ -214,6 +221,7 @@ DistantRoomState::Verdict DistantRoomState::applyEvent(
 		}
 		case Kind::LEAVE:
 			mMembers[ev.mAuthor].role = Role::NONE;
+			mRemovedAt[ev.mAuthor] = static_cast<int>(mLog.size());
 			break;
 		case Kind::ROLE:
 			mMembers[ev.mTarget].role = ev.mRole;
@@ -221,6 +229,7 @@ DistantRoomState::Verdict DistantRoomState::applyEvent(
 		case Kind::EXPEL:
 			mInvites.erase(ev.mTarget);
 			if(mMembers.count(ev.mTarget)) mMembers[ev.mTarget].role = Role::NONE;
+			mRemovedAt[ev.mTarget] = static_cast<int>(mLog.size());	// the index this event takes
 			break;
 		case Kind::SETTINGS:
 			mPolicy = ev.mPolicy;

@@ -131,6 +131,8 @@ struct RsDistantRoomInfo : RsSerializable
 	uint32_t mMemberCount = 0;
 	/// member side: the tunnel to the conductor is up
 	bool mConductorReachable = false;
+	/// member side: our identity was expelled; the room keeps its history until we leave it
+	bool mRemoved = false;
 	uint32_t mEventCount = 0;	/// length of the change log held here
 	uint32_t mMessageCount = 0;	/// messages held here
 
@@ -147,6 +149,7 @@ struct RsDistantRoomInfo : RsSerializable
 		RS_SERIAL_PROCESS(mMembers);
 		RS_SERIAL_PROCESS(mMemberCount);
 		RS_SERIAL_PROCESS(mConductorReachable);
+		RS_SERIAL_PROCESS(mRemoved);
 		RS_SERIAL_PROCESS(mEventCount);
 		RS_SERIAL_PROCESS(mMessageCount);
 	}
