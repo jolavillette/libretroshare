@@ -96,6 +96,11 @@ std::string socket_errorType(int err);
 
 bool getLocalAddresses(std::vector<sockaddr_storage> & addrs);
 
+/// Length of the network prefix (the netmask) of the interface of this
+/// machine that has address addr. False when none has it.
+bool getLocalAddressPrefixLength( const sockaddr_storage& addr,
+                                  uint8_t& prefixLength );
+
 /* universal socket interface */
 
 int unix_close(int sockfd);
