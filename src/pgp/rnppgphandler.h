@@ -26,6 +26,7 @@
 #include <list>
 #include <map>
 #include <set>
+#include <mutex>
 
 #include "util/rsthreads.h"
 #include "pgp/pgphandler.h"
@@ -93,6 +94,19 @@ public:
         // RNP structures
 
         rnp_ffi_t mRnpFfi;
+
+        void preloadPublicKeyring(const std::string& keyring_file, rstime_t file_time) override;
+
+        // Imports the new and changed keys of the public keyring file read by preloadPublicKeyring(), when it
+        // is still the current file. False when there is none, or on any failure: the file is then read whole.
+        bool locked_importPreloadedPubring(const std::string& keyring_file);
+
+        // Public keyring file read and parsed by preloadPublicKeyring(), waiting for the next
+        // locked_updateKeyringFromDisk() of that file. Guarded by mPreloadMtx, not by pgphandlerMtx.
+        std::mutex mPreloadMtx;
+        rnp_ffi_t mPreloadedPubring = nullptr;
+        std::string mPreloadedPubringPath;
+        rstime_t mPreloadedPubringTime = 0;
 
         void initCertificateInfo(const rnp_key_handle_t& key_handle);
 #ifdef TO_REMOVE

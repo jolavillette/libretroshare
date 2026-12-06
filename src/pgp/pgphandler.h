@@ -223,6 +223,15 @@ public:
         // changed in memory, new keys, or a file changed on disk (or that cannot be read) since it was last read.
         bool locked_syncNeeded() const;
 
+        // Reads and parses a public keyring file changed on disk, without pgphandlerMtx, and keeps it for the
+        // next locked_updateKeyringFromDisk() of that file, which then imports only its new and changed keys.
+        // file_time is the modification time of the file, read before. A handler that cannot do it does
+        // nothing: the file is then read whole under the mutex.
+        virtual void preloadPublicKeyring(const std::string& /*path*/,rstime_t /*file_time*/) {}
+
+        // Modification time of a file. False when the file cannot be read.
+        static bool fileModificationTime(const std::string& path,rstime_t& time);
+
         void locked_updateOwnSignatureFlag(PGPCertificateInfo&, const RsPgpId&, PGPCertificateInfo&, const RsPgpId&) ;
 
         // When deferred_keyring is given and the handler can serialise the keyring, a keyring that needs saving

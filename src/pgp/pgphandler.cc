@@ -400,8 +400,7 @@ bool PGPHandler::writeTrustDatabaseFile(const std::string& data) const
 		return true ;
 }
 
-// True when the file was modified after time, or cannot be read: the caller then syncs as usual.
-static bool pgpFileModifiedAfter(const std::string& path, rstime_t time)
+static bool pgpFileModificationTime(const std::string& path,rstime_t& time)
 {
     struct stat64 buf ;
 #ifdef WINDOWS_SYS
@@ -411,9 +410,23 @@ static bool pgpFileModifiedAfter(const std::string& path, rstime_t time)
 #else
     if(-1 == stat64(path.c_str(), &buf))
 #endif
-        return true ;
+        return false ;
 
-    return time < buf.st_mtime ;
+    time = buf.st_mtime ;
+    return true ;
+}
+
+bool PGPHandler::fileModificationTime(const std::string& path,rstime_t& time)
+{
+    return pgpFileModificationTime(path,time) ;
+}
+
+// True when the file was modified after time, or cannot be read: the caller then syncs as usual.
+static bool pgpFileModifiedAfter(const std::string& path, rstime_t time)
+{
+    rstime_t file_time = 0 ;
+
+    return !pgpFileModificationTime(path,file_time) || time < file_time ;
 }
 
 bool PGPHandler::locked_syncNeeded() const
@@ -492,12 +505,24 @@ bool PGPHandler::syncDatabase()
     // Most syncs have nothing to read from disk nor to write: then neither the directory lock nor the free
     // space are asked for. Taking the lock creates and truncates the lock file, which waited 460 ms under the
     // mutex on a busy disk.
+    //
+    // A public keyring changed on disk, written by another process that uses the same PGP directory, is read
+    // and parsed before, without the mutex: read under it, a keyring of thousands of keys held it 8.7 s while
+    // every reader of the keyring waited. Under the mutex only its new and changed keys are then imported.
+    rstime_t pubring_file_time = 0 ;
+    bool pubring_changed_on_disk = false ;
     {
         RsStackMutex mtx(pgphandlerMtx) ;				// lock access to PGP memory structures.
 
         if(!locked_syncNeeded())
             return true ;
+
+        pubring_changed_on_disk = fileModificationTime(_pubring_path,pubring_file_time)
+                                  && _pubring_last_update_time < pubring_file_time ;
     }
+
+    if(pubring_changed_on_disk)
+        preloadPublicKeyring(_pubring_path,pubring_file_time) ;
 
     std::unique_ptr<RsStackFileLock> flck ;
     std::string keyring_data ;
