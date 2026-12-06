@@ -228,6 +228,8 @@ struct RsDistantRoomStats : RsSerializable
 	uint32_t mPresenceSent = 0;			/// mesh: presence announces sent, ours and passed on
 	/// mesh: copies of items already held, dropped before checking their signature
 	uint32_t mDuplicatesDropped = 0;
+	/// rooms we left whose departure no other node is known to hold yet
+	uint32_t mRoomsLeaving = 0;
 
 	void serial_process( RsGenericSerializer::SerializeJob j,
 	                     RsGenericSerializer::SerializeContext& ctx ) override
@@ -247,6 +249,7 @@ struct RsDistantRoomStats : RsSerializable
 		RS_SERIAL_PROCESS(mHelloBytes);
 		RS_SERIAL_PROCESS(mPresenceSent);
 		RS_SERIAL_PROCESS(mDuplicatesDropped);
+		RS_SERIAL_PROCESS(mRoomsLeaving);
 	}
 };
 
@@ -381,6 +384,9 @@ public:
 
 	/**
 	 * @brief Leave a room and forget it
+	 * The room is gone from this API at once. A member's departure is sent
+	 * again, on every link that comes up, until it comes back from the host
+	 * or a member (then the room is forgotten here), for a week at most.
 	 * @jsonapi{development}
 	 * @param[in] roomId room
 	 * @return false if the room is unknown
