@@ -179,11 +179,12 @@ void RsDistantRoomConfigItem::serial_process(
 	RS_SERIAL_PROCESS(mMessages);
 	RS_SERIAL_PROCESS(mOutbox);
 	RS_SERIAL_PROCESS(mFloors);
-	if(appended(j, ctx, mRouting != RsDistantRoomRouting::HOSTED))
+	if(appended(j, ctx, mRouting != RsDistantRoomRouting::HOSTED || mLeftAtMs))
 	{
 		RS_SERIAL_PROCESS(mRouting);
 		RS_SERIAL_PROCESS(mContacts);
 	}
+	if(appended(j, ctx, mLeftAtMs != 0)) RS_SERIAL_PROCESS(mLeftAtMs);
 }
 
 namespace RsDistantRoomCodec

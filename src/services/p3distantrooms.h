@@ -74,6 +74,13 @@ class RsIdentity;
  * the announces heard lately. The rings join the members heard of within the
  * presence TTL, so that nobody digs tunnels toward the members who are away.
  *
+ * Leaving: a member's LEAVE waits in its outbox, as its JOIN did, and goes out
+ * on its links and again every HELLO period, until it comes back from another
+ * node (the host, or a mesh neighbour) and takes effect here; then the room is
+ * forgotten. The room is gone from the API as soon as it is left. A node that
+ * holds a LEAVE sends a copy coming from its author back to it, and answers its
+ * HELLO with the log up to it.
+ *
  * Threads: the tunnel callbacks only queue; one thread of the service does
  * the work. Calls to the tunnel service are made without the service mutex.
  */
@@ -184,6 +191,10 @@ private:
 		uint64_t nextPresenceMs = 0;	/// mesh: our next announce
 		/// mesh: the members online the router has
 		std::vector<RsGxsId> presentRouted;
+
+		/// when we left the room, ms; 0: we are in it. Kept until another node
+		/// holds our LEAVE, hidden from the API.
+		uint64_t leftAtMs = 0;
 	};
 
 	struct Incoming
@@ -203,6 +214,8 @@ private:
 
 	/* Called with the mutex. */
 	Room* findRoom(const RsDistantRoomId& roomId);
+	/// as the API sees it: nullptr for a room we left
+	Room* openRoom(const RsDistantRoomId& roomId);
 	/// the room an item on a link of these rooms is for, nullptr if none
 	Room* roomOfItem(const std::vector<RsDistantRoomId>& roomIds, const std::vector<uint8_t>& bytes);
 	DistantRoomRoute routeOf(const Room& room) const;
@@ -255,6 +268,7 @@ private:
 	uint64_t helloPeriodMs() const;
 	uint64_t presencePeriodMs() const;
 	uint64_t presenceTtlMs() const;
+	uint64_t leaveGiveUpMs() const;
 	/// What the API answers changed: moves the revision, and saves if priority says so.
 	void stateChanged(RsConfigMgr::CheckPriority priority);
 	void stateChanged() { ++mRevision; }

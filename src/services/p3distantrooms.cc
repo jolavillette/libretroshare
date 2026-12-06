@@ -57,6 +57,7 @@ const uint64_t CHANGED_PERIODS     = 3;		/// mesh: a partial HELLO names the aut
 const uint64_t PRESENCE_PERIOD_MS  = 120*1000;	/// mesh: presence announce, divided by the time scale
 const uint64_t PRESENCE_TTL_MS     = 300*1000;	/// mesh: a member not heard of for this long is away
 const uint64_t PRESENCE_RETRY_MS   = 5000;	/// our announce could not be signed: tried again
+const uint64_t LEAVE_GIVE_UP_MS    = 7*24*3600*1000ULL;	/// a room left is forgotten after this even if no node got our LEAVE, divided by the time scale
 const int      OWN_KEY_WAIT_STEPS  = 100;		/// 100 ms each: a new identity reaches the cache in a few seconds
 /// Own counters a node may use between two saves of its configuration: after a
 /// restart it starts past them, so that a crash never makes it use one twice,
@@ -281,6 +282,20 @@ void p3DistantRooms::periodic(uint64_t now)
 		mRouter->tick(now);
 	}
 
+	// Rooms we left: forgotten once our LEAVE took effect here, which it does
+	// when it comes back from another node, or after a week without that.
+	for(auto it = mRooms.begin(); it != mRooms.end();)
+	{
+		const Room& room = *it->second;
+		if(room.leftAtMs && (removed(room) || now >= room.leftAtMs + leaveGiveUpMs()))
+		{
+			mRouter->removeRoute(it->first);
+			it = mRooms.erase(it);
+			stateChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
+		}
+		else ++it;
+	}
+
 	for(auto& r : mRooms)
 	{
 		Room& room = *r.second;
@@ -288,7 +303,8 @@ void p3DistantRooms::periodic(uint64_t now)
 		if(isMesh(room))
 		{
 			const bool member = room.state.initialised() && room.state.isMember(room.ownId);
-			if(member && !removed(room) && now >= room.nextPresenceMs) announcePresence(room, now);
+			if(member && !removed(room) && !room.leftAtMs && now >= room.nextPresenceMs)
+				announcePresence(room, now);
 
 			// Members who came or went: the rings change.
 			std::vector<RsGxsId> present = presentMembers(room, now);
@@ -307,7 +323,7 @@ void p3DistantRooms::periodic(uint64_t now)
 				const std::vector<RsGxsId> peers = mRouter->peers(r.first);
 				for(const RsGxsId& p : peers)
 					if(meshPeer(room, p)) sendHello(room, p, now, full);
-				// Our JOIN, until it takes effect.
+				// Our JOIN until it takes effect, our LEAVE until it comes back.
 				for(RsDistantRoomBlob& b : room.outbox)
 				{
 					for(const RsGxsId& p : peers) mRouter->sendTo(r.first, p, b.mBytes);
@@ -394,6 +410,11 @@ uint64_t p3DistantRooms::presenceTtlMs() const
 	return std::max<uint64_t>(15000, PRESENCE_TTL_MS/mTimeScale);
 }
 
+uint64_t p3DistantRooms::leaveGiveUpMs() const
+{
+	return LEAVE_GIVE_UP_MS/mTimeScale;
+}
+
 void p3DistantRooms::onLinkUp(const RsGxsTunnelId& tunnel, uint64_t now)
 {
 	std::vector<RsDistantRoomId> roomIds;
@@ -407,7 +428,8 @@ void p3DistantRooms::onLinkUp(const RsGxsTunnelId& tunnel, uint64_t now)
 
 		if(isMesh(*room))
 		{
-			// A neighbour: our JOIN if it has not taken effect, then what we hold.
+			// A neighbour: our JOIN if it has not taken effect, our LEAVE if it
+			// has not come back, then what we hold.
 			if(!meshPeer(*room, from)) continue;
 			for(const RsDistantRoomBlob& b : room->outbox) mRouter->sendTo(roomId, from, b.mBytes);
 			sendHello(*room, from, now);
@@ -436,6 +458,12 @@ p3DistantRooms::Room* p3DistantRooms::findRoom(const RsDistantRoomId& roomId)
 {
 	auto it = mRooms.find(roomId);
 	return it == mRooms.end() ? nullptr : it->second.get();
+}
+
+p3DistantRooms::Room* p3DistantRooms::openRoom(const RsDistantRoomId& roomId)
+{
+	Room* room = findRoom(roomId);
+	return room && !room->leftAtMs ? room : nullptr;
 }
 
 p3DistantRooms::Room* p3DistantRooms::roomOfItem(
@@ -633,13 +661,14 @@ void p3DistantRooms::meshEventApplied(Room& room)
 {
 	const uint64_t now = nowMs();
 
-	// Our JOIN takes effect here once we hold its INVITE; then we say we are online.
+	// Our JOIN takes effect here once we hold its INVITE; then we say we are
+	// online. Our LEAVE waits until it comes back from a neighbour.
 	for(const RsDistantRoomBlob& b : room.outbox)
 	{
 		std::unique_ptr<RsItem> item( RsDistantRoomCodec::fromBytes(
 		                                  b.mBytes.data(), static_cast<uint32_t>(b.mBytes.size()) ) );
 		auto* ev = dynamic_cast<RsDistantRoomEventItem*>(item.get());
-		if(ev && room.state.applyEvent(*ev, b.mBytes, now) == Verdict::OK)
+		if(ev && ev->mKind == Kind::JOIN && room.state.applyEvent(*ev, b.mBytes, now) == Verdict::OK)
 		{
 			forwardEvent(room, *ev, b.mBytes);
 			room.nextPresenceMs = 0;
@@ -727,6 +756,16 @@ bool p3DistantRooms::handleEvent(
 
 	if(isMesh(room))
 	{
+		// A copy of an event we hold, dropped unchecked. The author of a LEAVE
+		// sends it until it comes back: it goes back to it.
+		if(room.state.hasEvent(RsDirUtil::sha1sum(bytes.data(), bytes.size())))
+		{
+			if(ev.mKind == Kind::LEAVE && ev.mAuthor == from)
+				mRouter->sendTo(room.state.roomId(), from, bytes);
+			++mStats.mDuplicatesDropped;
+			return true;
+		}
+
 		// Any member passes on any event; an invitee hands over its own JOIN;
 		// before we are in, the contacts send us the log.
 		const bool fromOk = meshPeer(room, from)
@@ -773,7 +812,13 @@ bool p3DistantRooms::handleEvent(
 			return true;
 		}
 		Verdict v = room.state.applyEvent(ev, bytes, now);
-		if(v == Verdict::DUPLICATE) return true;	// a member sending again what we hold
+		if(v == Verdict::DUPLICATE)
+		{
+			// A member sending again what we hold. A LEAVE goes back: its
+			// author sends it until it does.
+			if(ev.mKind == Kind::LEAVE) mRouter->sendTo(room.state.roomId(), from, bytes);
+			return true;
+		}
 		if(v != Verdict::OK)
 		{
 			count(v);
@@ -1225,7 +1270,7 @@ bool p3DistantRooms::ensureOwnKey(const RsGxsId& id)
 bool p3DistantRooms::ownIdOf(const RsDistantRoomId& roomId, RsGxsId& ownId)
 {
 	RS_STACK_MUTEX(mMtx);
-	Room* room = findRoom(roomId);
+	Room* room = openRoom(roomId);
 	if(!room) return false;
 	ownId = room->ownId;
 	return true;
@@ -1295,7 +1340,7 @@ bool p3DistantRooms::inviteToRoom(
 	if(inviteeId.isNull() || !ownIdOf(roomId, own) || !ensureOwnKey(own)) return false;
 
 	RS_STACK_MUTEX(mMtx);
-	Room* room = findRoom(roomId);
+	Room* room = openRoom(roomId);
 	if(!room) return false;
 
 	RsDistantRoomEventItem ev;
@@ -1344,7 +1389,13 @@ bool p3DistantRooms::joinRoom(const std::string& invitation, RsDistantRoomId& ro
 	if(!mGixs->getKey(inv->mInvitee, ownKey)) return false;
 
 	RS_STACK_MUTEX(mMtx);
-	if(findRoom(inv->mRoomId)) return false;	// already in that room
+	if(Room* old = findRoom(inv->mRoomId))
+	{
+		if(!old->leftAtMs) return false;	// already in that room
+		// Left, and invited again: the room starts over.
+		mRouter->removeRoute(inv->mRoomId);
+		mRooms.erase(inv->mRoomId);
+	}
 
 	std::unique_ptr<Room> room(new Room(inv->mRoomId));
 	room->name = inv->mName;
@@ -1385,7 +1436,7 @@ bool p3DistantRooms::sendRoomMessage(
 	if(text.empty() || !ownIdOf(roomId, own) || !ensureOwnKey(own)) return false;
 
 	RS_STACK_MUTEX(mMtx);
-	Room* room = findRoom(roomId);
+	Room* room = openRoom(roomId);
 	if(!room || !room->state.mayPost(room->ownId)) return false;
 
 	RsDistantRoomMsgItem msg;
@@ -1427,7 +1478,7 @@ bool p3DistantRooms::getRoomMessages(
         std::vector<RsDistantRoomMessage>& messages )
 {
 	RS_STACK_MUTEX(mMtx);
-	Room* room = findRoom(roomId);
+	Room* room = openRoom(roomId);
 	if(!room) return false;
 
 	messages.clear();
@@ -1448,14 +1499,15 @@ bool p3DistantRooms::getRooms(std::vector<RsDistantRoomId>& roomIds)
 {
 	RS_STACK_MUTEX(mMtx);
 	roomIds.clear();
-	for(const auto& r : mRooms) roomIds.push_back(r.first);
+	for(const auto& r : mRooms)
+		if(!r.second->leftAtMs) roomIds.push_back(r.first);
 	return true;
 }
 
 bool p3DistantRooms::getRoomInfo(const RsDistantRoomId& roomId, RsDistantRoomInfo& info)
 {
 	RS_STACK_MUTEX(mMtx);
-	Room* room = findRoom(roomId);
+	Room* room = openRoom(roomId);
 	if(!room) return false;
 
 	const DistantRoomState& s = room->state;
@@ -1508,7 +1560,7 @@ bool p3DistantRooms::setRoomPolicy(const RsDistantRoomId& roomId, const RsDistan
 	if(!ownIdOf(roomId, own) || !ensureOwnKey(own)) return false;
 
 	RS_STACK_MUTEX(mMtx);
-	Room* room = findRoom(roomId);
+	Room* room = openRoom(roomId);
 	if(!room) return false;
 
 	RsDistantRoomEventItem ev;
@@ -1524,7 +1576,7 @@ bool p3DistantRooms::setMemberRole(
 	if(!ownIdOf(roomId, own) || !ensureOwnKey(own)) return false;
 
 	RS_STACK_MUTEX(mMtx);
-	Room* room = findRoom(roomId);
+	Room* room = openRoom(roomId);
 	if(!room) return false;
 
 	RsDistantRoomEventItem ev;
@@ -1540,7 +1592,7 @@ bool p3DistantRooms::expelMember(const RsDistantRoomId& roomId, const RsGxsId& m
 	if(!ownIdOf(roomId, own) || !ensureOwnKey(own)) return false;
 
 	RS_STACK_MUTEX(mMtx);
-	Room* room = findRoom(roomId);
+	Room* room = openRoom(roomId);
 	if(!room) return false;
 
 	RsDistantRoomEventItem ev;
@@ -1558,28 +1610,37 @@ bool p3DistantRooms::leaveRoom(const RsDistantRoomId& roomId)
 	RsGxsId roomIdentity;
 	{
 		RS_STACK_MUTEX(mMtx);
-		Room* room = findRoom(roomId);
+		Room* room = openRoom(roomId);
 		if(!room) return false;
 
-		if(room->isConductor)
-			roomIdentity = room->conductorId;	// the room ends with its conductor
-		else if(haveKey && room->state.isMember(room->ownId))
+		// A member says it leaves, and keeps the room, hidden, linked as
+		// before, until another node holds its LEAVE (see periodic()). A room
+		// we conduct, own, are not in yet or were expelled from just goes.
+		const Role role = room->state.roleOf(room->ownId);
+		RsDistantRoomEventItem ev;
+		ev.mKind = Kind::LEAVE;
+		std::vector<uint8_t> bytes;
+		if( !room->isConductor && !removed(*room) && role != Role::NONE && role != Role::OWNER
+		        && haveKey && makeEvent(*room, ev, bytes) )
 		{
-			// Best effort: the conductor may not get it, the room is forgotten
-			// anyway. Mesh: our neighbours pass it on.
-			RsDistantRoomEventItem ev;
-			ev.mKind = Kind::LEAVE;
-			std::vector<uint8_t> bytes;
-			if(makeEvent(*room, ev, bytes))
+			const uint64_t now = nowMs();
+			RsDistantRoomBlob b;
+			b.mBytes = bytes;
+			if(isMesh(*room))
 			{
-				if(isMesh(*room))
-					for(const RsGxsId& p : mRouter->peers(roomId)) mRouter->sendTo(roomId, p, bytes);
-				else mRouter->sendTo(roomId, room->conductorId, bytes);
+				for(const RsGxsId& p : mRouter->peers(roomId))
+					if(meshPeer(*room, p) && mRouter->sendTo(roomId, p, bytes)) b.mTime = now;
 			}
+			else if(mRouter->sendTo(roomId, room->conductorId, bytes)) b.mTime = now;
+			room->outbox.push_back(b);
+			room->leftAtMs = now;
 		}
-
-		mRouter->removeRoute(roomId);
-		mRooms.erase(roomId);
+		else
+		{
+			if(room->isConductor) roomIdentity = room->conductorId;	// the room ends with its conductor
+			mRouter->removeRoute(roomId);
+			mRooms.erase(roomId);
+		}
 		stateChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
 	}
 
@@ -1591,7 +1652,7 @@ bool p3DistantRooms::leaveRoom(const RsDistantRoomId& roomId)
 bool p3DistantRooms::eraseRoomHistory(const RsDistantRoomId& roomId)
 {
 	RS_STACK_MUTEX(mMtx);
-	Room* room = findRoom(roomId);
+	Room* room = openRoom(roomId);
 	if(!room) return false;
 
 	// Erased messages stay known as seen, so that a copy coming back is a duplicate.
@@ -1608,6 +1669,8 @@ bool p3DistantRooms::getRoomStats(RsDistantRoomStats& stats)
 	stats = mStats;
 	stats.mLinksUp = mRouter->linksUp();
 	stats.mLinksWanted = mRouter->linksWanted();
+	for(const auto& r : mRooms)
+		if(r.second->leftAtMs) ++stats.mRoomsLeaving;
 	return true;
 }
 
@@ -1630,7 +1693,7 @@ bool p3DistantRooms::injectRoomItem(
 	if(RsBase64::decode(itemBase64, bytes) || bytes.empty()) return false;
 
 	RS_STACK_MUTEX(mMtx);
-	Room* room = findRoom(roomId);
+	Room* room = openRoom(roomId);
 	if(!room) return false;
 
 	receiveForRoom(*room, fromId, bytes);
@@ -1640,7 +1703,7 @@ bool p3DistantRooms::injectRoomItem(
 bool p3DistantRooms::getLastRoomItem(const RsDistantRoomId& roomId, std::string& itemBase64)
 {
 	RS_STACK_MUTEX(mMtx);
-	Room* room = findRoom(roomId);
+	Room* room = openRoom(roomId);
 	if(!room || room->messages.empty()) return false;
 
 	const std::vector<uint8_t>& b = room->messages.back().blob.mBytes;
@@ -1693,6 +1756,7 @@ bool p3DistantRooms::saveList(bool& cleanup, std::list<RsItem*>& items)
 		c->mFloors = room.state.floors();
 		c->mRouting = room.routing;
 		c->mContacts = room.contacts;
+		c->mLeftAtMs = room.leftAtMs;
 		items.push_back(c);
 	}
 	return true;
@@ -1723,6 +1787,7 @@ bool p3DistantRooms::loadList(std::list<RsItem*>& items)
 			room->outbox = c->mOutbox;
 			room->routing = c->mRouting;
 			room->contacts = c->mContacts;
+			room->leftAtMs = c->mLeftAtMs;
 
 			// The state is computed again from the log, with every check.
 			for(const RsDistantRoomBlob& b : c->mEvents)

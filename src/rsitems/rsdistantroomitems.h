@@ -236,6 +236,10 @@ public:
 	RsDistantRoomRouting mRouting = RsDistantRoomRouting::HOSTED;
 	/// contacts of the invitation, until our JOIN takes effect
 	std::vector<RsGxsId> mContacts;
+
+	/* Appended, rooms we left. */
+	/// when we left, ms; 0: we are in the room
+	uint64_t mLeftAtMs = 0;
 };
 
 struct RsDistantRoomSerialiser : RsServiceSerializer
