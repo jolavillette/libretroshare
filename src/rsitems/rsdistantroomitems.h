@@ -63,7 +63,8 @@ enum class RsDistantRoomEventKind : uint8_t
 	LEAVE    = 4,	/// by the member leaving
 	ROLE     = 5,	/// target gets mRole
 	EXPEL    = 6,	/// target expelled
-	SETTINGS = 7	/// new policy
+	SETTINGS = 7,	/// new policy
+	CLOSE    = 8	/// by the owner, who leaves: the room ends, nothing is accepted after it
 };
 
 /** Bytes of a serialised item, kept as they were received or made. */

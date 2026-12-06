@@ -48,6 +48,8 @@ struct DistantRoomRoute
 	/// members announced online lately, our identity included; empty if we
 	/// know of nobody else: then every member counts as online
 	std::vector<RsGxsId> mPresent;
+	/// closed room: no link is asked for; those the members open are served
+	bool mPassive = false;
 };
 
 /** A send the service performs once its mutex is released. */

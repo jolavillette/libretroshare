@@ -387,7 +387,8 @@ void DistantRoomMeshRouter::computeWanted(Room& room)
 	std::set<RsGxsId> want;
 	room.probes.clear();
 
-	if(!std::binary_search(m.begin(), m.end(), own))
+	if(room.route.mPassive) {}	// nothing: the members link to us
+	else if(!std::binary_search(m.begin(), m.end(), own))
 	{
 		// Not a member yet: the contacts of the invitation.
 		for(const RsGxsId& id : m) if(id != own) want.insert(id);

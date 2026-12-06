@@ -48,6 +48,9 @@
  * changes the rights the other needs (a role change and an expulsion by the
  * same admin, say); such a pair may leave members in different states, until
  * a deterministic order of concurrent events is added.
+ *
+ * CLOSE, by the owner, ends the room: no event and no new message is accepted
+ * after it.
  */
 class DistantRoomState
 {
@@ -113,6 +116,10 @@ public:
 	int removedAt(const RsGxsId& id) const;
 	bool canSeeMembers(RsDistantRoomRole role) const;
 	bool mayPost(const RsGxsId& id) const;
+	/// the owner closed the room
+	bool closed() const { return mClosed; }
+	/// send time of the CLOSE, seconds, the owner's clock
+	uint64_t closedAt() const { return mClosedAt; }
 
 	/** The log: serialised events in order, with the time each was accepted. */
 	const std::vector<RsDistantRoomBlob>& log() const { return mLog; }
@@ -147,6 +154,8 @@ private:
 	std::map<RsGxsId, Member> mMembers;			/// every identity that was a member, role NONE once gone
 	std::map<RsGxsId, Sha1CheckSum> mInvites;	/// pending invitations: invitee -> INVITE hash
 	std::map<RsGxsId, int> mRemovedAt;			/// expelled members and invitees, members who left
+	bool mClosed = false;
+	uint64_t mClosedAt = 0;
 
 	std::vector<RsDistantRoomBlob> mLog;
 	std::map<Sha1CheckSum, int> mEventIndex;

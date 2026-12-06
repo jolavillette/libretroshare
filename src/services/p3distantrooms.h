@@ -81,6 +81,12 @@ class RsIdentity;
  * holds a LEAVE sends a copy coming from its author back to it, and answers its
  * HELLO with the log up to it.
  *
+ * Closing: the owner who leaves closes the room with a CLOSE event. Members
+ * keep the room read only and drop their links; the host, or in a mesh room
+ * every member (links others open are served, none is asked for), hands the
+ * CLOSE to the members who come back, for a week. The owner's node keeps the
+ * room hidden that long; a host then deletes the room identity.
+ *
  * Threads: the tunnel callbacks only queue; one thread of the service does
  * the work. Calls to the tunnel service are made without the service mutex.
  */
@@ -251,6 +257,9 @@ private:
 	void tellRemoved(Room& room, const RsGxsId& id, const RsDistantRoomHelloItem& hello);
 	/// Member side: our identity was expelled; the room keeps its history, without a link.
 	static bool removed(const Room& room);
+	/// The room keeps a route: not expelled, and if closed, while it hands the
+	/// CLOSE to the members who come back (the host, every mesh member).
+	bool linked(const Room& room, uint64_t nowMs) const;
 	/**
 	 * @param full mesh: every author; else those whose messages changed
 	 *	lately here, and those of answering
@@ -269,6 +278,7 @@ private:
 	uint64_t presencePeriodMs() const;
 	uint64_t presenceTtlMs() const;
 	uint64_t leaveGiveUpMs() const;
+	uint64_t closedKeepMs() const;
 	/// What the API answers changed: moves the revision, and saves if priority says so.
 	void stateChanged(RsConfigMgr::CheckPriority priority);
 	void stateChanged() { ++mRevision; }
@@ -283,6 +293,9 @@ private:
 	uint64_t mLastRouterTickMs;
 	uint64_t mLastLinkPollMs;	/// service thread only
 	std::atomic<uint64_t> mRevision;	/// read without mMtx, see getRoomsRevision()
+
+	/// room identities of the rooms we closed and forgot, deleted without mMtx
+	std::vector<RsGxsId> mIdentitiesToDelete;
 
 	RsMutex mQueueMtx;	/// what the tunnel callbacks hand over
 	std::vector<Incoming> mIncoming;
