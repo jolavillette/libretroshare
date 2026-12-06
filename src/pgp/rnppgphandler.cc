@@ -893,24 +893,36 @@ bool RNPPGPHandler::exportGPGKeyPairToString( std::string& /* data */, const RsP
 
 bool RNPPGPHandler::getGPGDetailsFromBinaryBlock(const unsigned char *mem_block,size_t mem_size,RsPgpId& key_id, std::string& name, std::list<RsPgpId>& signers) const
 {
-    std::lock_guard<std::mutex> lock(mParseFfi.mtx);
+    // The kept context, unless another thread reads a key with it: then a context made for this read, so
+    // that no thread waits for another one (the GUI thread for the keys of friends at start, for instance).
+    std::unique_lock<std::mutex> lock(mParseFfi.mtx, std::try_to_lock);
+    RNP_FFI_STRUCT(own_ffi);
 
-    if(mParseFfi.ffi == nullptr)
+    if(lock.owns_lock() && mParseFfi.ffi == nullptr)
     {
         FFI_CREATE(mParseFfi.ffi);
     }
-    if(mParseFfi.ffi == nullptr)
+    const bool kept = lock.owns_lock() && mParseFfi.ffi != nullptr;
+
+    if(!kept)
+    {
+        FFI_CREATE(own_ffi);
+    }
+    const rnp_ffi_t read_ffi = kept ? mParseFfi.ffi : own_ffi;
+
+    if(read_ffi == nullptr)
     {
         RS_ERR("ERROR: cannot create an RNP context to read the key");
         return false;
     }
 
-    // Emptied whatever happens below, once the key handles are freed: the next read finds no key in it.
+    // The kept context is emptied whatever happens below, once the key handles are freed: the next read
+    // finds no key in it.
     struct Unload
     {
         rnp_ffi_t ffi;
-        ~Unload() { rnp_unload_keys(ffi, RNP_KEY_UNLOAD_PUBLIC | RNP_KEY_UNLOAD_SECRET); }
-    } unload { mParseFfi.ffi };
+        ~Unload() { if(ffi != nullptr) rnp_unload_keys(ffi, RNP_KEY_UNLOAD_PUBLIC | RNP_KEY_UNLOAD_SECRET); }
+    } unload { kept ? read_ffi : nullptr };
 
     try
     {
@@ -918,7 +930,7 @@ bool RNPPGPHandler::getGPGDetailsFromBinaryBlock(const unsigned char *mem_block,
         if(rnp_input_from_memory(&input,(uint8_t*)mem_block,mem_size,false) != RNP_SUCCESS)
             throw std::runtime_error("Cannot open supplied memory block. Memory access error.") ;
 
-        rnp_ffi_t tmp_ffi = mParseFfi.ffi;
+        rnp_ffi_t tmp_ffi = read_ffi;
         size_t left = 0;
 
         if(rnp_unload_keys(tmp_ffi, RNP_KEY_UNLOAD_PUBLIC | RNP_KEY_UNLOAD_SECRET) != RNP_SUCCESS

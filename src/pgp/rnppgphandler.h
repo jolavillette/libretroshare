@@ -78,8 +78,8 @@ public:
     private:
 
         // RNP context in which getGPGDetailsFromBinaryBlock() reads a key: made once with the handler, emptied
-        // before and after each read, used under its own mutex. Making a context sets up a random generator,
-        // whose code a node idle for a while reads back from disk.
+        // before and after each read, used under its own mutex, which is never waited for. Making a context
+        // sets up a random generator, whose code a node idle for a while reads back from disk.
         struct ParseFfi
         {
             ParseFfi();
