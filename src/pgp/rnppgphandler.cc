@@ -200,6 +200,11 @@ RNPPGPHandler::RNPPGPHandler(const std::string& pubring, const std::string& secr
         rnp_identifier_iterator_destroy(it);
     }
 
+    // The trust levels and last use times of the keys are read with the keyrings: the keys have them from the start,
+    // and the first sync does not take the file for a change on disk.
+    locked_readPrivateTrustDatabase() ;
+    _trustdb_last_update_time = time(NULL) ;
+
 #ifdef TODO
         const ops_keydata_t *keydata ;
         int i=0 ;

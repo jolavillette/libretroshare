@@ -342,21 +342,22 @@ void PGPHandler::locked_readPrivateTrustDatabase()
 
 bool PGPHandler::locked_writePrivateTrustDatabase()
 {
-	FILE *fdb = RsDirUtil::rs_fopen((_trustdb_path+".tmp").c_str(),"wb") ;
-#ifdef DEBUG_PGPHANDLER
-    RsErr() << "PGPHandler:  Reading private trust database." ;
-#endif
+	std::string data ;
+	locked_serialiseTrustDatabase(data) ;
 
-	if(fdb == NULL)
-	{
-        RsErr() << "  (EE) Can't open private trust database file " << _trustdb_path << " for write. Giving up!" << std::endl ;
-		return false;
-	}
+	return writeTrustDatabaseFile(data) ;
+}
+
+void PGPHandler::locked_serialiseTrustDatabase(std::string& data) const
+{
 	PrivateTrustPacket trustpacket ;
 	/* Clear PrivateTrustPacket struct to suppress valgrind warnings due to the compiler extra padding*/
 	memset(&trustpacket, 0, sizeof(PrivateTrustPacket));
 
-	for( std::map<RsPgpId,PGPCertificateInfo>::iterator it =
+	data.clear() ;
+	data.reserve(_public_keyring_map.size() * sizeof(PrivateTrustPacket)) ;
+
+	for( std::map<RsPgpId,PGPCertificateInfo>::const_iterator it =
 	     _public_keyring_map.begin(); it!=_public_keyring_map.end(); ++it )
 	{
 		memcpy( trustpacket.user_id,
@@ -365,15 +366,30 @@ bool PGPHandler::locked_writePrivateTrustDatabase()
 		trustpacket.trust_level = it->second._trustLvl ;
 		trustpacket.time_stamp = it->second._time_stamp ;
 
-		if(fwrite((void*)&trustpacket,sizeof(PrivateTrustPacket),1,fdb) != 1)
-		{
-            RsErr() << "  (EE) Cannot write to trust database " << _trustdb_path << ". Disc full, or quota exceeded ? Leaving database untouched." ;
-			fclose(fdb) ;
-			return false;
-		}
+		data.append(reinterpret_cast<const char*>(&trustpacket),sizeof(PrivateTrustPacket)) ;
+	}
+}
+
+bool PGPHandler::writeTrustDatabaseFile(const std::string& data) const
+{
+	FILE *fdb = RsDirUtil::rs_fopen((_trustdb_path+".tmp").c_str(),"wb") ;
+
+	if(fdb == NULL)
+	{
+        RsErr() << "  (EE) Can't open private trust database file " << _trustdb_path << " for write. Giving up!" << std::endl ;
+		return false;
 	}
 
-	fclose(fdb) ;
+	bool ok = (fwrite(data.data(),1,data.size(),fdb) == data.size()) ;
+
+	if(fclose(fdb) != 0)
+		ok = false ;
+
+	if(!ok)
+	{
+        RsErr() << "  (EE) Cannot write to trust database " << _trustdb_path << ". Disc full, or quota exceeded ? Leaving database untouched." ;
+		return false;
+	}
 
 	if(!RsDirUtil::renameFile(_trustdb_path+".tmp",_trustdb_path))
 	{
@@ -384,8 +400,11 @@ bool PGPHandler::locked_writePrivateTrustDatabase()
 		return true ;
 }
 
-bool PGPHandler::locked_syncTrustDatabase()
+bool PGPHandler::locked_syncTrustDatabase(std::string *deferred_trustdb, bool *deferred_write)
 {
+	if(deferred_write != nullptr)
+		*deferred_write = false ;
+
 	struct stat64 buf ;
 #ifdef WINDOWS_SYS
 	std::wstring wfullname;
@@ -410,6 +429,14 @@ bool PGPHandler::locked_syncTrustDatabase()
 
 	if(_trustdb_changed)
 	{
+		if(deferred_trustdb != nullptr && deferred_write != nullptr)
+		{
+			// The caller writes the file without the mutex, and sets _trustdb_last_update_time when it is done.
+			locked_serialiseTrustDatabase(*deferred_trustdb) ;
+			*deferred_write = true ;
+			_trustdb_changed = false ;
+			return true ;
+		}
 #ifdef DEBUG_PGPHANDLER
         RsDbg() << "Local changes in trust database. Writing to disk..." ;
 #endif
@@ -433,12 +460,17 @@ bool PGPHandler::syncDatabase()
     // is released: the write of a keyring of several megabytes took more than a second, during which every
     // reader of the keyring waited, the GUI thread among them.
     //
-    // The lock of the PGP directory is taken under the mutex, as everywhere else, and kept until the file is
+    // The trust database is written the same way: serialised under the mutex, the file written after (on
+    // Windows the write and its rename took up to 2.25 s at the first sync after a start).
+    //
+    // The lock of the PGP directory is taken under the mutex, as everywhere else, and kept until the files are
     // written: the other functions that sync the keyring take it too, so none of them can run in between.
 
     std::unique_ptr<RsStackFileLock> flck ;
     std::string keyring_data ;
     bool append_to_keyring = false ;	// keyring_data is the new keys only, to add at the end of the file
+    std::string trustdb_data ;
+    bool write_trustdb = false ;
 
     // The free space is asked before taking the mutex too: the system can take seconds to answer when the
     // disk has to wake up first.
@@ -456,7 +488,7 @@ bool PGPHandler::syncDatabase()
 
         // Now sync the trust database as well.
         //
-        locked_syncTrustDatabase() ;
+        locked_syncTrustDatabase(&trustdb_data,&write_trustdb) ;
     }
 
     if(!keyring_data.empty())
@@ -517,6 +549,18 @@ bool PGPHandler::syncDatabase()
             _pubring_last_update_time = time(NULL) ;	// should we get this value from the disk instead??
         else
             _pubring_changed = true ;			// try again at the next sync
+    }
+
+    if(write_trustdb)
+    {
+        const bool ok = writeTrustDatabaseFile(trustdb_data) ;
+
+        RsStackMutex mtx(pgphandlerMtx) ;	// the trust database flags are not atomic
+
+        if(ok)
+            _trustdb_last_update_time = time(NULL) ;
+        else
+            _trustdb_changed = true ;		// try again at the next sync
     }
 
 #ifdef DEBUG_PGPHANDLER

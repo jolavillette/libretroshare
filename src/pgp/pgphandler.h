@@ -225,7 +225,9 @@ public:
         bool locked_syncPublicKeyring(std::string *deferred_keyring = nullptr,bool *deferred_append = nullptr,const bool *disc_space_ok = nullptr);
         void locked_readPrivateTrustDatabase() ;
 		bool locked_writePrivateTrustDatabase() ;
-        bool locked_syncTrustDatabase() ;
+		void locked_serialiseTrustDatabase(std::string& data) const ;
+		bool writeTrustDatabaseFile(const std::string& data) const ;	// no mutex needed: the caller holds the PGP directory lock
+        bool locked_syncTrustDatabase(std::string *deferred_trustdb = nullptr, bool *deferred_write = nullptr) ;
 
         static bool extract_name_and_comment(const char *uid,std::string& name,std::string& comment,std::string& email);
 
