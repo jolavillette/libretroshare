@@ -120,15 +120,6 @@ enum class RsConfigUserLvl : uint8_t
 #define RS_CONFIG_ADVANCED		0x0101
 
 
-enum class RsOpMode : uint8_t
-{
-	FULL	= 1,
-	NOTURTLE= 2,
-	GAMING	= 3,
-	MINIMAL	= 4
-};
-
-
 class RsConfigStartup
 {
 	public:
@@ -391,7 +382,9 @@ public:
     virtual int getTrafficInfo(std::list<RSTrafficClue>& out_lst,std::list<RSTrafficClue>& in_lst) = 0 ;
 
 	/**
-	 * @brief getCumulativeTrafficByPeer returns cumulative traffic stats grouped by peer
+	 * @brief getCumulativeTrafficByPeer returns cumulative traffic stats grouped by peer:
+	 *  every item sent to and received from each peer since the core started
+	 *  (or since clearCumulativeTraffic())
 	 * @jsonapi{development}
 	 * @param[out] stats map of peer ID to cumulative traffic stats
 	 * @return returns true on success
@@ -399,7 +392,9 @@ public:
     virtual bool getCumulativeTrafficByPeer(std::map<RsPeerId, RsCumulativeTrafficStats>& stats) = 0;
 
 	/**
-	 * @brief getCumulativeTrafficByService returns cumulative traffic stats grouped by service
+	 * @brief getCumulativeTrafficByService returns cumulative traffic stats grouped by service:
+	 *  every item sent and received by each service since the core started
+	 *  (or since clearCumulativeTraffic()), in serialised bytes
 	 * @jsonapi{development}
 	 * @param[out] stats map of service ID to cumulative traffic stats
 	 * @return returns true on success
@@ -482,29 +477,6 @@ public:
     virtual bool setConfigurationOption(uint32_t key, const std::string &opt) = 0;
 
 
-    /* Operating Mode */
-	/**
-	 * @brief getOperatingMode get current operating mode
-	 * @jsonapi{development}
-	 * @return return the current operating mode
-	 */
-	virtual RsOpMode getOperatingMode() = 0;
-
-	/**
-	 * @brief setOperatingMode set the current oprating mode
-	 * @jsonapi{development}
-	 * @param[in] opMode new opearting mode
-	 * @return
-	 */
-	virtual bool setOperatingMode(RsOpMode opMode) = 0;
-
-	/**
-	 * @brief setOperatingMode set the current operating mode from string
-	 * @param[in] opModeStr new operating mode as string
-	 * @return
-	 */
-	virtual bool setOperatingMode(const std::string &opModeStr) = 0;
-
 	/* Data Rate Control */
 	/**
 	 * @brief SetMaxDataRates set maximum upload and download rates
@@ -580,6 +552,9 @@ public:
                         SAVE_OFTEN        = 0x03,	// For GUI configuration, so that it's saved within 1 min.
                         SAVE_NOW          = 0x04	// Stuff we do not want to re-do on crash: adding friends, file transfers, etc.
     };
+
+    /// Saves now everything that changed, whatever its priority.
+    virtual void saveConfiguration() = 0;
 };
 
 #endif

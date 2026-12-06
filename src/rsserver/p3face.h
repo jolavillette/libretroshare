@@ -62,6 +62,7 @@ class p3LinkMgrIMPL;
 class p3NetMgrIMPL;
 class p3HistoryMgr;
 class RsPluginManager;
+class RsEventsService;
 
 /* The Main Interface Class - for controlling the server */
 
@@ -86,6 +87,12 @@ public:
 	/// @see RsControl::setShutdownCallback
     void setShutdownCallback(const std::function<void(int)>& callback) override
 	{ mShutdownCallback = callback; }
+
+	/// @see RsControl::setShutdownRequestHandler
+	void setShutdownRequestHandler(const std::function<void()>& handler) override;
+
+	/// @see RsControl::requestShutdown
+	void requestShutdown() override;
 
 	void threadTick() override; /// @see RsTickingThread
 
@@ -119,6 +126,10 @@ public:
 		/* Config */
 
 		virtual void    ConfigFinalSave( );
+
+		/// Starts the events service unless it runs: rsGlobalShutDown()
+		/// stops it with the other service threads.
+		void startEventsService();
         virtual RsConfigMgr *configManager() const override { return mConfigMgr; }
         virtual void	startServiceThread(RsTickingThread *t, const std::string &threadName) ;
 
@@ -143,7 +154,7 @@ public:
 		// The real Server Parts.
 
 		//filedexserver *server;
-		//ftServer *ftserver;
+		ftServer *mFtServer;
 
 		p3PeerMgrIMPL *mPeerMgr;
 		p3LinkMgrIMPL *mLinkMgr;
@@ -168,6 +179,9 @@ public:
         // This list contains all threaded services. It will be used to shut them down properly.
 
         std::list<RsTickingThread*> mRegisteredServiceThreads ;
+
+        // Created with this object, before any login.
+        RsEventsService *mEventsService ;
         std::list<RsGeneralDataService*> mRegisteredDataServices ;
 
         /* GXS */
@@ -202,6 +216,11 @@ public:
 
 	/// @see RsControl::setShutdownCallback
 	std::function<void(int)> mShutdownCallback;
+
+	/// @see RsControl::setShutdownRequestHandler
+	std::function<void()> mShutdownRequestHandler;
+	/// Set from the front end's thread, read from a JSON API thread
+	RsMutex mShutdownRequestMtx;
 
 	/** Keep track of the core being fully ready, true only after
 	 *  StartupRetroShare() finish and before rsGlobalShutDown() begin

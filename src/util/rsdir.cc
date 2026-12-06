@@ -662,7 +662,7 @@ bool RsDirUtil::hashFile(const std::string& filepath,
 #include <iomanip>
 
 /* Function to hash, and get details of a file */
-bool RsDirUtil::getFileHash(const std::string& filepath, RsFileHash &hash, uint64_t &size, RsThread *thread /*= NULL*/)
+bool RsDirUtil::getFileHash(const std::string& filepath, RsFileHash &hash, uint64_t &size, RsThread *thread /*= NULL*/, const std::function<void(uint64_t)>& progress /*= nullptr*/)
 {
 	FILE *fd;
 
@@ -682,20 +682,20 @@ bool RsDirUtil::getFileHash(const std::string& filepath, RsFileHash &hash, uint6
 	size = ftello64(fd);
 	fseeko64(fd, 0, SEEK_SET);
 
-	/* check if thread is running */
-	bool isRunning = thread ? thread->isRunning() : true;
-	int runningCheckCount = 0;
+	/* Bail out as soon as the owning thread is asked to stop (shutdown).
+	 * shouldStop() is checked every iteration, i.e. every HASH_BUFFER_SIZE
+	 * bytes (10 MB) — sub-second responsiveness with negligible overhead. */
+	bool isRunning = thread ? !thread->shouldStop() : true;
 
 	SHA1_Init(sha_ctx);
 	while(isRunning && (len = fread(gblBuf,1, HASH_BUFFER_SIZE, fd)) > 0)
 	{
 		SHA1_Update(sha_ctx, gblBuf, len);
+		if (progress)
+			progress(len);
 
-		if (thread && ++runningCheckCount > (10 * 1024)) {
-			/* check all 50MB if thread is running */
-			isRunning = thread->isRunning();
-			runningCheckCount = 0;
-		}
+		if (thread)
+			isRunning = !thread->shouldStop();
 	}
 
 	/* Thread has ended */
@@ -828,6 +828,38 @@ bool RsDirUtil::renameFile(const std::string& from, const std::string& to)
 	return true ;
 }
 
+bool RsDirUtil::syncFileToDisk(const std::string& file)
+{
+#ifdef WINDOWS_SYS
+	std::wstring f;
+	librs::util::ConvertUtf8ToUtf16(file, f);
+
+	HANDLE h = CreateFileW(f.c_str(), GENERIC_WRITE,
+	                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+	                       NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (h == INVALID_HANDLE_VALUE)
+		return false;
+
+	bool ok = FlushFileBuffers(h);
+	CloseHandle(h);
+	return ok;
+#else
+	int fd = open(file.c_str(), O_RDONLY);
+	if (fd < 0)
+		return false;
+
+	bool ok;
+#ifdef F_FULLFSYNC
+	// macOS: fsync() leaves the data in the drive's own cache
+	ok = fcntl(fd, F_FULLFSYNC) == 0 || fsync(fd) == 0;
+#else
+	ok = fsync(fd) == 0;
+#endif
+	close(fd);
+	return ok;
+#endif
+}
+
 #ifdef UNUSED_CODE
 // not used
 bool RsDirUtil::createBackup (const std::string& sFilename, unsigned int nCount)
@@ -899,7 +931,12 @@ FILE *RsDirUtil::rs_fopen(const char* filename, const char* mode)
 
 	FILE *f = _wfopen(wfilename.c_str(), wmode.c_str());
 
-	if(f)
+	/* Only a file opened for writing can be marked sparse: on a file opened
+	 * read only FSCTL_SET_SPARSE fails with ERROR_ACCESS_DENIED. */
+	const bool forWriting =
+	        std::string(mode).find_first_of("wa+") != std::string::npos;
+
+	if(f && forWriting)
 	{
 		// Attempt to set sparse flag
 		int fd = _fileno(f);

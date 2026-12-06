@@ -24,6 +24,7 @@
 #include <algorithm> // for std::shuffle
 #include <random>    // std::default_random_engine
 #include <chrono>    // std::chrono::system_clock
+#include <cstdlib>   // getenv
 
 #include "rsserver/p3face.h"
 #include "util/rsnet.h"
@@ -73,6 +74,57 @@ static struct RsLog::logInfo p3peermgrzoneInfo = {RsLog::Default, "p3peermgr"};
 #define MAX_AVAIL_PERIOD 230 //times a peer stay in available state when not connected
 #define MIN_RETRY_PERIOD 140
 
+/* Debug probe: one line for every address that enters the address history
+ * of a node, ours or a friend's, with the way it came. On by default on
+ * Android, elsewhere when RS_ADDR_PROBE is set. */
+static bool addrProbe()
+{
+#ifdef __ANDROID__
+	return true;
+#else
+	static const bool on = getenv("RS_ADDR_PROBE") != nullptr;
+	return on;
+#endif
+}
+
+/* Set by the callers of updateAddressList(), for the probe lines; "config"
+ * while the saved lists are read, which logs nothing. */
+static thread_local std::string tAddrProbeOrigin;
+
+void addrProbeSetOrigin(const std::string& origin) { tAddrProbeOrigin = origin; }
+
+static std::string addrProbeWay(const char* way)
+{
+	return tAddrProbeOrigin.empty() ? std::string(way)
+	                                : std::string(way) + ", " + tAddrProbeOrigin;
+}
+
+static void addrProbeLogNew( const RsPeerId& id, const pqiIpAddrSet& before,
+                             const pqiIpAddrSet& after, const std::string& way )
+{
+	if(!addrProbe() || tAddrProbeOrigin == "config") return;
+
+	auto known = [](const pqiIpAddrList& list, const pqiIpAddress& addr)
+	{
+		for(const pqiIpAddress& a: list.mAddrs)
+			if(sockaddr_storage_same(a.mAddr, addr.mAddr)) return true;
+		return false;
+	};
+	rstime_t now = time(nullptr);
+	auto logNew = [&]( const pqiIpAddrList& oldList,
+	                   const pqiIpAddrList& newList, const char* kind )
+	{
+		for(const pqiIpAddress& a: newList.mAddrs)
+			if(!known(oldList, a))
+				RsInfo() << "ADDR-PROBE " << id << " new " << kind << " "
+				         << sockaddr_storage_tostring(a.mAddr) << " seen "
+				         << now - a.mSeenTime << " s ago, " << way
+				         << std::endl;
+	};
+	logNew(before.mLocal, after.mLocal, "local");
+	logNew(before.mExt, after.mExt, "ext");
+}
+
 static const std::string kConfigDefaultProxyServerIpAddr = "127.0.0.1";
 static const uint16_t    kConfigDefaultProxyServerPortTor = 9050; // standard port.
 static const uint16_t    kConfigDefaultProxyServerPortI2P = 4447; // I2Pd's standard port
@@ -82,6 +134,7 @@ static const std::string kConfigKeyProxyServerIpAddrTor = "PROXY_SERVER_IPADDR";
 static const std::string kConfigKeyProxyServerPortTor = "PROXY_SERVER_PORT";
 static const std::string kConfigKeyProxyServerIpAddrI2P = "PROXY_SERVER_IPADDR_I2P";
 static const std::string kConfigKeyProxyServerPortI2P = "PROXY_SERVER_PORT_I2P";
+static const std::string kConfigKeyNoDialNode = "NO_DIAL_NODE"; // one pair per node
 
 void  printConnectState(std::ostream &out, peerState &peer);
 
@@ -337,6 +390,54 @@ void p3PeerMgrIMPL::tick()
 const RsPeerId& p3PeerMgrIMPL::getOwnId()
 {
     return AuthSSL::getAuthSSL()->OwnId();
+}
+
+bool p3PeerMgrIMPL::addToNoDialList(const RsPeerId& sslId)
+{
+	{
+		RS_STACK_MUTEX(mPeerMtx);
+
+		if(mFriendList.find(sslId) == mFriendList.end()) return false;
+		if(!mNoDialList.insert(sslId).second) return true;
+	}
+
+	IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
+	mNetMgr->netAssistFriend(sslId, false);
+	return true;
+}
+
+bool p3PeerMgrIMPL::removeFromNoDialList(const RsPeerId& sslId)
+{
+	bool dhtVisible = false;
+	{
+		RS_STACK_MUTEX(mPeerMtx);
+
+		if(!mNoDialList.erase(sslId)) return false;
+
+		auto it = mFriendList.find(sslId);
+		dhtVisible = it != mFriendList.end() && it->second.vs_dht != RS_VS_DHT_OFF;
+	}
+
+	IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
+
+	if(!mLinkMgr->isOnline(sslId))
+	{
+		if(dhtVisible) mNetMgr->netAssistFriend(sslId, true);
+		mLinkMgr->retryConnect(sslId);
+	}
+	return true;
+}
+
+bool p3PeerMgrIMPL::isInNoDialList(const RsPeerId& sslId)
+{
+	RS_STACK_MUTEX(mPeerMtx);
+	return mNoDialList.find(sslId) != mNoDialList.end();
+}
+
+void p3PeerMgrIMPL::getNoDialList(std::set<RsPeerId>& sslIds)
+{
+	RS_STACK_MUTEX(mPeerMtx);
+	sslIds = mNoDialList;
 }
 
 
@@ -797,9 +898,9 @@ uint32_t p3PeerMgrIMPL::getConnectionType(const RsPeerId &/*sslId*/)
 int p3PeerMgrIMPL::getFriendCount(bool ssl, bool online)
 {
 	if (online) {
-		// count only online id's
+		// count only online id's, as the user is shown them (p3Peers only)
 		std::list<RsPeerId> onlineIds;
-		mLinkMgr->getOnlineList(onlineIds);
+		mLinkMgr->getShownOnlineList(onlineIds);
 
 		RsStackMutex stack(mPeerMtx); /****** STACK LOCK MUTEX *******/
 
@@ -1160,6 +1261,11 @@ bool p3PeerMgrIMPL::addSslOnlyFriend( const RsPeerId& sslId, const RsPgpId& pgp_
 	pstate.gpg_id = pgp_id;
 	pstate.id = sslId;
 
+	/* Like addFriend() (p3Peers passes "now"), stamp a new friend with the time
+	 * it was added. Otherwise lastcontact stays 0 until the first successful
+	 * connection and the GUI shows 1970-01-01 as "last contact". */
+	if(!alreadySslFriend) pstate.lastcontact = time(nullptr);
+
 	/* At this point if we got info about the peer just update with the new
 	 * values. */
 	if(!dt.name.empty())     pstate.name = dt.name;
@@ -1190,8 +1296,8 @@ bool p3PeerMgrIMPL::addSslOnlyFriend( const RsPeerId& sslId, const RsPgpId& pgp_
 		 * exist yet. This is essential: addSslOnlyFriend() is the entry point
 		 * used by short invites (webui, mobile, QR code...) and, unlike
 		 * addFriend(), it would otherwise leave mFriendsPermissionFlags without
-		 * an entry for this friend. Later on, gossip discovery and loadList call
-		 * addFriend() with the RS_NODE_PERM_ALL "keep the existing flags" mask,
+		 * an entry for this friend. Later on, loadList calls addFriend() with
+		 * the RS_NODE_PERM_ALL "keep the existing flags" mask,
 		 * relying on the per-friend entry to reduce it (service_flags &= entry).
 		 * With no entry that mask is written verbatim, silently granting the peer
 		 * DIRECT_DL | ALLOW_PUSH | REQUIRE_WL. Registering RS_NODE_PERM_NONE here
@@ -1454,8 +1560,10 @@ bool p3PeerMgrIMPL::UpdateOwnAddress( const sockaddr_storage& pLocalAddr,
 		return false;
 	}
 
+	pqiIpAddrSet probeBefore;
 	{
 		RS_STACK_MUTEX(mPeerMtx);
+		if(addrProbe()) probeBefore = mOwnState.ipAddrs;
 
 		//update ip address list
 		pqiIpAddress ipAddressTimed;
@@ -1559,6 +1667,13 @@ bool p3PeerMgrIMPL::UpdateOwnAddress( const sockaddr_storage& pLocalAddr,
         }
     }
 
+	if(addrProbe())
+	{
+		RS_STACK_MUTEX(mPeerMtx);
+		addrProbeLogNew( mOwnState.id, probeBefore,
+		                 mOwnState.ipAddrs, addrProbeWay("own address") );
+	}
+
     IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_LESS); /**** INDICATE MSG CONFIG CHANGED! *****/
     mLinkMgr->setLocalAddress(localAddr);
 
@@ -1580,7 +1695,10 @@ bool p3PeerMgrIMPL::addPeerLocator(const RsPeerId &sslId, const RsUrl& locator)
 	if (sslId == AuthSSL::getAuthSSL()->OwnId())
 	{
 		RS_STACK_MUTEX(mPeerMtx);
+		pqiIpAddrSet before;
+		if(addrProbe()) before = mOwnState.ipAddrs;
 		changed = mOwnState.ipAddrs.updateLocalAddrs(ip);
+		addrProbeLogNew(sslId, before, mOwnState.ipAddrs, addrProbeWay("locator"));
 	}
 	else
 	{
@@ -1594,7 +1712,10 @@ bool p3PeerMgrIMPL::addPeerLocator(const RsPeerId &sslId, const RsUrl& locator)
 				return false;
 		}
 
+		pqiIpAddrSet before;
+		if(addrProbe()) before = it->second.ipAddrs;
 		changed = it->second.ipAddrs.updateLocalAddrs(ip);
+		addrProbeLogNew(sslId, before, it->second.ipAddrs, addrProbeWay("locator"));
 	}
 
 	if (changed)
@@ -1979,7 +2100,10 @@ bool    p3PeerMgrIMPL::updateAddressList(const RsPeerId& id, const pqiIpAddrSet 
 	/* check if it is our own ip */
 	if (id == getOwnId())
 	{
+        pqiIpAddrSet before;
+        if(addrProbe()) before = mOwnState.ipAddrs;
         mOwnState.ipAddrs.updateAddrs(clean_set);
+        addrProbeLogNew(id, before, mOwnState.ipAddrs, addrProbeWay("address list"));
 		return true;
 	}
 
@@ -1995,10 +2119,13 @@ bool    p3PeerMgrIMPL::updateAddressList(const RsPeerId& id, const pqiIpAddrSet 
 
 	/* "it" points to peer */
 
+	pqiIpAddrSet probeBefore;
+	if(addrProbe()) probeBefore = it->second.ipAddrs;
 	if(!am_I_a_hidden_node)
 		it->second.ipAddrs.updateAddrs(clean_set);
 	else
 		it->second.ipAddrs.clear();
+	addrProbeLogNew(id, probeBefore, it->second.ipAddrs, addrProbeWay("address list"));
 
 #ifdef PEER_DEBUG
 	std::cerr << "p3PeerMgrIMPL::setLocalAddress() Updated Address for: " << id;
@@ -2033,6 +2160,8 @@ bool    p3PeerMgrIMPL::updateCurrentAddress(const RsPeerId& id, const pqiIpAddre
 			return false;
 	}
 
+	pqiIpAddrSet probeBefore;
+	if(addrProbe()) probeBefore = it->second.ipAddrs;
 	if (sockaddr_storage_isPrivateNet(addr.mAddr))
 	{
 		it->second.ipAddrs.updateLocalAddrs(addr);
@@ -2043,6 +2172,8 @@ bool    p3PeerMgrIMPL::updateCurrentAddress(const RsPeerId& id, const pqiIpAddre
 		it->second.ipAddrs.updateExtAddrs(addr);
 		it->second.serveraddr = addr.mAddr;
 	}
+	addrProbeLogNew( id, probeBefore, it->second.ipAddrs,
+	                 addrProbeWay("connection made by us") );
 
 #ifdef PEER_DEBUG
 	std::cerr << "p3PeerMgrIMPL::updatedCurrentAddress() Updated Address for: " << id;
@@ -2398,6 +2529,13 @@ bool p3PeerMgrIMPL::saveList(bool &cleanup, std::list<RsItem *>& saveData)
 	kv.value = sockaddr_storage_porttostring(proxy_addr_i2p);
 	vitem->tlvkvs.pairs.push_back(kv) ;
 
+	for(const RsPeerId& id : mNoDialList)
+	{
+		kv.key = kConfigKeyNoDialNode;
+		kv.value = id.toStdString();
+		vitem->tlvkvs.pairs.push_back(kv) ;
+	}
+
 	saveData.push_back(vitem);
 
 	/* save groups */
@@ -2507,6 +2645,12 @@ bool  p3PeerMgrIMPL::loadList(std::list<RsItem *>& load)
     RsPeerId ownId = getOwnId();
 	bool am_I_a_hidden_node = isHiddenNode(ownId) ;
 
+    /* The own node's item sets the network mode, the local and the external
+     * address, and each change resets the network (up to half a second each:
+     * the UDP stacks wait for their receive thread). Reset it once, after the
+     * loop. */
+    mNetMgr->holdNetReset();
+
     /* load the list of peers */
     std::list<RsItem *>::iterator it;
     for(it = load.begin(); it != load.end(); ++it)
@@ -2579,7 +2723,9 @@ bool  p3PeerMgrIMPL::loadList(std::list<RsItem *>& load)
 					addrs.mExt.extractFromTlv(pitem->extAddrList);
 				}
 
+				addrProbeSetOrigin("config");
 				updateAddressList(peer_id, addrs);
+				addrProbeSetOrigin(std::string());
 		    }
 
 		    delete(*it);
@@ -2637,6 +2783,11 @@ bool  p3PeerMgrIMPL::loadList(std::list<RsItem *>& load)
 				    std::cerr << std::endl ;
 #endif
 			    }
+			    else if (kit->key == kConfigKeyNoDialNode)
+			    {
+				    RsPeerId id(kit->value);
+				    if(!id.isNull()) mNoDialList.insert(id);
+			    }
 			    else if (kit->key == kConfigKeyProxyServerPortI2P)
 			    {
                     uint16_t p = atoi(kit->value.c_str());
@@ -2671,6 +2822,15 @@ bool  p3PeerMgrIMPL::loadList(std::list<RsItem *>& load)
             info.id      = gitem2->id ;
             info.name    = gitem2->name ;
             info.flag    = gitem2->flag ;
+
+            // Node groups only make sense for friends. Older GUIs let the own profile be added by mistake and
+            // then offered no way to remove it from the friend list, so drop it here and re-save.
+            if(info.peerIds.erase(mOwnState.gpg_id) > 0)
+            {
+                RsWarn() << "Removed own PGP profile " << mOwnState.gpg_id << " from node group \"" << info.name
+                         << "\" (" << info.id << "): the own profile cannot be a group member." ;
+                IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_OFTEN);
+            }
 
             std::cerr << "(II) Loaded group in new format. ID = " << info.id << std::endl;
             groupList[info.id] = info ;
@@ -2716,6 +2876,8 @@ bool  p3PeerMgrIMPL::loadList(std::list<RsItem *>& load)
 	    delete (*it);
     }
 
+    mNetMgr->releaseNetReset();
+
     {
 	    /* set missing groupIds */
 
@@ -2741,6 +2903,13 @@ bool  p3PeerMgrIMPL::loadList(std::list<RsItem *>& load)
                 }
         }
     }
+
+    // The nodes were added, and their DHT search started, before this list
+    // was read.
+    std::set<RsPeerId> noDial;
+    getNoDialList(noDial);
+    for(const RsPeerId& id : noDial)
+	    mNetMgr->netAssistFriend(id, false);
 
     // If we are hidden - don't want ExtAddrFinder - ever!
     if (isHidden())
@@ -2998,6 +3167,15 @@ bool p3PeerMgrIMPL::assignPeersToGroup(const RsNodeGroupId &groupId, const std::
 
                     if (assign)
                     {
+                        // The own profile is not a friend and must never become a group member: the friend
+                        // list cannot display it, so the user would have no way to undo the assignment.
+                        if (*peerIt == mOwnState.gpg_id)
+                        {
+                            RsWarn() << "Refusing to add own PGP profile " << *peerIt << " to node group \""
+                                     << groupItem.name << "\" (" << groupItem.id << ")." ;
+                            continue;
+                        }
+
                         groupItem.peerIds.insert(*peerIt);
                         changed = true;
                     }

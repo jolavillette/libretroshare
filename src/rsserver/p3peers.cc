@@ -428,6 +428,17 @@ bool p3Peers::getPeerDetails(const RsPeerId& id, RsPeerDetails &d)
 	std::cerr << "p3Peers::getPeerDetails() got a SSL id and is returning SSL and GPG details for id : " << id << std::endl;
 #endif
 
+	/* A link not shown to the user yet (see peerConnectState::linkShown) is
+	 * reported as a connection attempt to its address. */
+	if ((pcs.state & RS_PEER_S_CONNECTED) && !pcs.linkShown)
+	{
+		pcs.state &= ~RS_PEER_S_CONNECTED;
+		pcs.inConnAttempt = true;
+		pcs.currentConnAddrAttempt.type =
+		        pcs.connecttype ? pcs.connecttype : RS_NET_CONN_TCP_ALL;
+		pcs.currentConnAddrAttempt.addr = pcs.connectaddr;
+	}
+
 	if (pcs.state & RS_PEER_S_CONNECTED)
 	{
 		sockaddr_storage_ipv6_to_ipv4(pcs.connectaddr);
@@ -753,6 +764,8 @@ bool 	p3Peers::addFriend(const RsPeerId &ssl_id, const RsPgpId &gpg_id,ServicePe
 #ifdef P3PEERS_DEBUG
 			std::cerr << "p3Peers::addFriend() Authorization OK." << std::endl;
 #endif
+			// A profile made a friend is no longer ignored.
+			AuthSSL::instance().removeNotifyDeny(gpg_id);
 		}
 		else
 		{
@@ -792,6 +805,9 @@ bool p3Peers::addSslOnlyFriend( const RsPeerId& sslId, const RsPgpId& pgp_id,con
 {
     if( mPeerMgr->addSslOnlyFriend(sslId, pgp_id,details))
     {
+        // A profile made a friend is no longer ignored.
+        AuthSSL::instance().removeNotifyDeny(pgp_id);
+
         FriendsChanged(sslId,true);
         return true;
     }
@@ -856,8 +872,22 @@ bool 	p3Peers::connectAttempt(const RsPeerId &id)
         std::cerr << "p3Peers::connectAttempt() " << id << std::endl;
 #endif
 
+	RsInfo() << "LINK-PROBE connection requested by the user or the API for "
+	         << id << std::endl;
 	return mLinkMgr->retryConnect(id);
 }
+
+bool p3Peers::addToNoDialList(const RsPeerId& sslId)
+{ return mPeerMgr->addToNoDialList(sslId); }
+
+bool p3Peers::removeFromNoDialList(const RsPeerId& sslId)
+{ return mPeerMgr->removeFromNoDialList(sslId); }
+
+bool p3Peers::isInNoDialList(const RsPeerId& sslId)
+{ return mPeerMgr->isInNoDialList(sslId); }
+
+void p3Peers::getNoDialList(std::set<RsPeerId>& sslIds)
+{ mPeerMgr->getNoDialList(sslIds); }
 
 void p3Peers::getIPServersList(std::list<std::string>& ip_servers) 
 {
@@ -1851,3 +1881,20 @@ RsPeerStateChangedEvent::RsPeerStateChangedEvent(RsPeerId sslId) :
 
 RsPeers::~RsPeers() = default;
 RsAuthSslConnectionAutenticationEvent::~RsAuthSslConnectionAutenticationEvent() = default;
+
+void p3Peers::addToIgnoreList(const RsPgpId& pgpId, const std::string& name)
+{
+	// Never the own profile: it cannot be removed from the friends, and its
+	// other nodes would connect without any notification.
+	if(!pgpId.isNull() && pgpId != AuthPGP::getPgpOwnId())
+		AuthSSL::instance().addNotifyDeny(pgpId, name);
+}
+
+void p3Peers::removeFromIgnoreList(const RsPgpId& pgpId)
+{ AuthSSL::instance().removeNotifyDeny(pgpId); }
+
+bool p3Peers::isIgnored(const RsPgpId& pgpId)
+{ return AuthSSL::instance().isNotifyDenied(pgpId); }
+
+void p3Peers::getIgnoreList(std::map<RsPgpId, std::string>& ids)
+{ AuthSSL::instance().getNotifyDenyList(ids); }

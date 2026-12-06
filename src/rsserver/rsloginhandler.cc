@@ -22,6 +22,9 @@
 
 #include <string>
 #include <iostream>
+#include <chrono>
+#include <cstdlib>
+#include <mutex>
 #include <pqi/authgpg.h>
 #include "rsloginhandler.h"
 #include "util/rsdir.h"
@@ -192,18 +195,115 @@ GnomeKeyringPasswordSchema my_schema = {
     NULL
 };
 #elif defined(HAS_LIBSECRET)
-#include <libsecret-1/libsecret/secret.h>
+#include <libsecret/secret.h>
 const SecretSchema *libsecret_get_schema(void)
 {
 	static const SecretSchema the_schema = {
 	    "org.Retroshare.Password", SECRET_SCHEMA_NONE,
 	    {
 	        {  "RetroShare SSL Id", SECRET_SCHEMA_ATTRIBUTE_STRING },
-	        {  "NULL", static_cast<SecretSchemaAttributeType>(0) },
+	        {  nullptr, static_cast<SecretSchemaAttributeType>(0) },
 	    },
 	    0,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr
 	};
 	return &the_schema;
+}
+
+#include <unistd.h>
+
+/* libsecret keeps the secrets in a file, through the portal, inside Flatpak and Snap
+ * and when SECRET_BACKEND is "file": the Secret Service is not involved then. */
+static bool libsecret_uses_secret_service()
+{
+	const char *backend = getenv("SECRET_BACKEND");
+	if(backend && std::string(backend) == "file")
+		return false;
+
+	return getenv("SNAP_NAME") == nullptr && access("/.flatpak-info", F_OK) != 0;
+}
+
+/* The synchronous calls of libsecret wait for the Secret Service of the session bus and
+ * have no timeout of their own. On a session bus that knows how to start the service
+ * but where it never comes up (a remote desktop session whose keyring daemon sits on
+ * another bus), each call blocks for the activation timeout of D-Bus, 25 seconds.
+ * So the bus is asked first: is the service there, and if not, can it be started
+ * within a short time. While a start that timed out is still pending on the bus, the
+ * start is not asked again; the presence of the service is checked at every call, so a
+ * keyring that comes up later is used.
+ * `operation` names the caller in the log line of a refusal. */
+static bool libsecret_service_reachable(const char *operation)
+{
+	static const gint BUS_TIMEOUT_MS = 3000;
+	static const std::chrono::seconds DBUS_ACTIVATION_TIMEOUT(25);
+	static const char *const SECRETS = "org.freedesktop.secrets";
+
+	static std::mutex mutex;
+	static std::chrono::steady_clock::time_point startPendingUntil;
+
+	if(!libsecret_uses_secret_service())
+		return true;
+
+	std::lock_guard<std::mutex> lock(mutex);
+
+	GError *error = nullptr;
+	GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &error);
+	bool reachable = false;
+	std::string reason = "no session bus";
+
+	if(bus)
+	{
+		GVariant *reply = g_dbus_connection_call_sync(
+		            bus, "org.freedesktop.DBus", "/org/freedesktop/DBus",
+		            "org.freedesktop.DBus", "NameHasOwner",
+		            g_variant_new("(s)", SECRETS),
+		            G_VARIANT_TYPE("(b)"), G_DBUS_CALL_FLAGS_NONE,
+		            BUS_TIMEOUT_MS, nullptr, &error );
+		const bool busAnswers = (reply != nullptr);
+		if(reply)
+		{
+			gboolean owned = FALSE;
+			g_variant_get(reply, "(b)", &owned);
+			reachable = owned;
+			g_variant_unref(reply);
+		}
+
+		/* A bus that does not answer is not asked anything more. */
+		if(reachable || !busAnswers)
+			;
+		else if(std::chrono::steady_clock::now() < startPendingUntil)
+			reason = "the service was asked to start and has not come up";
+		else
+		{
+			reply = g_dbus_connection_call_sync(
+			            bus, "org.freedesktop.DBus", "/org/freedesktop/DBus",
+			            "org.freedesktop.DBus", "StartServiceByName",
+			            g_variant_new("(su)", SECRETS, 0u),
+			            G_VARIANT_TYPE("(u)"), G_DBUS_CALL_FLAGS_NONE,
+			            BUS_TIMEOUT_MS, nullptr, &error );
+			if(reply)
+			{
+				reachable = true;
+				g_variant_unref(reply);
+			}
+			else if(g_error_matches(error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT))
+				startPendingUntil = std::chrono::steady_clock::now()
+				        + DBUS_ACTIVATION_TIMEOUT;
+		}
+		g_object_unref(bus);
+	}
+
+	if(error)
+	{
+		reason = error->message;
+		g_error_free(error);
+	}
+
+	if(!reachable)
+		RsWarn() << __PRETTY_FUNCTION__ << " No Secret Service (keyring) on the"
+		         << " session bus, " << operation << " of the node password"
+		         << " skipped: " << reason << std::endl;
+
+	return reachable;
 }
 #endif
 
@@ -317,6 +417,9 @@ bool RsLoginHandler::tryAutoLogin(const RsPeerId& ssl_id,std::string& ssl_passwd
 		return false ;
 	}
 #elif defined(HAS_LIBSECRET)
+	if(!libsecret_service_reachable("lookup"))
+		return false;
+
 	// do synchronous lookup
 
 #ifdef DEBUG_RSLOGINHANDLER
@@ -420,7 +523,7 @@ bool RsLoginHandler::tryAutoLogin(const RsPeerId& ssl_id,std::string& ssl_passwd
 
 	DATA_BLOB DataIn;
 	DATA_BLOB DataEnt;
-	DATA_BLOB DataOut;
+	DATA_BLOB DataOut = { 0, nullptr };
 
 	BYTE *pbDataEnt   =(BYTE *)  strdup(entropy.c_str());
 	DWORD cbDataEnt   = strlen((char *)pbDataEnt)+1;
@@ -442,6 +545,7 @@ bool RsLoginHandler::tryAutoLogin(const RsPeerId& ssl_id,std::string& ssl_passwd
         	if(dataptr == NULL)
             {
                 fclose(fp);
+                free(pbDataEnt);
                 return false;
             }
 		fread(dataptr, 1, datalen, fp);
@@ -464,6 +568,9 @@ bool RsLoginHandler::tryAutoLogin(const RsPeerId& ssl_id,std::string& ssl_passwd
 	}
 	else
 	{
+		RsInfo() << "Auto-login: no stored password in "
+		         << getAutologinFileName(ssl_id);
+		free(pbDataEnt);
 		return false;
 	}
 
@@ -492,7 +599,7 @@ bool RsLoginHandler::tryAutoLogin(const RsPeerId& ssl_id,std::string& ssl_passwd
 	{
 		//std::cerr << "Decrypted size: " << DataOut.cbData;
 		//std::cerr << std::endl;
-		if (DataOut.pbData[DataOut.cbData - 1] != '\0')
+		if (DataOut.cbData == 0 || DataOut.pbData[DataOut.cbData - 1] != '\0')
 		{
 			std::cerr << "Error: Decrypted Data not a string...";
 			std::cerr << std::endl;
@@ -515,8 +622,8 @@ bool RsLoginHandler::tryAutoLogin(const RsPeerId& ssl_id,std::string& ssl_passwd
 	free(pbDataInput);
 	free(pbDataEnt);
 
-	/* generated data space */
-	LocalFree(DataOut.pbData);
+	/* generated data space, left unset when the decryption failed */
+	if (DataOut.pbData) LocalFree(DataOut.pbData);
 
 	return isDecrypt;
 #endif
@@ -546,6 +653,9 @@ bool RsLoginHandler::enableAutoLogin(const RsPeerId& ssl_id,const std::string& s
 		return false ;
 	}
 #elif defined(HAS_LIBSECRET)
+	if(!libsecret_service_reachable("store"))
+		return false;
+
 	// do synchronous store
 
 	GError *error = nullptr;
@@ -582,6 +692,20 @@ bool RsLoginHandler::enableAutoLogin(const RsPeerId& ssl_id,const std::string& s
 	std::string idtemp = ssl_id.toStdString();
 	const char *userid = idtemp.c_str();
 	UInt32 uidLength = strlen(userid);
+
+	// The Keychain lets the program that made an item read it, and asks the
+	// user, twice, when another build of this program does. The item is
+	// therefore made again at each store: it belongs to the build that logged
+	// in last, which then reads it without a question. The password is not
+	// asked for here, so that this lookup needs no authorisation.
+	SecKeychainItemRef previousItem = NULL;
+
+	if(SecKeychainFindGenericPassword(NULL, 10, "Retroshare", uidLength, userid, NULL, NULL, &previousItem) == errSecSuccess && previousItem)
+	{
+		OSStatus deleteStatus = SecKeychainItemDelete(previousItem);
+		std::cerr << "RsStoreAutoLogin() SecKeychainItemDelete of the previous item returned: " << deleteStatus << std::endl;
+	}
+	if(previousItem) CFRelease(previousItem);
 
 	OSStatus status = SecKeychainAddGenericPassword (
 			NULL,            // default keychain
@@ -642,12 +766,21 @@ bool RsLoginHandler::enableAutoLogin(const RsPeerId& ssl_id,const std::string& s
 #endif // HAS_GNOME_KEYRING / HAS_LIBSECRET
 #else  /* windows */
 
+	/* Called at every login with "Remember password": the file is rewritten
+	 * only when it does not hold this password already, since a file being
+	 * written when the machine stops can be found full of zeros at the next
+	 * start. */
+	std::string stored_passwd;
+	if(tryAutoLogin(ssl_id, stored_passwd) && stored_passwd == ssl_passwd)
+		return true;
+
 	/* store password encrypted in a file */
 	std::string entropy = getSSLPasswdFileName(ssl_id);
 
 	DATA_BLOB DataIn;
 	DATA_BLOB DataEnt;
-	DATA_BLOB DataOut;
+	DATA_BLOB DataOut = { 0, nullptr };
+	bool saved = false;
 	BYTE *pbDataInput = (BYTE *) strdup(ssl_passwd.c_str());
 	DWORD cbDataInput = strlen((char *)pbDataInput)+1;
 	BYTE *pbDataEnt   =(BYTE *)  strdup(entropy.c_str());
@@ -698,10 +831,10 @@ bool RsLoginHandler::enableAutoLogin(const RsPeerId& ssl_id,const std::string& s
 		FILE *fp = RsDirUtil::rs_fopen(getAutologinFileName(ssl_id).c_str(), "wb");
 		if (fp != NULL)
 		{
-			fwrite(DataOut.pbData, 1, DataOut.cbData, fp);
-			fclose(fp);
+			saved = fwrite(DataOut.pbData, 1, DataOut.cbData, fp) == DataOut.cbData;
+			saved = (fclose(fp) == 0) && saved;
 
-			std::cerr << "AutoLogin Data saved: ";
+			std::cerr << (saved ? "AutoLogin Data saved" : "AutoLogin Data could not be written");
 			std::cerr << std::endl;
 		}
 	}
@@ -713,12 +846,15 @@ bool RsLoginHandler::enableAutoLogin(const RsPeerId& ssl_id,const std::string& s
 
 	free(pbDataInput);
 	free(pbDataEnt);
-	LocalFree(DataOut.pbData);
-	return false;
+	/* left unset when the encryption failed */
+	if (DataOut.pbData) LocalFree(DataOut.pbData);
+	return saved;
 #endif
 	/******************************** WINDOWS/UNIX SPECIFIC PART ******************/
 
 #endif
+	/* platforms with no place to store the password */
+	return false;
 }
 
 bool RsLoginHandler::clearAutoLogin(const RsPeerId& ssl_id)
@@ -735,6 +871,9 @@ bool RsLoginHandler::clearAutoLogin(const RsPeerId& ssl_id)
 		return false ;
 	}
 #elif defined(HAS_LIBSECRET)
+	if(!libsecret_service_reachable("clear"))
+		return false;
+
 	// do synchronous clear
 
 	GError *error = nullptr;
@@ -795,7 +934,7 @@ bool RsLoginHandler::clearAutoLogin(const RsPeerId& ssl_id)
 		std::cerr << "clearAutoLogin() Password found on KeyChain! " << std::endl;
 
 		OSStatus deleteStatus = SecKeychainItemDelete (itemRef);
-		if (status != 0)
+		if (deleteStatus != 0)
 		{
 			std::cerr << "clearAutoLogin() Failed to Delete Password status: " << deleteStatus << std::endl;
 		}
