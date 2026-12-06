@@ -159,6 +159,12 @@ option(
 	OFF )
 
 option(
+	RS_VOIP
+	"Build the VOIP service: audio and video calls with friend nodes and \
+	distant chat correspondents. The front end does the capture and the codecs"
+	OFF )
+
+option(
 	RS_LIBRETROSHARE_STANDALONE_INSTALL
 	"Install libretroshare as a stand-alone library"
 	OFF )
@@ -613,13 +619,23 @@ if(RS_JSON_API)
 		"${JSONAPI_GENERATOR_SOURCE_DIR}/jsonapi-generator.py" )
 
 	file(READ "src/jsonapi/jsonapi-generator-doxygen.conf" DOXYFILE_CONTENT)
+	# Doxygen reads the whole source tree: the header of a service that is not
+	# built is left out, or its JSON API wrappers would reference a missing
+	# instance.
+	set(JSON_API_EXCLUDED_HEADERS "")
+	if(NOT RS_VOIP)
+		string(APPEND JSON_API_EXCLUDED_HEADERS
+			"	${CMAKE_CURRENT_SOURCE_DIR}/src/retroshare/rsvoip.h" )
+	endif()
+
 	string(APPEND DOXYFILE_CONTENT
 		"\nOUTPUT_DIRECTORY=${JSONAPI_GENERATOR_OUTPUT_DIR}\n"
 		"INPUT=${CMAKE_CURRENT_SOURCE_DIR}/src/\n"
 		"EXCLUDE="
 		"	${CMAKE_CURRENT_SOURCE_DIR}/src/tests"
 		"	${CMAKE_CURRENT_SOURCE_DIR}/src/unused"
-		"	${CMAKE_CURRENT_SOURCE_DIR}/src/unfinished\n"
+		"	${CMAKE_CURRENT_SOURCE_DIR}/src/unfinished"
+		"${JSON_API_EXCLUDED_HEADERS}\n"
 	)
 	file(WRITE "${JSON_API_GENERATOR_DOXYFILE}" "${DOXYFILE_CONTENT}")
 
@@ -821,6 +837,13 @@ if(RS_GXSTHEWIRE)
 	target_compile_definitions(
 		${PROJECT_NAME} PUBLIC RS_USE_WIRE )
 endif(RS_GXSTHEWIRE)
+
+# PUBLIC: front ends that link libretroshare see whether it carries the VOIP
+# service (rsVoip).
+if(RS_VOIP)
+	target_compile_definitions(
+		${PROJECT_NAME} PUBLIC RS_VOIP )
+endif(RS_VOIP)
 
 if(RS_BRODCAST_DISCOVERY)
 	## TODO: upstream option to disable tests building

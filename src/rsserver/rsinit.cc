@@ -910,6 +910,10 @@ RsGRouter *rsGRouter = NULL ;
 #include "services/p3rtt.h"
 #endif
 
+#ifdef RS_VOIP
+#include "services/p3voip.h"
+#endif
+
 
 #include "services/p3banlist.h"
 #include "services/p3bwctrl.h"
@@ -1659,6 +1663,17 @@ int RsServer::StartupRetroShare()
 	pqih -> addService(mStatusSrv,true);
 	pqih -> addService(mGxsTunnels,true);
 	pqih -> addService(mReputations,true);
+
+#ifdef RS_VOIP
+	// Added before the plugin services: a VOIP plugin that still brings its own
+	// service is refused ("Service already added") instead of doubling it.
+	p3Voip* voipSrv = new p3Voip(serviceCtrl, mGxsTunnels, *chatSrv);
+	pqih -> addService(voipSrv, true);
+	rsVoip = voipSrv;
+
+	// The file name of the VOIP plugin, so that its settings carry over.
+	mConfigMgr->addConfiguration("voip.cfg", voipSrv);
+#endif
 
 	// set interfaces for plugins
 	//
