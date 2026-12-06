@@ -1386,36 +1386,35 @@ int RsServer::StartupRetroShare()
 	 * a phone. The databases are opened in parallel, one thread each, while
 	 * the rest is set up; each service below takes its own. */
 	const std::string gxsDbDir = currGxsDir + "/";
-	auto openGxsDb = [&gxsDbDir](const char* dbName, uint16_t serviceType)
+	auto openGxsDb = [&gxsDbDir](const char* dbName, RsServiceType serviceType)
 	{
 		return std::async( std::launch::async,
 		                   [&gxsDbDir, dbName, serviceType]()
 		{
 			return static_cast<RsGeneralDataService*>( new RsDataService(
-			            gxsDbDir, dbName, serviceType, nullptr,
+			            gxsDbDir, dbName, static_cast<uint16_t>(serviceType), nullptr,
 			            rsInitConfig->gxs_passwd ) );
 		} );
 	};
-	auto gxsidDb = openGxsDb("gxsid_db", RS_SERVICE_GXS_TYPE_GXSID);
-	auto gxscirclesDb = openGxsDb("gxscircles_db", RS_SERVICE_GXS_TYPE_GXSCIRCLE);
-	auto postedDb = openGxsDb("posted_db", RS_SERVICE_GXS_TYPE_POSTED);
+	auto gxsidDb = openGxsDb("gxsid_db", RsServiceType::GXSID);
+	auto gxscirclesDb = openGxsDb("gxscircles_db", RsServiceType::GXSCIRCLE);
+	auto postedDb = openGxsDb("posted_db", RsServiceType::POSTED);
 #ifdef RS_USE_WIKI
-	auto wikiDb = openGxsDb("wiki_db", RS_SERVICE_GXS_TYPE_WIKI);
+	auto wikiDb = openGxsDb("wiki_db", RsServiceType::WIKI);
 #endif
-	auto gxsforumsDb = openGxsDb("gxsforums_db", RS_SERVICE_GXS_TYPE_FORUMS);
-	auto gxschannelsDb = openGxsDb("gxschannels_db", RS_SERVICE_GXS_TYPE_CHANNELS);
+	auto gxsforumsDb = openGxsDb("gxsforums_db", RsServiceType::FORUMS);
+	auto gxschannelsDb = openGxsDb("gxschannels_db", RsServiceType::CHANNELS);
 #ifdef RS_USE_CALENDAR
-	auto calendarDb = openGxsDb( "calendar_db",
-	                             static_cast<uint16_t>(RsServiceType::CALENDAR) );
+	auto calendarDb = openGxsDb("calendar_db", RsServiceType::CALENDAR);
 #endif
 #ifdef RS_USE_PHOTO
-	auto photoDb = openGxsDb("photoV2_db", RS_SERVICE_GXS_TYPE_PHOTO);
+	auto photoDb = openGxsDb("photoV2_db", RsServiceType::PHOTO);
 #endif
 #ifdef RS_USE_WIRE
-	auto wireDb = openGxsDb("wire_db", RS_SERVICE_GXS_TYPE_WIRE);
+	auto wireDb = openGxsDb("wire_db", RsServiceType::WIRE);
 #endif
 #ifdef RS_GXS_TRANS
-	auto gxstransDb = openGxsDb("gxstrans_db", RS_SERVICE_TYPE_GXS_TRANS);
+	auto gxstransDb = openGxsDb("gxstrans_db", RsServiceType::GXS_TRANS);
 #endif
 
         RsNxsNetMgr* nxsMgr =  new RsNxsNetMgrImpl(serviceCtrl);
