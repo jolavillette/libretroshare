@@ -241,7 +241,7 @@ bool BinEncryptedFileInterface::decryptAll()
 
 	int sizeDataInt = 0;
 
-	if(!AuthSSL::getAuthSSL()->decrypt((void*&)(this->data), sizeDataInt, encryptedData.data(), encrypDataLen))
+	if(!AuthSSL::instance().decrypt((void*&)(this->data), sizeDataInt, encryptedData.data(), encrypDataLen))
 		return false;
 
 	sizeData = sizeDataInt;
