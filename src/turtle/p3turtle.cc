@@ -126,7 +126,6 @@ p3turtle::p3turtle(p3ServiceControl *sc,p3LinkMgr *lm)
 		exit(-1) ;
 	}
 	_turtle_routing_enabled = true ;
-	_turtle_routing_session_enabled = true;
 
 	_random_bias = RSRandom::random_u32() ;
 	_serialiser = new RsTurtleSerialiser() ;
@@ -209,23 +208,6 @@ bool p3turtle::enabled() const
 }
 
 
-void p3turtle::setSessionEnabled(bool b)
-{
-	RsStackMutex stack(mTurtleMtx); /********** STACK LOCKED MTX ******/
-	_turtle_routing_session_enabled = b;
-
-	if(b)
-		std::cerr << "Enabling turtle routing for this Session" << std::endl;
-	else
-		std::cerr << "Disabling turtle routing for this Session" << std::endl;
-}
-
-bool p3turtle::sessionEnabled() const
-{
-	RsStackMutex stack(mTurtleMtx); /********** STACK LOCKED MTX ******/
-	return _turtle_routing_session_enabled ;
-}
-
 
 int p3turtle::tick()
 {
@@ -260,7 +242,7 @@ int p3turtle::tick()
 #ifdef P3TURTLE_DEBUG
 		std::cerr << "Calling tunnel management." << std::endl ;
 #endif
-		if(_turtle_routing_enabled && _turtle_routing_session_enabled)
+		if(_turtle_routing_enabled)
 			manageTunnels() ;
 
 		{
@@ -957,7 +939,7 @@ int p3turtle::handleIncoming()
 	{
 		nhandled++;
 
-		if(!(_turtle_routing_enabled && _turtle_routing_session_enabled))
+		if(!_turtle_routing_enabled)
 			delete item ;
 		else
 		{
