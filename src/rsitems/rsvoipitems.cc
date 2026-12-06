@@ -68,7 +68,7 @@ void RsVoipDataItem::serial_process(
 {
 	RsTypeSerializer::serial_process<uint32_t>(j, ctx, flags, "flags");
 
-	RsTypeSerializer::TlvMemBlock_proxy prox(
+	RsTypeSerializer::RawMemoryWrapper prox(
 	            reinterpret_cast<uint8_t*&>(voip_data), data_size );
 	RsTypeSerializer::serial_process(j, ctx, prox, "data");
 }
