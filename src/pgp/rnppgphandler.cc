@@ -893,14 +893,37 @@ bool RNPPGPHandler::exportGPGKeyPairToString( std::string& /* data */, const RsP
 
 bool RNPPGPHandler::getGPGDetailsFromBinaryBlock(const unsigned char *mem_block,size_t mem_size,RsPgpId& key_id, std::string& name, std::list<RsPgpId>& signers) const
 {
+    std::lock_guard<std::mutex> lock(mParseFfi.mtx);
+
+    if(mParseFfi.ffi == nullptr)
+    {
+        FFI_CREATE(mParseFfi.ffi);
+    }
+    if(mParseFfi.ffi == nullptr)
+    {
+        RS_ERR("ERROR: cannot create an RNP context to read the key");
+        return false;
+    }
+
+    // Emptied whatever happens below, once the key handles are freed: the next read finds no key in it.
+    struct Unload
+    {
+        rnp_ffi_t ffi;
+        ~Unload() { rnp_unload_keys(ffi, RNP_KEY_UNLOAD_PUBLIC | RNP_KEY_UNLOAD_SECRET); }
+    } unload { mParseFfi.ffi };
+
     try
     {
         RNP_INPUT_STRUCT(input); // do_copy=false still allocates the source and its 32 KB read buffer
         if(rnp_input_from_memory(&input,(uint8_t*)mem_block,mem_size,false) != RNP_SUCCESS)
             throw std::runtime_error("Cannot open supplied memory block. Memory access error.") ;
 
-        RNP_FFI_STRUCT(tmp_ffi);
-        FFI_CREATE(tmp_ffi);
+        rnp_ffi_t tmp_ffi = mParseFfi.ffi;
+        size_t left = 0;
+
+        if(rnp_unload_keys(tmp_ffi, RNP_KEY_UNLOAD_PUBLIC | RNP_KEY_UNLOAD_SECRET) != RNP_SUCCESS
+                || rnp_get_public_key_count(tmp_ffi,&left) != RNP_SUCCESS || left != 0)
+            throw std::runtime_error("Cannot empty the RNP context used to read keys.") ;
 
         if(rnp_load_keys(tmp_ffi, RNP_KEYSTORE_GPG, input, RNP_LOAD_SAVE_PUBLIC_KEYS) != RNP_SUCCESS)
             throw std::runtime_error("Cannot interpret supplied memory block as public key.") ;
@@ -963,6 +986,17 @@ bool RNPPGPHandler::getGPGDetailsFromBinaryBlock(const unsigned char *mem_block,
         RS_ERR("ERROR: ",e.what());
         return false;
     }
+}
+
+RNPPGPHandler::ParseFfi::ParseFfi()
+{
+    FFI_CREATE(ffi);
+}
+
+RNPPGPHandler::ParseFfi::~ParseFfi()
+{
+    if(ffi != nullptr)
+        rnp_ffi_destroy(ffi);
 }
 
 // static in order to make sure we're not using members from the RNPPGPHandler class.
