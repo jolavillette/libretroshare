@@ -24,6 +24,11 @@
 #include <iostream>
 #include <iomanip>
 #include <chrono>
+#ifndef WINDOWS_SYS
+#include <pthread.h>
+#include <time.h>
+#include <sys/resource.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -897,7 +902,10 @@ bool RNPPGPHandler::exportGPGKeyPairToString( std::string& /* data */, const RsP
 // A chat message with a certificate link waited 145 to 643 ms in it on the GUI
 // thread with a few ms of CPU. The object is declared first in the try block of
 // getGPGDetailsFromBinaryBlock(), so that its destructor runs once the RNP
-// objects are freed, and times that cleanup too.
+// objects are freed, and times that cleanup too. Each step gives the CPU time
+// of the thread (on Windows in clock ticks of about 15.6 ms) and, on Linux and
+// macOS, the hard page faults (of the thread on Linux, of the process on macOS),
+// to tell a wait for the disk or for a processor from work.
 namespace {
 static const double CERT_PARSE_PROBE_MS = 50.0 ;
 
@@ -906,50 +914,104 @@ class CertParsePgpProbe
 public:
 	typedef std::chrono::steady_clock Clock ;
 
-	explicit CertParsePgpProbe(size_t bytes) : mBytes(bytes), mStart(Clock::now()) {}
+	struct Sample
+	{
+		Clock::time_point t ;
+		double cpuMs = 0 ;
+		long hardFaults = -1 ;
+		bool taken = false ;
+	};
 
-	void inputOpened() { mInput = Clock::now() ; }
-	void ffiCreated()  { mFfi = Clock::now() ; }
-	void keysLoaded()  { mLoaded = Clock::now() ; }
-	void detailsRead() { mDetails = Clock::now() ; }
+	explicit CertParsePgpProbe(size_t bytes) : mBytes(bytes), mStart(sample()) {}
+
+	void inputOpened() { mInput = sample() ; }
+	void ffiCreated()  { mFfi = sample() ; }
+	void keysLoaded()  { mLoaded = sample() ; }
+	void detailsRead() { mDetails = sample() ; }
 
 	~CertParsePgpProbe()
 	{
-		const Clock::time_point end = Clock::now() ;
+		const Sample end = sample() ;
 
-		if(ms(mStart,end) < CERT_PARSE_PROBE_MS)
+		if(ms(mStart.t,end.t) < CERT_PARSE_PROBE_MS)
 			return ;
 
-		Clock::time_point last = mStart ;
+		Sample last = mStart ;
 		std::ostringstream out ;
 		out << std::fixed << std::setprecision(2) ;
-		out << "CERT-PARSE pgp block: " << ms(mStart,end) << " ms for a key of " << mBytes << " bytes: " ;
+		out << "CERT-PARSE pgp block: " << ms(mStart.t,end.t) << " ms" ;
+		costs(out,mStart,end) ;
+		out << " for a key of " << mBytes << " bytes" ;
+#if (defined(__linux__) && !defined(__ANDROID__)) || defined(__APPLE__)
+		char name[64] = "" ;
+		if(pthread_getname_np(pthread_self(),name,sizeof(name)) == 0 && name[0])
+			out << " on thread " << name ;
+#endif
+		out << ": " ;
 		step(out,"input",mInput,last) ;
 		step(out,", ffi create",mFfi,last) ;
 		step(out,", load keys",mLoaded,last) ;
 		step(out,", key id, uid and signatures",mDetails,last) ;
-		out << ", cleanup " << ms(last,end) << " ms" ;
+		out << ", cleanup " << ms(last.t,end.t) << " ms" ;
+		costs(out,last,end) ;
 		RsWarn() << out.str() ;
 	}
 
 private:
+	static Sample sample()
+	{
+		Sample s ;
+		s.t = Clock::now() ;
+		s.taken = true ;
+#ifdef WINDOWS_SYS
+		FILETIME creation, exitTime, kernel, user ;
+		if(GetThreadTimes(GetCurrentThread(),&creation,&exitTime,&kernel,&user))
+		{
+			ULARGE_INTEGER k, u ;
+			k.LowPart = kernel.dwLowDateTime ; k.HighPart = kernel.dwHighDateTime ;
+			u.LowPart = user.dwLowDateTime ;   u.HighPart = user.dwHighDateTime ;
+			s.cpuMs = (k.QuadPart + u.QuadPart) / 1e4 ;
+		}
+#else
+		struct timespec ts ;
+		if(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&ts) == 0)
+			s.cpuMs = ts.tv_sec * 1e3 + ts.tv_nsec / 1e6 ;
+
+		struct rusage ru ;
+#ifdef RUSAGE_THREAD
+		if(getrusage(RUSAGE_THREAD,&ru) == 0)
+#else
+		if(getrusage(RUSAGE_SELF,&ru) == 0)
+#endif
+			s.hardFaults = ru.ru_majflt ;
+#endif
+		return s ;
+	}
 	static double ms(Clock::time_point from,Clock::time_point to)
 	{
 		return std::chrono::duration<double,std::milli>(to - from).count() ;
 	}
-	static void step(std::ostringstream& out,const char *name,Clock::time_point t,Clock::time_point& last)
+	static void costs(std::ostringstream& out,const Sample& from,const Sample& to)
 	{
-		if(t == Clock::time_point())
+		out << " (cpu " << to.cpuMs - from.cpuMs ;
+		if(from.hardFaults >= 0 && to.hardFaults >= 0)
+			out << ", hard faults " << to.hardFaults - from.hardFaults ;
+		out << ")" ;
+	}
+	static void step(std::ostringstream& out,const char *name,const Sample& s,Sample& last)
+	{
+		if(!s.taken)
 		{
 			out << name << " not reached" ;
 			return ;
 		}
-		out << name << " " << ms(last,t) << " ms" ;
-		last = t ;
+		out << name << " " << ms(last.t,s.t) << " ms" ;
+		costs(out,last,s) ;
+		last = s ;
 	}
 
 	size_t mBytes ;
-	Clock::time_point mStart, mInput, mFfi, mLoaded, mDetails ;
+	Sample mStart, mInput, mFfi, mLoaded, mDetails ;
 };
 }
 
