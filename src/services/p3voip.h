@@ -132,7 +132,6 @@ protected:
 
 private:
 	void sendPackets();
-	void sendPingMeasurements();
 	void sendBandwidthInfo();
 
 	bool sendVoipBandwidth(const RsPeerId& peerId, uint32_t bytesPerSec);
@@ -143,7 +142,6 @@ private:
 	void handleProtocol(RsVoipProtocolItem* item);
 	void handleData(RsVoipDataItem* item);
 
-	void storePingAttempt(const RsPeerId& id, double ts, uint32_t seqNo);
 	void storePongResult(
 	        const RsPeerId& id, uint32_t counter, double ts, double rtt,
 	        double offset );
@@ -165,9 +163,7 @@ private:
 	std::map<RsPeerId, uint32_t> mPeerCapabilities;   /// RS_VOIP_CAPS_* received
 
 	std::map<RsPeerId, VoipPeerInfo> mPeerInfo;
-	rstime_t mSentPingTime;
 	rstime_t mSentBandwidthInfoTime;
-	uint32_t mCounter;
 
 	/* Settings */
 	int mATransmit;

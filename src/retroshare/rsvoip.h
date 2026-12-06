@@ -224,6 +224,8 @@ public:
 	virtual bool getIncomingData(
 	        const RsPeerId& peerId, std::vector<RsVoipDataChunk>& chunks ) = 0;
 
+	/** Round trip measurements of pings to a peer. Empty: this node no longer
+	 * sends pings (it still answers those of other peers). */
 	virtual uint32_t getPongResults(
 	        const RsPeerId& peerId, int n,
 	        std::list<RsVoipPongResult>& results ) = 0;

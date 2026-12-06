@@ -51,7 +51,6 @@
  * Beyond, the oldest items go, so a front end that does not read the media
  * (no call window, no media support) never makes the queue grow without end. */
 #define MAX_INCOMING_QUEUE    500
-#define VOIP_PING_PERIOD      10
 #define VOIP_BANDWIDTH_PERIOD 5
 
 static double getCurrentTS()
@@ -85,8 +84,7 @@ p3Voip::p3Voip( p3ServiceControl* serviceControl,
                 RsGxsTunnelService* gxsTunnels, RsChats& chats ) :
     mVoipMtx("p3Voip"), mServiceControl(serviceControl),
     mBridge(new VoipTunnelBridge(*this, chats)),
-    mLocalCapabilities(0), mSentPingTime(0), mSentBandwidthInfoTime(0),
-    mCounter(0),
+    mLocalCapabilities(0), mSentBandwidthInfoTime(0),
     mATransmit(0), mVoiceHold(75), mVADmin(16018), mVADmax(23661),
     mMinLoudness(4702), mNoiseSuppress(-45), mEchoCancel(true),
     mVideoMaxBandwidth(80*1024), mVideoWideMode(RsVoip::VideoWideCropTo4by3)
@@ -124,22 +122,16 @@ int p3Voip::tick()
 
 void p3Voip::sendPackets()
 {
+	// No periodic ping: its results (getPongResults) are read by no front end,
+	// and a ping to every friend every 10 s keeps a phone's radio awake. Pings
+	// from other peers are still answered.
 	rstime_t now = time(nullptr);
-	rstime_t pt;
 	rstime_t pt2;
 	{
 		RS_STACK_MUTEX(mVoipMtx);
-		pt = mSentPingTime;
 		pt2 = mSentBandwidthInfoTime;
 	}
 
-	if(now > pt + VOIP_PING_PERIOD)
-	{
-		sendPingMeasurements();
-
-		RS_STACK_MUTEX(mVoipMtx);
-		mSentPingTime = now;
-	}
 	if(now > pt2 + VOIP_BANDWIDTH_PERIOD)
 	{
 		sendBandwidthInfo();
@@ -303,33 +295,6 @@ bool p3Voip::sendVoipData(const RsPeerId& peerId, const RsVoipDataChunk& chunk)
 	item->flags = flags;
 
 	return sendItem(item) > 0;
-}
-
-void p3Voip::sendPingMeasurements()
-{
-	if(!mServiceControl) return;
-
-	/* we ping our peers: who is online? */
-	std::set<RsPeerId> onlineIds;
-	mServiceControl->getPeersConnected(getServiceInfo().mServiceType, onlineIds);
-
-	double ts = getCurrentTS();
-	uint32_t counter;
-	{
-		RS_STACK_MUTEX(mVoipMtx);
-		counter = mCounter++;
-	}
-
-	for(const RsPeerId& peerId: onlineIds)
-	{
-		RsVoipPingItem* pingPkt = new RsVoipPingItem();
-		pingPkt->PeerId(peerId);
-		pingPkt->mSeqNo = counter;
-		pingPkt->mPingTS = convertTsTo64bits(ts);
-
-		storePingAttempt(peerId, ts, counter);
-		sendItem(pingPkt);
-	}
 }
 
 void p3Voip::postVoipEvent(
@@ -521,20 +486,6 @@ void p3Voip::handlePong(RsVoipPongItem* pong)
 	double offset = pongTS - (recvTS - rtt / 2.0); // their time = our time + offset
 
 	storePongResult(pong->PeerId(), pong->mSeqNo, pingTS, rtt, offset);
-}
-
-void p3Voip::storePingAttempt(const RsPeerId& id, double ts, uint32_t seqNo)
-{
-	RS_STACK_MUTEX(mVoipMtx);
-	VoipPeerInfo* peerInfo = locked_GetPeerInfo(id);
-
-	peerInfo->mCurrentPingTS = ts;
-	peerInfo->mCurrentPingCounter = seqNo;
-
-	peerInfo->mSentPings++;
-	if(!peerInfo->mCurrentPongRecvd) peerInfo->mLostPongs++;
-
-	peerInfo->mCurrentPongRecvd = true;
 }
 
 void p3Voip::storePongResult(
