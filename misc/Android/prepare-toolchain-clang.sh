@@ -870,72 +870,239 @@ build_librnp()
 	# use (a decryption, a signature), and its OpenSSL backend does it with
 	# EVP_PKEY_pairwise_check(), whose primality tests of p and q take 0.6 s for
 	# a 4096-bit RSA key on a phone: at each login, the node's SSL password being
-	# a PGP-encrypted file, and at each PGP signature. The patch keeps that
-	# check's comparisons of the secret fields with the public ones (n = p * q,
-	# e * d = 1 mod lcm(p - 1, q - 1), u * p = 1 mod q), which catch a key whose
-	# public fields were altered, and drops the primality tests. Skipped when
-	# the checkout already has it.
+	# a PGP-encrypted file, and at each PGP signature. The patch, rnp pull
+	# request 2624, keeps that check's comparisons of the secret fields with the
+	# public ones (n = p * q, e * d = 1 mod lcm(p - 1, q - 1), u * p = 1 mod q),
+	# which catch a key whose public fields were altered, and drops the
+	# primality tests. Skipped when the checkout already has it.
 	grep -q secret_matches_public "${S_dir}/src/lib/crypto/rsa_ossl.cpp" ||
 	git -C "${S_dir}" apply - <<'EOF' || return $?
 --- a/src/lib/crypto/rsa_ossl.cpp
 +++ b/src/lib/crypto/rsa_ossl.cpp
-@@ -255,9 +255,56 @@
+@@ -255,10 +255,196 @@ init_context(const Key &key, bool secret)
  }
  #endif
  
-+/* Checks that the secret fields match the public ones: e is odd and above 1,
-+ * n = p * q, e * d = 1 mod lcm(p - 1, q - 1) and u * p = 1 mod q. These are the
-+ * checks of EVP_PKEY_pairwise_check() and EVP_PKEY_check() without their
-+ * primality tests of p and q: about 128 modular exponentiations of half the key
-+ * size, 0.6 s for a 4096-bit key on a phone, paid at each use of a protected
-+ * secret key since it is validated again once decrypted. A secret key whose
-+ * public fields were altered fails these checks whatever p and q are. */
++#if !defined(RNP_FIPS_MODE) || !defined(CRYPTO_BACKEND_OPENSSL3)
++/* Checks the relations between the secret and public fields of an RSA key: e is
++ * odd and above 1, p and q are above 1, n = p * q, e * d = 1 mod lcm(p - 1, q - 1)
++ * and, if u is given, u < q and u * p = 1 mod q. These are the relations
++ * RSA_check_key_ex() checks on n, e, d, p, q and the coefficient, without its
++ * primality tests of p and q, which take most of the time of a validation. A
++ * secret key is validated each time it is decrypted for use. Values derived from
++ * p and q are only reduced, with no gcd. */
 +static bool
-+secret_matches_public(const Key &key)
++secret_relations_hold(const BIGNUM *n,
++                      const BIGNUM *e,
++                      const BIGNUM *d,
++                      const BIGNUM *p,
++                      const BIGNUM *q,
++                      const BIGNUM *u)
 +{
-+    rnp::bn          n(key.n);
-+    rnp::bn          e(key.e);
-+    rnp::bn          d(key.d);
-+    rnp::bn          p(key.p);
-+    rnp::bn          q(key.q);
-+    rnp::bn          u(key.u);
-+    rnp::ossl::BNCtx bnctx(BN_CTX_new());
-+    if (!n || !e || !d || !p || !q || !u || !bnctx) {
++    rnp::ossl::BNCtx ctx(BN_CTX_new());
++    if (!ctx) {
 +        /* LCOV_EXCL_START */
-+        RNP_LOG("Out of memory");
++        RNP_LOG("Allocation failed.");
 +        return false;
 +        /* LCOV_EXCL_END */
 +    }
-+    BN_CTX_start(bnctx.get());
-+    auto t = BN_CTX_get(bnctx.get());
-+    auto p1 = BN_CTX_get(bnctx.get());
-+    auto q1 = BN_CTX_get(bnctx.get());
-+    auto g = BN_CTX_get(bnctx.get());
-+    auto l = BN_CTX_get(bnctx.get());
-+    bool ok = t && p1 && q1 && g && l && BN_is_odd(e.get()) && !BN_is_one(e.get()) &&
-+              BN_mul(t, p.get(), q.get(), bnctx.get()) && !BN_cmp(t, n.get()) &&
-+              BN_sub(p1, p.get(), BN_value_one()) && BN_sub(q1, q.get(), BN_value_one()) &&
-+              BN_gcd(g, p1, q1, bnctx.get()) && BN_mul(t, p1, q1, bnctx.get()) &&
-+              BN_div(l, NULL, t, g, bnctx.get()) &&
-+              BN_mod_mul(t, d.get(), e.get(), l, bnctx.get()) && BN_is_one(t) &&
-+              BN_mod_mul(t, u.get(), p.get(), q.get(), bnctx.get()) && BN_is_one(t);
-+    BN_CTX_end(bnctx.get());
-+    return ok;
++    struct Frame {
++        BN_CTX *ctx;
++        explicit Frame(BN_CTX *c) : ctx(c)
++        {
++            BN_CTX_start(ctx);
++        }
++        ~Frame()
++        {
++            BN_CTX_end(ctx);
++        }
++    } frame(ctx.get());
++    auto t = BN_CTX_get(ctx.get());
++    auto p1 = BN_CTX_get(ctx.get());
++    auto q1 = BN_CTX_get(ctx.get());
++    /* once BN_CTX_get() fails, the next calls fail too */
++    if (!q1) {
++        /* LCOV_EXCL_START */
++        RNP_LOG("Allocation failed.");
++        return false;
++        /* LCOV_EXCL_END */
++    }
++    if (!BN_is_odd(e) || BN_is_one(e)) {
++        RNP_LOG("Invalid RSA exponent.");
++        return false;
++    }
++    if ((BN_cmp(p, BN_value_one()) <= 0) || (BN_cmp(q, BN_value_one()) <= 0)) {
++        RNP_LOG("Invalid RSA factors.");
++        return false;
++    }
++    if (!BN_mul(t, p, q, ctx.get()) || !BN_sub(p1, p, BN_value_one()) ||
++        !BN_sub(q1, q, BN_value_one())) {
++        /* LCOV_EXCL_START */
++        RNP_LOG("Computation failed.");
++        return false;
++        /* LCOV_EXCL_END */
++    }
++    if (BN_cmp(t, n)) {
++        RNP_LOG("n does not equal p * q.");
++        return false;
++    }
++    /* e * d = 1 mod lcm(p - 1, q - 1) if and only if e * d = 1 mod p - 1 and
++     * mod q - 1. A modulus of 1 is skipped, unless the lcm itself is 1: rejected,
++     * as RSA_check_key_ex() does (the residue is 0, never 1). */
++    if (BN_is_one(p1) && BN_is_one(q1)) {
++        RNP_LOG("d is not the inverse of e.");
++        return false;
++    }
++    BN_set_flags(p1, BN_FLG_CONSTTIME);
++    BN_set_flags(q1, BN_FLG_CONSTTIME);
++    for (auto m : {p1, q1}) {
++        if (BN_is_one(m)) {
++            continue;
++        }
++        if (!BN_mod_mul(t, d, e, m, ctx.get())) {
++            /* LCOV_EXCL_START */
++            RNP_LOG("Computation failed.");
++            return false;
++            /* LCOV_EXCL_END */
++        }
++        if (!BN_is_one(t)) {
++            RNP_LOG("d is not the inverse of e.");
++            return false;
++        }
++    }
++    if (!u) {
++        return true;
++    }
++    /* u < q, checked as u mod q = u, so that a valid key compares equal values */
++    if (!BN_nnmod(t, u, q, ctx.get())) {
++        /* LCOV_EXCL_START */
++        RNP_LOG("Computation failed.");
++        return false;
++        /* LCOV_EXCL_END */
++    }
++    if (BN_cmp(t, u)) {
++        RNP_LOG("u is not the inverse of p mod q.");
++        return false;
++    }
++    if (!BN_mod_mul(t, u, p, q, ctx.get())) {
++        /* LCOV_EXCL_START */
++        RNP_LOG("Computation failed.");
++        return false;
++        /* LCOV_EXCL_END */
++    }
++    if (!BN_is_one(t)) {
++        RNP_LOG("u is not the inverse of p mod q.");
++        return false;
++    }
++    return true;
 +}
++
++static void
++wipe_bn(rnp::bn &val)
++{
++    if (val.get()) {
++        BN_clear(val.get());
++    }
++}
++
++static bool
++secret_matches_public(const Key &key)
++{
++#if defined(CRYPTO_BACKEND_OPENSSL3)
++    /* u is the CRT coefficient of OpenSSL 3. OpenSSL 1.1.1 and LibreSSL get no CRT
++     * parameters from rnp and do not use it. */
++    const pgp::mpi *coef = &key.u;
++#else
++    const pgp::mpi *coef = nullptr;
++#endif
++    rnp::bn n(key.n);
++    rnp::bn e(key.e);
++    rnp::bn d(key.d);
++    rnp::bn p(key.p);
++    rnp::bn q(key.q);
++    rnp::bn u(coef);
++    bool    res = false;
++    if (n && e && d && p && q && (u || !coef)) {
++        BN_set_flags(d.get(), BN_FLG_CONSTTIME);
++        BN_set_flags(p.get(), BN_FLG_CONSTTIME);
++        BN_set_flags(q.get(), BN_FLG_CONSTTIME);
++        if (u) {
++            BN_set_flags(u.get(), BN_FLG_CONSTTIME);
++        }
++        res = secret_relations_hold(n.get(), e.get(), d.get(), p.get(), q.get(), u.get());
++    } else {
++        RNP_LOG("Allocation failed."); // LCOV_EXCL_LINE
++    }
++    wipe_bn(d);
++    wipe_bn(p);
++    wipe_bn(q);
++    wipe_bn(u);
++    return res;
++}
++#endif
++
++#if defined(CRYPTO_BACKEND_OPENSSL3) && !defined(RNP_FIPS_MODE)
++/* Whether the provider that serves RSA keys is the one that serves them under
++ * fips=yes, that is a FIPS provider, which validates the key pair itself
++ * (SP 800-56B). If RSA keys cannot be fetched, the provider path reports the
++ * error. */
++static bool
++provider_validates_rsa()
++{
++    EVP_KEYMGMT *any = EVP_KEYMGMT_fetch(nullptr, "RSA", nullptr);
++    if (!any) {
++        return true; // LCOV_EXCL_LINE
++    }
++    /* without a FIPS provider this fetch fails: keep its error off the queue */
++    ERR_set_mark();
++    EVP_KEYMGMT *fips = EVP_KEYMGMT_fetch(nullptr, "RSA", "fips=yes");
++    ERR_pop_to_mark();
++    bool res = fips && (EVP_KEYMGMT_get0_provider(any) == EVP_KEYMGMT_get0_provider(fips));
++    EVP_KEYMGMT_free(fips);
++    EVP_KEYMGMT_free(any);
++    return res;
++}
++#endif
 +
  rnp_result_t
  Key::validate(rnp::RNG &rng, bool secret) const noexcept
  {
-+    if (secret) {
-+        if (!secret_matches_public(*this)) {
-+            RNP_LOG("Secret key fields do not match the public key");
-+            return RNP_ERROR_GENERIC;
-+        }
-+        return RNP_SUCCESS;
-+    }
  #if defined(CRYPTO_BACKEND_OPENSSL3)
++#if !defined(RNP_FIPS_MODE)
++    if (secret && !provider_validates_rsa()) {
++        return secret_matches_public(*this) ? RNP_SUCCESS : RNP_ERROR_GENERIC;
++    }
++#endif
      auto ctx = init_context(*this, secret);
      if (!ctx) {
+         /* LCOV_EXCL_START */
+@@ -273,25 +459,7 @@ Key::validate(rnp::RNG &rng, bool secret) const noexcept
+     return res > 0 ? RNP_SUCCESS : RNP_ERROR_GENERIC;
+ #else
+     if (secret) {
+-        auto ctx = init_context(*this, secret);
+-        if (!ctx) {
+-            /* LCOV_EXCL_START */
+-            RNP_LOG("Failed to init context: %s", rnp::ossl::latest_err());
+-            return RNP_ERROR_GENERIC;
+-            /* LCOV_EXCL_END */
+-        }
+-#if defined(LIBRESSL_VERSION_NUMBER)
+-        /* EVP_PKEY_check is OpenSSL-internal and not exposed by LibreSSL
+-         * or BoringSSL; on those backends we accept the secret key as-is.
+-         * Higher-level sanity checks run in the caller. */
+-        return RNP_SUCCESS;
+-#else
+-        int res = EVP_PKEY_check(ctx.get());
+-        if (res <= 0) {
+-            RNP_LOG("Key validation error: %s", rnp::ossl::latest_err()); // LCOV_EXCL_LINE
+-        }
+-        return res > 0 ? RNP_SUCCESS : RNP_ERROR_GENERIC;
+-#endif
++        return secret_matches_public(*this) ? RNP_SUCCESS : RNP_ERROR_GENERIC;
+     }
+ 
+     /* OpenSSL 1.1.1 doesn't have RSA public key check function, so let's do some checks */
 EOF
 
 	# Patch FindOpenSSLFeatures.cmake to support cross-compilation via
