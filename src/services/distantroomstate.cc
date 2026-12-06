@@ -82,7 +82,7 @@ bool DistantRoomState::canSeeMembers(RsDistantRoomRole role) const
 bool DistantRoomState::mayPost(const RsGxsId& id) const
 {
 	Role r = roleOf(id);
-	return r != Role::NONE && r >= mPolicy.mPostRole;
+	return !mClosed && r != Role::NONE && r >= mPolicy.mPostRole;
 }
 
 int DistantRoomState::eventIndex(const Sha1CheckSum& h) const
@@ -108,6 +108,7 @@ DistantRoomState::Verdict DistantRoomState::checkRights(const RsDistantRoomEvent
 {
 	const Role author = roleOf(ev.mAuthor);
 	const Role target = roleOf(ev.mTarget);
+	if(mClosed) return Verdict::NOT_ALLOWED;
 
 	switch(ev.mKind)
 	{
@@ -147,6 +148,9 @@ DistantRoomState::Verdict DistantRoomState::checkRights(const RsDistantRoomEvent
 
 	case Kind::SETTINGS:
 		return author >= Role::ADMIN ? Verdict::OK : Verdict::NOT_ALLOWED;
+
+	case Kind::CLOSE:
+		return author == Role::OWNER ? Verdict::OK : Verdict::NOT_ALLOWED;
 	}
 	return Verdict::MALFORMED;
 }
@@ -248,6 +252,10 @@ DistantRoomState::Verdict DistantRoomState::applyEvent(
 			mPolicy.mMeshChords = chords;
 			break;
 		}
+		case Kind::CLOSE:
+			mClosed = true;
+			mClosedAt = ev.mSendTime;
+			break;
 		case Kind::CREATE:
 			break;
 		}

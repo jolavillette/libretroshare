@@ -157,6 +157,8 @@ struct RsDistantRoomInfo : RsSerializable
 	bool mConductorReachable = false;
 	/// member side: our identity was expelled; the room keeps its history until we leave it
 	bool mRemoved = false;
+	/// the owner closed the room: it keeps its history, read only, until we leave it
+	bool mClosed = false;
 	uint32_t mEventCount = 0;	/// length of the change log held here
 	uint32_t mMessageCount = 0;	/// messages held here
 	uint32_t mLinks = 0;		/// tunnels of this room that carry data now
@@ -182,6 +184,7 @@ struct RsDistantRoomInfo : RsSerializable
 		RS_SERIAL_PROCESS(mMessageCount);
 		RS_SERIAL_PROCESS(mLinks);
 		RS_SERIAL_PROCESS(mPresent);
+		RS_SERIAL_PROCESS(mClosed);
 	}
 };
 
@@ -229,6 +232,7 @@ struct RsDistantRoomStats : RsSerializable
 	/// mesh: copies of items already held, dropped before checking their signature
 	uint32_t mDuplicatesDropped = 0;
 	/// rooms we left whose departure no other node is known to hold yet
+	/// (not the rooms we closed)
 	uint32_t mRoomsLeaving = 0;
 
 	void serial_process( RsGenericSerializer::SerializeJob j,
@@ -387,6 +391,9 @@ public:
 	 * The room is gone from this API at once. A member's departure is sent
 	 * again, on every link that comes up, until it comes back from the host
 	 * or a member (then the room is forgotten here), for a week at most.
+	 * The owner closes the room: every member keeps it read only, and the
+	 * host (mesh: every member) hands the closing to the members who come
+	 * back, for a week. A member of a closed room just forgets it.
 	 * @jsonapi{development}
 	 * @param[in] roomId room
 	 * @return false if the room is unknown

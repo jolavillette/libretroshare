@@ -58,6 +58,7 @@ const uint64_t PRESENCE_PERIOD_MS  = 120*1000;	/// mesh: presence announce, divi
 const uint64_t PRESENCE_TTL_MS     = 300*1000;	/// mesh: a member not heard of for this long is away
 const uint64_t PRESENCE_RETRY_MS   = 5000;	/// our announce could not be signed: tried again
 const uint64_t LEAVE_GIVE_UP_MS    = 7*24*3600*1000ULL;	/// a room left is forgotten after this even if no node got our LEAVE, divided by the time scale
+const uint64_t CLOSED_KEEP_MS      = 7*24*3600*1000ULL;	/// a closed room hands its CLOSE to the members who come back this long, divided by the time scale
 const int      OWN_KEY_WAIT_STEPS  = 100;		/// 100 ms each: a new identity reaches the cache in a few seconds
 /// Own counters a node may use between two saves of its configuration: after a
 /// restart it starts past them, so that a crash never makes it use one twice,
@@ -228,6 +229,13 @@ void p3DistantRooms::threadTick()
 	}
 
 	flushWork();
+
+	std::vector<RsGxsId> gone;
+	{
+		RS_STACK_MUTEX(mMtx);
+		gone.swap(mIdentitiesToDelete);
+	}
+	for(RsGxsId& id : gone) mIdentity->deleteIdentity(id);	// takes a non-const id
 }
 
 void p3DistantRooms::flushWork()
@@ -283,12 +291,15 @@ void p3DistantRooms::periodic(uint64_t now)
 	}
 
 	// Rooms we left: forgotten once our LEAVE took effect here, which it does
-	// when it comes back from another node, or after a week without that.
+	// when it comes back from another node, or after a week without that. A
+	// room we closed: after it handed the CLOSE out for a week.
 	for(auto it = mRooms.begin(); it != mRooms.end();)
 	{
 		const Room& room = *it->second;
-		if(room.leftAtMs && (removed(room) || now >= room.leftAtMs + leaveGiveUpMs()))
+		const uint64_t keep = room.state.closed() ? closedKeepMs() : leaveGiveUpMs();
+		if(room.leftAtMs && (removed(room) || now >= room.leftAtMs + keep))
 		{
+			if(room.isConductor) mIdentitiesToDelete.push_back(room.conductorId);
 			mRouter->removeRoute(it->first);
 			it = mRooms.erase(it);
 			stateChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
@@ -303,7 +314,8 @@ void p3DistantRooms::periodic(uint64_t now)
 		if(isMesh(room))
 		{
 			const bool member = room.state.initialised() && room.state.isMember(room.ownId);
-			if(member && !removed(room) && !room.leftAtMs && now >= room.nextPresenceMs)
+			if( member && !removed(room) && !room.leftAtMs && !room.state.closed()
+			        && now >= room.nextPresenceMs )
 				announcePresence(room, now);
 
 			// Members who came or went: the rings change.
@@ -311,11 +323,15 @@ void p3DistantRooms::periodic(uint64_t now)
 			if(present != room.presentRouted)
 			{
 				room.presentRouted.swap(present);
-				if(!removed(room)) mRouter->addRoute(routeOf(room));
+				if(linked(room, now)) mRouter->addRoute(routeOf(room));
 				stateChanged();
 			}
 
-			if(!removed(room) && now >= room.lastHelloMs + helloPeriodMs())
+			// Closed a week ago: the links of the room go.
+			if(room.state.closed() && !linked(room, now) && mRouter->hasRoute(r.first))
+				mRouter->removeRoute(r.first);
+
+			if(!removed(room) && !room.state.closed() && now >= room.lastHelloMs + helloPeriodMs())
 			{
 				room.lastHelloMs = now;
 				mRouter->addRoute(routeOf(room));	// nothing is lost if a change missed it
@@ -331,7 +347,7 @@ void p3DistantRooms::periodic(uint64_t now)
 				}
 			}
 		}
-		else if(!room.isConductor && !removed(room))
+		else if(!room.isConductor && linked(room, now))
 		{
 			// Asks again for the link to the conductor if the first request failed.
 			if(linkCheck) mRouter->addRoute(routeOf(room));
@@ -413,6 +429,11 @@ uint64_t p3DistantRooms::presenceTtlMs() const
 uint64_t p3DistantRooms::leaveGiveUpMs() const
 {
 	return LEAVE_GIVE_UP_MS/mTimeScale;
+}
+
+uint64_t p3DistantRooms::closedKeepMs() const
+{
+	return CLOSED_KEEP_MS/mTimeScale;
 }
 
 void p3DistantRooms::onLinkUp(const RsGxsTunnelId& tunnel, uint64_t now)
@@ -505,6 +526,7 @@ DistantRoomRoute p3DistantRooms::routeOf(const Room& room) const
 
 	r.mMesh = isMesh(room);
 	if(!r.mMesh) return r;
+	r.mPassive = room.state.closed();
 
 	if(room.state.initialised() && room.state.isMember(room.ownId))
 	{
@@ -676,8 +698,9 @@ void p3DistantRooms::meshEventApplied(Room& room)
 	}
 	pruneOutbox(room, 0);
 
-	// Expelled: the links go. Else the ring follows the members.
-	if(removed(room)) mRouter->removeRoute(room.state.roomId());
+	// Expelled: the links go. Else the ring follows the members; closed, the
+	// links others open are served.
+	if(!linked(room, now)) mRouter->removeRoute(room.state.roomId());
 	else mRouter->addRoute(routeOf(room));
 }
 
@@ -856,8 +879,9 @@ bool p3DistantRooms::handleEvent(
 
 	if(room.name.empty() || ev.mKind == Kind::CREATE) room.name = room.state.name();
 	pruneOutbox(room, 0);
-	// Expelled: nothing more to say to the conductor, and nothing to get from it.
-	if(removed(room)) mRouter->removeRoute(room.state.roomId());
+	// Expelled, or the room closed: nothing more to say to the conductor, and
+	// nothing to get from it.
+	if(!linked(room, now)) mRouter->removeRoute(room.state.roomId());
 	stateChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
 	return true;
 }
@@ -1078,6 +1102,14 @@ void p3DistantRooms::tellRemoved(Room& room, const RsGxsId& id, const RsDistantR
 bool p3DistantRooms::removed(const Room& room)
 {
 	return !room.isConductor && room.state.removedAt(room.ownId) >= 0;
+}
+
+bool p3DistantRooms::linked(const Room& room, uint64_t now) const
+{
+	if(removed(room)) return false;
+	if(!room.state.closed()) return true;
+	if(!room.isConductor && !isMesh(room)) return false;
+	return now < room.state.closedAt()*1000 + closedKeepMs();
 }
 
 void p3DistantRooms::sendHello(
@@ -1531,6 +1563,7 @@ bool p3DistantRooms::getRoomInfo(const RsDistantRoomId& roomId, RsDistantRoomInf
 	info.mConductorReachable = room->isConductor
 	        || (mesh ? !peers.empty() : mRouter->reachable(roomId, room->conductorId));
 	info.mRemoved = removed(*room);
+	info.mClosed = s.closed();
 	info.mEventCount = static_cast<uint32_t>(s.log().size());
 	info.mMessageCount = static_cast<uint32_t>(room->messages.size());
 
@@ -1614,14 +1647,19 @@ bool p3DistantRooms::leaveRoom(const RsDistantRoomId& roomId)
 		if(!room) return false;
 
 		// A member says it leaves, and keeps the room, hidden, linked as
-		// before, until another node holds its LEAVE (see periodic()). A room
-		// we conduct, own, are not in yet or were expelled from just goes.
+		// before, until another node holds its LEAVE (see periodic()). The
+		// owner closes the room, and keeps it, hidden, to hand the CLOSE to
+		// the members who come back. A room closed, we are not in yet or were
+		// expelled from just goes.
 		const Role role = room->state.roleOf(room->ownId);
+		const bool closed = room->state.closed();
 		RsDistantRoomEventItem ev;
-		ev.mKind = Kind::LEAVE;
+		ev.mKind = role == Role::OWNER ? Kind::CLOSE : Kind::LEAVE;
 		std::vector<uint8_t> bytes;
-		if( !room->isConductor && !removed(*room) && role != Role::NONE && role != Role::OWNER
-		        && haveKey && makeEvent(*room, ev, bytes) )
+		if(role == Role::OWNER && !closed && haveKey && submitOwnEvent(*room, ev))
+			room->leftAtMs = nowMs();
+		else if( !room->isConductor && !removed(*room) && !closed && role != Role::NONE
+		         && role != Role::OWNER && haveKey && makeEvent(*room, ev, bytes) )
 		{
 			const uint64_t now = nowMs();
 			RsDistantRoomBlob b;
@@ -1670,7 +1708,7 @@ bool p3DistantRooms::getRoomStats(RsDistantRoomStats& stats)
 	stats.mLinksUp = mRouter->linksUp();
 	stats.mLinksWanted = mRouter->linksWanted();
 	for(const auto& r : mRooms)
-		if(r.second->leftAtMs) ++stats.mRoomsLeaving;
+		if(r.second->leftAtMs && !r.second->state.closed()) ++stats.mRoomsLeaving;
 	return true;
 }
 
@@ -1816,7 +1854,7 @@ bool p3DistantRooms::loadList(std::list<RsItem*>& items)
 				storeMessage(*room, *msg, b.mBytes, b.mTime);
 			}
 
-			if(!removed(*room)) mRouter->addRoute(routeOf(*room));
+			if(linked(*room, nowMs())) mRouter->addRoute(routeOf(*room));
 			mRooms[c->mRoomId] = std::move(room);
 		}
 		delete it;
