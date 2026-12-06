@@ -10,19 +10,19 @@ Files: src/*
 Copyright: 2004-2022, Retroshare Team <contact@retroshare.cc>
 License: LGPL-3.0-or-later
 
+Files: src/retroshare/rsvoip.h
+       src/rsitems/rsvoipitems.*
+       src/services/p3voip.*
+       src/services/voiptunnelbridge.*
+Copyright: 2015-2026, Retroshare Team <contact@retroshare.cc>
+License: AGPL-3.0-or-later
+
 Files: src/deep_search/*
 Copyright: 2018-2022, Gioacchino Mazzurco <gio@retroshare.cc>
 License: AGPL-3.0-only
 
 Files: src/jsonapi/*
 Copyright: 2018-2022, Gioacchino Mazzurco <gio@retroshare.cc>
-License: AGPL-3.0-or-later
-
-Files: src/retroshare/rsvoip.h
-       src/rsitems/rsvoipitems.*
-       src/services/p3voip.*
-       src/services/voiptunnelbridge.*
-Copyright: 2015-2026, Retroshare Team <contact@retroshare.cc>
 License: AGPL-3.0-or-later
 
 Files: src/tor/*
