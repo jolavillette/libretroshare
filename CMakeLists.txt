@@ -399,6 +399,9 @@ if(RS_RNPLIB)
 		set(BUILD_SHARED_LIBS ${RNPLIB_BUILD_SHARED})
 		set(DOWNLOAD_GTEST OFF)
 		set(ENABLE_DOC OFF CACHE BOOL "Disable librnp docs" FORCE)
+		## RFC 9580 (v6 keys) is not used by RetroShare. rnp turns it on by
+		## default (rnp bec6f958) and then needs Botan 3.6 with the Botan backend.
+		set(ENABLE_CRYPTO_REFRESH OFF CACHE BOOL "Disable librnp RFC 9580 support" FORCE)
 	endmacro()
 
 	macro(rnplib_restore_build_options)
