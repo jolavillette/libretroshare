@@ -52,6 +52,15 @@ static const uint32_t PGP_CERTIFICATE_LIMIT_MAX_PASSWD_SIZE = 1024 ;
 //#define DEBUG_PGPHANDLER 1
 //#define PGPHANDLER_DSA_SUPPORT
 
+// PGP-SYNC probe: a line when syncDatabase() holds the keyring mutex this long, or writes this long after it.
+static const long PGP_SYNC_PROBE_HELD_MS  = 300 ;
+static const long PGP_SYNC_PROBE_WRITE_MS = 1000 ;
+
+static long pgpSyncProbeMs(std::chrono::steady_clock::time_point from, std::chrono::steady_clock::time_point to)
+{
+    return (long)std::chrono::duration_cast<std::chrono::milliseconds>(to - from).count() ;
+}
+
 PassphraseCallback PGPHandler::_passphrase_callback = NULL ;
 
 void PGPHandler::setPassphraseCallback(PassphraseCallback cb)
@@ -453,15 +462,6 @@ bool PGPHandler::locked_syncTrustDatabase(std::string *deferred_trustdb, bool *d
 		}
 	}
 	return true ;
-}
-
-// PGP-SYNC probe: a line when syncDatabase() holds the keyring mutex this long, or writes this long after it.
-static const long PGP_SYNC_PROBE_HELD_MS  = 300 ;
-static const long PGP_SYNC_PROBE_WRITE_MS = 1000 ;
-
-static long pgpSyncProbeMs(std::chrono::steady_clock::time_point from, std::chrono::steady_clock::time_point to)
-{
-    return (long)std::chrono::duration_cast<std::chrono::milliseconds>(to - from).count() ;
 }
 
 bool PGPHandler::syncDatabase()
