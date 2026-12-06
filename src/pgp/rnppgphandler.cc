@@ -23,6 +23,7 @@
 #include <sstream>
 #include <iostream>
 #include <iomanip>
+#include <chrono>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -891,19 +892,85 @@ bool RNPPGPHandler::exportGPGKeyPairToString( std::string& /* data */, const RsP
 #endif
 }
 
+// Probe (debug only): how long each step of reading the key out of a
+// certificate takes, logged when the whole takes CERT_PARSE_PROBE_MS or more.
+// A chat message with a certificate link waited 145 to 643 ms in it on the GUI
+// thread with a few ms of CPU. The object is declared first in the try block of
+// getGPGDetailsFromBinaryBlock(), so that its destructor runs once the RNP
+// objects are freed, and times that cleanup too.
+namespace {
+static const double CERT_PARSE_PROBE_MS = 50.0 ;
+
+class CertParsePgpProbe
+{
+public:
+	typedef std::chrono::steady_clock Clock ;
+
+	explicit CertParsePgpProbe(size_t bytes) : mBytes(bytes), mStart(Clock::now()) {}
+
+	void inputOpened() { mInput = Clock::now() ; }
+	void ffiCreated()  { mFfi = Clock::now() ; }
+	void keysLoaded()  { mLoaded = Clock::now() ; }
+	void detailsRead() { mDetails = Clock::now() ; }
+
+	~CertParsePgpProbe()
+	{
+		const Clock::time_point end = Clock::now() ;
+
+		if(ms(mStart,end) < CERT_PARSE_PROBE_MS)
+			return ;
+
+		Clock::time_point last = mStart ;
+		std::ostringstream out ;
+		out << std::fixed << std::setprecision(2) ;
+		out << "CERT-PARSE pgp block: " << ms(mStart,end) << " ms for a key of " << mBytes << " bytes: " ;
+		step(out,"input",mInput,last) ;
+		step(out,", ffi create",mFfi,last) ;
+		step(out,", load keys",mLoaded,last) ;
+		step(out,", key id, uid and signatures",mDetails,last) ;
+		out << ", cleanup " << ms(last,end) << " ms" ;
+		RsWarn() << out.str() ;
+	}
+
+private:
+	static double ms(Clock::time_point from,Clock::time_point to)
+	{
+		return std::chrono::duration<double,std::milli>(to - from).count() ;
+	}
+	static void step(std::ostringstream& out,const char *name,Clock::time_point t,Clock::time_point& last)
+	{
+		if(t == Clock::time_point())
+		{
+			out << name << " not reached" ;
+			return ;
+		}
+		out << name << " " << ms(last,t) << " ms" ;
+		last = t ;
+	}
+
+	size_t mBytes ;
+	Clock::time_point mStart, mInput, mFfi, mLoaded, mDetails ;
+};
+}
+
 bool RNPPGPHandler::getGPGDetailsFromBinaryBlock(const unsigned char *mem_block,size_t mem_size,RsPgpId& key_id, std::string& name, std::list<RsPgpId>& signers) const
 {
     try
     {
+        CertParsePgpProbe probe(mem_size);	// first, so that it is destroyed last
+
         RNP_INPUT_STRUCT(input); // do_copy=false still allocates the source and its 32 KB read buffer
         if(rnp_input_from_memory(&input,(uint8_t*)mem_block,mem_size,false) != RNP_SUCCESS)
             throw std::runtime_error("Cannot open supplied memory block. Memory access error.") ;
+        probe.inputOpened();
 
         RNP_FFI_STRUCT(tmp_ffi);
         FFI_CREATE(tmp_ffi);
+        probe.ffiCreated();
 
         if(rnp_load_keys(tmp_ffi, RNP_KEYSTORE_GPG, input, RNP_LOAD_SAVE_PUBLIC_KEYS) != RNP_SUCCESS)
             throw std::runtime_error("Cannot interpret supplied memory block as public key.") ;
+        probe.keysLoaded();
 
         size_t pub_count;
         rnp_get_public_key_count(tmp_ffi,&pub_count);
@@ -956,6 +1023,7 @@ bool RNPPGPHandler::getGPGDetailsFromBinaryBlock(const unsigned char *mem_block,
 
             signers.push_back(RsPgpId(suid));
         }
+        probe.detailsRead();
         return true;
     }
     catch(std::exception& e)
