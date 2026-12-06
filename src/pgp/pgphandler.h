@@ -216,6 +216,13 @@ public:
         // when the handler cannot do it: the keyring is then saved whole, if it changed.
         virtual bool locked_serialiseNewKeys(std::string& /*data*/) { return false; }
 
+        // True when locked_serialiseNewKeys() has keys to add to the keyring file.
+        virtual bool locked_hasNewKeys() const { return false; }
+
+        // True when syncDatabase() has something to read from disk or to write: a keyring or trust database
+        // changed in memory, new keys, or a file changed on disk (or that cannot be read) since it was last read.
+        bool locked_syncNeeded() const;
+
         void locked_updateOwnSignatureFlag(PGPCertificateInfo&, const RsPgpId&, PGPCertificateInfo&, const RsPgpId&) ;
 
         // When deferred_keyring is given and the handler can serialise the keyring, a keyring that needs saving
