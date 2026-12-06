@@ -53,6 +53,7 @@ struct VoipPeerInfo
 
 	std::list<RsVoipPongResult> mPongResults;
 	std::list<RsVoipDataItem*> incoming_queue;
+	bool mQueueOverflowLogged;
 };
 
 /**

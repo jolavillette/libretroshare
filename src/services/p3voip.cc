@@ -46,6 +46,11 @@
 /*extern*/ RsVoip* rsVoip = nullptr;
 
 #define MAX_PONG_RESULTS      150
+
+/* Media kept for a peer until it is read: about ten seconds of audio frames.
+ * Beyond, the oldest items go, so a front end that does not read the media
+ * (no call window, no media support) never makes the queue grow without end. */
+#define MAX_INCOMING_QUEUE    500
 #define VOIP_PING_PERIOD      10
 #define VOIP_BANDWIDTH_PERIOD 5
 
@@ -393,6 +398,19 @@ void p3Voip::handleData(RsVoipDataItem* item)
 		wasEmpty = info->incoming_queue.empty();
 		info->incoming_queue.push_back(item);
 
+		while(info->incoming_queue.size() > MAX_INCOMING_QUEUE)
+		{
+			delete info->incoming_queue.front();
+			info->incoming_queue.pop_front();
+
+			if(!info->mQueueOverflowLogged)
+			{
+				RsWarn() << "VOIP: media from " << peerId << " is not read, "
+				         << "dropping the oldest";
+				info->mQueueOverflowLogged = true;
+			}
+		}
+
 		// For video data, measure the bandwidth
 		if(item->flags & RS_VOIP_FLAGS_VIDEO_DATA)
 			info->total_bytes_received += item->data_size;
@@ -420,6 +438,7 @@ bool p3Voip::getIncomingData(
 			return false;
 		}
 		queue.swap(it->second.incoming_queue);
+		it->second.mQueueOverflowLogged = false;
 	}
 
 	for(RsVoipDataItem* item: queue)
@@ -569,6 +588,7 @@ bool VoipPeerInfo::initialisePeerInfo(const RsPeerId& id)
 	mLostPongs = 0;
 	average_incoming_bandwidth = 0;
 	total_bytes_received = 0;
+	mQueueOverflowLogged = false;
 
 	mPongResults.clear();
 	return true;
