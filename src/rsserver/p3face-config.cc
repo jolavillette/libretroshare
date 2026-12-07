@@ -74,6 +74,9 @@ void RsServer::requestShutdown()
 		handler = mShutdownRequestHandler;
 	}
 
+	RsInfo() << "shutdown: requested, "
+	         << (handler ? "handed to the front end" : "no front end handler, stopping the core");
+
 	if(handler) handler();
 	else rsGlobalShutDown();
 }
