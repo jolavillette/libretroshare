@@ -928,13 +928,15 @@ endif(CMAKE_CROSSCOMPILING_EMULATOR)' \
 	# CMAKE_CROSSCOMPILING_EMULATOR needed because rnp CMake needs to run some
 	# binaries to query openssl features
 	# ENABLE_CRYPTO_REFRESH off: RFC 9580 (v6 keys) is not used by RetroShare,
-	# and the desktop builds rnp without it too
+	# and the desktop builds rnp without it too. ENABLE_PQC off: same for the
+	# post-quantum algorithms, which rnp turns on with OpenSSL 3.5 and newer
 	andro_cmake \
 		-DBUILD_TESTING=OFF \
 		-DDOWNLOAD_GTEST=OFF \
 		-DBUILD_SHARED_LIBS=OFF \
 		-DENABLE_DOC=OFF \
 		-DENABLE_CRYPTO_REFRESH=OFF \
+		-DENABLE_PQC=Off \
 		-DCRYPTO_BACKEND=openssl \
 		-DCMAKE_CROSSCOMPILING_EMULATOR="/usr/bin/qemu-${cArch}" \
 		-B. -S../${S_dir} || return $?

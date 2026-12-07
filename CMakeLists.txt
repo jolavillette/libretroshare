@@ -403,6 +403,10 @@ if(RS_RNPLIB)
 		## default (rnp bec6f958) with OpenSSL 3 or Botan 3.6 and newer, and off
 		## with an older Botan; keep it off so every platform builds the same rnp.
 		set(ENABLE_CRYPTO_REFRESH OFF CACHE BOOL "Disable librnp RFC 9580 support" FORCE)
+		## Post-quantum algorithms are not used either. rnp turns them on by
+		## default (rnp bfccc49b) with Botan 3.10 and newer or OpenSSL 3.5 and
+		## newer; same reason.
+		set(ENABLE_PQC Off CACHE STRING "Disable librnp post-quantum support" FORCE)
 	endmacro()
 
 	macro(rnplib_restore_build_options)
