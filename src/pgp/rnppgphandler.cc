@@ -900,12 +900,14 @@ bool RNPPGPHandler::exportGPGKeyPairToString( std::string& /* data */, const RsP
 // Probe (debug only): how long each step of reading the key out of a
 // certificate takes, logged when the whole takes CERT_PARSE_PROBE_MS or more.
 // A chat message with a certificate link waited 145 to 643 ms in it on the GUI
-// thread with a few ms of CPU. The object is declared first in the try block of
+// thread with a few ms of CPU. The object is declared first in
 // getGPGDetailsFromBinaryBlock(), so that its destructor runs once the RNP
-// objects are freed, and times that cleanup too. Each step gives the CPU time
-// of the thread (on Windows in clock ticks of about 15.6 ms) and, on Linux and
-// macOS, the hard page faults (of the thread on Linux, of the process on macOS),
-// to tell a wait for the disk or for a processor from work.
+// objects are freed and the kept context is emptied and given back, and times
+// that cleanup too. The first step takes the context: the kept one (try-lock),
+// or one made for this read when another thread holds the kept one. Each step
+// gives the CPU time of the thread (on Windows in clock ticks of about 15.6 ms)
+// and, on Linux and macOS, the hard page faults (of the thread on Linux, of the
+// process on macOS), to tell a wait for the disk or for a processor from work.
 namespace {
 static const double CERT_PARSE_PROBE_MS = 50.0 ;
 
@@ -924,10 +926,11 @@ public:
 
 	explicit CertParsePgpProbe(size_t bytes) : mBytes(bytes), mStart(sample()) {}
 
-	void inputOpened() { mInput = sample() ; }
-	void ffiCreated()  { mFfi = sample() ; }
-	void keysLoaded()  { mLoaded = sample() ; }
-	void detailsRead() { mDetails = sample() ; }
+	void contextReady(bool kept) { mContext = sample() ; mKept = kept ; }
+	void inputOpened()    { mInput = sample() ; }
+	void contextEmptied() { mEmptied = sample() ; }
+	void keysLoaded()     { mLoaded = sample() ; }
+	void detailsRead()    { mDetails = sample() ; }
 
 	~CertParsePgpProbe()
 	{
@@ -948,8 +951,9 @@ public:
 			out << " on thread " << name ;
 #endif
 		out << ": " ;
-		step(out,"input",mInput,last) ;
-		step(out,", ffi create",mFfi,last) ;
+		step(out,mKept ? "kept context" : "own context",mContext,last) ;
+		step(out,", input",mInput,last) ;
+		step(out,", context emptied",mEmptied,last) ;
 		step(out,", load keys",mLoaded,last) ;
 		step(out,", key id, uid and signatures",mDetails,last) ;
 		out << ", cleanup " << ms(last.t,end.t) << " ms" ;
@@ -1011,24 +1015,61 @@ private:
 	}
 
 	size_t mBytes ;
-	Sample mStart, mInput, mFfi, mLoaded, mDetails ;
+	bool mKept = false ;
+	Sample mStart, mContext, mInput, mEmptied, mLoaded, mDetails ;
 };
 }
 
 bool RNPPGPHandler::getGPGDetailsFromBinaryBlock(const unsigned char *mem_block,size_t mem_size,RsPgpId& key_id, std::string& name, std::list<RsPgpId>& signers) const
 {
+    CertParsePgpProbe probe(mem_size);	// first, so that it is destroyed last
+
+    // The kept context, unless another thread reads a key with it: then a context made for this read, so
+    // that no thread waits for another one (the GUI thread for the keys of friends at start, for instance).
+    std::unique_lock<std::mutex> lock(mParseFfi.mtx, std::try_to_lock);
+    RNP_FFI_STRUCT(own_ffi);
+
+    if(lock.owns_lock() && mParseFfi.ffi == nullptr)
+    {
+        FFI_CREATE(mParseFfi.ffi);
+    }
+    const bool kept = lock.owns_lock() && mParseFfi.ffi != nullptr;
+
+    if(!kept)
+    {
+        FFI_CREATE(own_ffi);
+    }
+    const rnp_ffi_t read_ffi = kept ? mParseFfi.ffi : own_ffi;
+    probe.contextReady(kept);
+
+    if(read_ffi == nullptr)
+    {
+        RS_ERR("ERROR: cannot create an RNP context to read the key");
+        return false;
+    }
+
+    // The kept context is emptied whatever happens below, once the key handles are freed: the next read
+    // finds no key in it.
+    struct Unload
+    {
+        rnp_ffi_t ffi;
+        ~Unload() { if(ffi != nullptr) rnp_unload_keys(ffi, RNP_KEY_UNLOAD_PUBLIC | RNP_KEY_UNLOAD_SECRET); }
+    } unload { kept ? read_ffi : nullptr };
+
     try
     {
-        CertParsePgpProbe probe(mem_size);	// first, so that it is destroyed last
-
         RNP_INPUT_STRUCT(input); // do_copy=false still allocates the source and its 32 KB read buffer
         if(rnp_input_from_memory(&input,(uint8_t*)mem_block,mem_size,false) != RNP_SUCCESS)
             throw std::runtime_error("Cannot open supplied memory block. Memory access error.") ;
         probe.inputOpened();
 
-        RNP_FFI_STRUCT(tmp_ffi);
-        FFI_CREATE(tmp_ffi);
-        probe.ffiCreated();
+        rnp_ffi_t tmp_ffi = read_ffi;
+        size_t left = 0;
+
+        if(rnp_unload_keys(tmp_ffi, RNP_KEY_UNLOAD_PUBLIC | RNP_KEY_UNLOAD_SECRET) != RNP_SUCCESS
+                || rnp_get_public_key_count(tmp_ffi,&left) != RNP_SUCCESS || left != 0)
+            throw std::runtime_error("Cannot empty the RNP context used to read keys.") ;
+        probe.contextEmptied();
 
         if(rnp_load_keys(tmp_ffi, RNP_KEYSTORE_GPG, input, RNP_LOAD_SAVE_PUBLIC_KEYS) != RNP_SUCCESS)
             throw std::runtime_error("Cannot interpret supplied memory block as public key.") ;
@@ -1093,6 +1134,17 @@ bool RNPPGPHandler::getGPGDetailsFromBinaryBlock(const unsigned char *mem_block,
         RS_ERR("ERROR: ",e.what());
         return false;
     }
+}
+
+RNPPGPHandler::ParseFfi::ParseFfi()
+{
+    FFI_CREATE(ffi);
+}
+
+RNPPGPHandler::ParseFfi::~ParseFfi()
+{
+    if(ffi != nullptr)
+        rnp_ffi_destroy(ffi);
 }
 
 // static in order to make sure we're not using members from the RNPPGPHandler class.
