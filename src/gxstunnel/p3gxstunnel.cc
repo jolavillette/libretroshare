@@ -760,9 +760,11 @@ void p3GxsTunnelService::receiveTurtleData(const RsTurtleGenericTunnelItem *gite
         // case only.
         RsGxsTunnelDHPublicKeyItem *dhitem = dynamic_cast<RsGxsTunnelDHPublicKeyItem*>(citem) ;
 
-        // On a tunnel we asked for, the hash names the identity we want to reach, and only that identity may sign the
-        // DH key: a node answering with another identity would otherwise get a contact of its own, which distant chat
-        // treats as one we opened. Checked before the key or the current DH session of the tunnel is used.
+        // Only one identity may sign the DH keys of a virtual peer. On a tunnel we asked for, it is the identity named in
+        // the hash: a node answering with another identity would otherwise get a contact of its own, which distant chat
+        // treats as one we opened. On a tunnel the peer asked for, it is the identity that signed the first key accepted:
+        // a later key signed by another identity would give the virtual peer a new tunnel id while the current tunnel
+        // still uses it. Checked before the key or the current DH session of the tunnel is used.
         if(dhitem != NULL)
         {
             RsGxsId expected ;
@@ -770,13 +772,18 @@ void p3GxsTunnelService::receiveTurtleData(const RsTurtleGenericTunnelItem *gite
                 RS_STACK_MUTEX(mGxsTunnelMtx); /********** STACK LOCKED MTX ******/
                 std::map<TurtleVirtualPeerId,GxsTunnelDHInfo>::const_iterator vit = _gxs_tunnel_virtual_peer_ids.find(virtual_peer_id) ;
 
-                if(vit != _gxs_tunnel_virtual_peer_ids.end() && vit->second.direction == RsTurtleGenericTunnelItem::DIRECTION_SERVER)
-                    expected = destinationGxsIdFromHash(vit->second.hash) ;
+                if(vit != _gxs_tunnel_virtual_peer_ids.end())
+                {
+                    if(vit->second.direction == RsTurtleGenericTunnelItem::DIRECTION_SERVER)
+                        expected = destinationGxsIdFromHash(vit->second.hash) ;
+                    else
+                        expected = vit->second.gxs_id ;	// null until a first DH key is accepted on this virtual peer
+                }
             }
             if(!expected.isNull() && RsGxsId(dhitem->signature.keyId) != expected)
             {
                 std::cerr << "(SS) GxsTunnel: DH key on virtual peer " << virtual_peer_id << " is signed by " << dhitem->signature.keyId
-                          << ", but we asked for " << expected << ". Dropping it." << std::endl;
+                          << ", but only " << expected << " may sign on this virtual peer. Dropping it." << std::endl;
                 delete citem ;
                 return ;
             }
