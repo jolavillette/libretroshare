@@ -117,7 +117,7 @@ define_default_value JSONC_SOURCE_VERSION "json-c-0.18-20240915"
 define_default_value LIBRNP_SOURCE_REPO "https://github.com/rnpgp/rnp.git"
 # Same commit as RetroShare's supportlibs/librnp submodule, so Android runs the
 # rnp every desktop build runs. Move both together.
-define_default_value LIBRNP_SOURCE_VERSION db6ec5ae32de2de551dfb512f8c18e4d5eb7603e
+define_default_value LIBRNP_SOURCE_VERSION 62f0f4ed46849f76f1e9220221c51fc7f9d4da18
 
 define_default_value REPORT_DIR "$(pwd)/$(basename ${NATIVE_LIBS_TOOLCHAIN_PATH})_build_report/"
 
