@@ -87,9 +87,13 @@ static double getCurrentTS()
  * A node starts hundreds of short-lived threads an hour, and reached 180 000
  * handles after a few days. So on Windows the threads are not detached: a
  * thread that ends puts itself in a list, and the next call that creates a
- * thread joins the threads of that list first. Joining a thread that is
- * returning takes no time, and the list never holds more than the threads that
- * ended since the last creation.
+ * thread joins the threads of that list that have really ended first. A
+ * thread puts itself in the list just before it returns, but its exit goes on
+ * after that (thread-local destructors, the DLL_THREAD_DETACH of every loaded
+ * DLL under the loader lock) and may have to wait for the loader lock or for a
+ * processor: joining it then would block the creator, possibly the GUI thread,
+ * as long. So a thread whose handle is not signalled yet stays in the list for
+ * the next creation.
  *
  * WORKAROUND, TO BE REMOVED: this is a defect of winpthreads, not of our code:
  * one Event handle (the spin_keys of the thread) is lost for every detached
@@ -110,6 +114,7 @@ static double getCurrentTS()
 #ifdef RS_THREAD_JOIN_FINISHED
 #include <mutex>
 #include <vector>
+#include <windows.h>
 
 namespace
 {
@@ -132,6 +137,8 @@ namespace
 		finishedThreads().push_back(pthread_self());
 	}
 
+	/* Joins the threads of the list that have ended, without waiting: the
+	 * others are put back in the list. */
 	void joinFinishedThreads()
 	{
 		std::vector<pthread_t> to_join;
@@ -140,8 +147,21 @@ namespace
 			to_join.swap(finishedThreads());
 		}
 
+		std::vector<pthread_t> still_ending;
 		for(const pthread_t& tid: to_join)
-			pthread_join(tid, nullptr);
+		{
+			HANDLE handle = static_cast<HANDLE>(pthread_gethandle(tid));
+			if(handle && WaitForSingleObject(handle, 0) == WAIT_TIMEOUT)
+				still_ending.push_back(tid);
+			else
+				pthread_join(tid, nullptr);
+		}
+
+		if(!still_ending.empty())
+		{
+			std::lock_guard<std::mutex> lock(finishedThreadsMutex());
+			finishedThreads().insert(finishedThreads().end(), still_ending.begin(), still_ending.end());
+		}
 	}
 
 	void* rsthread_async_init(void* p)
