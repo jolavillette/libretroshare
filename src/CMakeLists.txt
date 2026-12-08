@@ -137,6 +137,7 @@ if(RS_BITDHT)
 		dht/connectstatebox.cc
 		dht/p3bitdht.cc
 		dht/p3bitdht_interface.cc
+		dht/p3bitdht_size.cc
 		dht/p3bitdht_peernet.cc
 		dht/p3bitdht_peers.cc
 		dht/p3bitdht_relay.cc
@@ -144,6 +145,7 @@ if(RS_BITDHT)
 
 	list(APPEND RS_IMPLEMENTATION_HEADERS
 		dht/connectstatebox.h
+		dht/p3bitdht_size.h
 		dht/p3bitdht.h
 		dht/stunaddrassist.h
 	)
