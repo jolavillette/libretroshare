@@ -103,9 +103,11 @@ option(
 	"Use restbed to expose libretroshare as JSON API via HTTP"
 	OFF )
 
-option(
-	RS_FORUM_DEEP_INDEX
-	"Xapian based full text index and search of GXS forums"
+cmake_dependent_option(
+	RS_FORUM_CONTENT_SEARCH
+	"Full text search of the content of the forum posts (SQLite FTS4 index)"
+	ON
+	"NOT RS_ANDROID"
 	OFF )
 
 option(
@@ -427,12 +429,9 @@ if(RS_GXSTHEWIRE)
 	target_compile_definitions(${PROJECT_NAME} PUBLIC RS_USE_WIRE)
 endif(RS_GXSTHEWIRE)
 
-if(RS_FORUM_DEEP_INDEX)
-	find_package(Xapian REQUIRED)
-
-	target_link_libraries(${PROJECT_NAME} PRIVATE ${XAPIAN_LIBRARIES})
-	target_compile_definitions(${PROJECT_NAME} PUBLIC RS_DEEP_FORUMS_INDEX)
-endif(RS_FORUM_DEEP_INDEX)
+if(RS_FORUM_CONTENT_SEARCH)
+	target_compile_definitions(${PROJECT_NAME} PUBLIC RS_FORUM_CONTENT_SEARCH)
+endif(RS_FORUM_CONTENT_SEARCH)
 
 if(RS_GXS_SEND_ALL)
 	target_compile_definitions(
