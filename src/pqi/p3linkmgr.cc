@@ -968,7 +968,7 @@ bool p3LinkMgrIMPL::connectResult(const RsPeerId &id, bool success, bool isIncom
 		pqiIpAddress raddr;
 		raddr.mAddr = remote_peer_address;
 		raddr.mSeenTime = time(NULL);
-		raddr.mSrc = 0;
+		raddr.mSrc = RS_ADDR_SRC_CONNECTED;
 
 #ifdef LINKMGR_DEBUG
 		std::cerr << "p3LinkMgrIMPL::connectResult() Success and we initiated connection... Updating Address";
