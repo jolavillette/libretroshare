@@ -1094,6 +1094,17 @@ static std::string runningExecutableDirectory()
  * The Real RetroShare Startup Function.
  */
 
+/* Boards, calendar and distant mail (GXS Trans) have no page in the phone app.
+ * Each one costs two threads that wake up 10 and 2 times a second for the whole
+ * life of the node, so on Android they are neither offered to friends nor
+ * started. Their objects still exist: the rest of the core holds pointers to
+ * them. To turn back on with the first page that needs one of them. */
+#ifdef __ANDROID__
+static constexpr bool sServicesWithoutPhonePage = false;
+#else
+static constexpr bool sServicesWithoutPhonePage = true;
+#endif
+
 int RsServer::StartupRetroShare()
 {
 	RsStepTimer loginTimer("LOGIN-TIMING startup");
@@ -1782,14 +1793,14 @@ int RsServer::StartupRetroShare()
         // now add to p3service
         pqih->addService(gxsid_ns, true);
         pqih->addService(gxscircles_ns, true);
-        pqih->addService(posted_ns, true);
+        if(sServicesWithoutPhonePage) pqih->addService(posted_ns, true);
 #ifdef RS_USE_WIKI
         pqih->addService(wiki_ns, true);
 #endif
         pqih->addService(gxsforums_ns, true);
         pqih->addService(gxschannels_ns, true);
 #ifdef RS_USE_CALENDAR
-        pqih->addService(calendar_ns, true);
+        if(sServicesWithoutPhonePage) pqih->addService(calendar_ns, true);
 #endif
 #ifdef RS_USE_PHOTO
         pqih->addService(photo_ns, true);
@@ -1812,7 +1823,7 @@ int RsServer::StartupRetroShare()
                 p3GxsTrans::GXS_STORAGE_PERIOD,p3GxsTrans::GXS_SYNC_PERIOD);
 
 	mGxsTrans->setNetworkExchangeService(gxstrans_ns);
-	pqih->addService(gxstrans_ns, true);
+	if(sServicesWithoutPhonePage) pqih->addService(gxstrans_ns, true);
 #	endif // RS_GXS_TRANS
 
 	// remove pword from memory
@@ -2275,14 +2286,14 @@ int RsServer::StartupRetroShare()
 	startServiceThread(mGxsNetTunnel, "gxs net tunnel");
 	startServiceThread(mGxsIdService, "gxs id");
 	startServiceThread(mGxsCircles, "gxs circle");
-	startServiceThread(mPosted, "gxs posted");
+	if(sServicesWithoutPhonePage) startServiceThread(mPosted, "gxs posted");
 #if RS_USE_WIKI
 	startServiceThread(mWiki, "gxs wiki");
 #endif
 	startServiceThread(mGxsForums, "gxs forums");
 	startServiceThread(mGxsChannels, "gxs channels");
 #ifdef RS_USE_CALENDAR
-	startServiceThread(mGxsCalendar, "gxs calendar");
+	if(sServicesWithoutPhonePage) startServiceThread(mGxsCalendar, "gxs calendar");
 #endif
 
 #if RS_USE_PHOTO
@@ -2295,14 +2306,14 @@ int RsServer::StartupRetroShare()
 	// cores ready start up GXS net servers
 	startServiceThread(gxsid_ns, "gxs id ns");
 	startServiceThread(gxscircles_ns, "gxs circle ns");
-	startServiceThread(posted_ns, "gxs posted ns");
+	if(sServicesWithoutPhonePage) startServiceThread(posted_ns, "gxs posted ns");
 #if RS_USE_WIKI
 	startServiceThread(wiki_ns, "gxs wiki ns");
 #endif
 	startServiceThread(gxsforums_ns, "gxs forums ns");
 	startServiceThread(gxschannels_ns, "gxs channels ns");
 #ifdef RS_USE_CALENDAR
-	startServiceThread(calendar_ns, "gxs calendar ns");
+	if(sServicesWithoutPhonePage) startServiceThread(calendar_ns, "gxs calendar ns");
 #endif
 
 #if RS_USE_PHOTO
@@ -2313,8 +2324,11 @@ int RsServer::StartupRetroShare()
 #endif
 
 #	ifdef RS_GXS_TRANS
-	startServiceThread(mGxsTrans, "gxs trans");
-	startServiceThread(gxstrans_ns, "gxs trans ns");
+	if(sServicesWithoutPhonePage)
+	{
+		startServiceThread(mGxsTrans, "gxs trans");
+		startServiceThread(gxstrans_ns, "gxs trans ns");
+	}
 #	endif // def RS_GXS_TRANS
 
 #endif // RS_ENABLE_GXS
