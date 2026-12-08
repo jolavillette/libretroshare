@@ -315,9 +315,22 @@ endif()
 if(DEFINED RS_VERSION_SUFFIX AND NOT (RS_VERSION_SUFFIX STREQUAL ""))
 	set(PROJECT_VERSION_FULL "${PROJECT_VERSION}-${RS_VERSION_SUFFIX}")
 else()
-	include(GetGitRevisionDescription)
-	git_describe_working_tree(PROJECT_VERSION_FULL --dirty --match "v*.*.*")
-	if(PROJECT_VERSION_FULL AND EXISTS ${PROJECT_SOURCE_DIR}/.git)
+	# A source tarball made from the RetroShare super-project carries the output
+	# of `git describe --tags --long --match v*.*.*` in a Source_Version file next
+	# to this CMakeLists.txt (master, libretroshare#385). When the file exists it
+	# is the truth: read it before asking git, because the tarball may be
+	# unpacked inside another git repository whose tags do not describe
+	# libretroshare (git-buildpackage).
+	set(rs_version_file "${PROJECT_SOURCE_DIR}/Source_Version")
+	if(EXISTS "${rs_version_file}")
+		file(READ "${rs_version_file}" PROJECT_VERSION_FULL)
+		string(STRIP "${PROJECT_VERSION_FULL}" PROJECT_VERSION_FULL)
+	else()
+		include(GetGitRevisionDescription)
+		git_describe_working_tree(PROJECT_VERSION_FULL --dirty --match "v*.*.*")
+	endif()
+	if(PROJECT_VERSION_FULL AND
+	   (EXISTS "${rs_version_file}" OR EXISTS ${PROJECT_SOURCE_DIR}/.git))
 		string(SUBSTRING ${PROJECT_VERSION_FULL} 1 -1 PROJECT_VERSION_FULL)
 		string(FIND ${PROJECT_VERSION_FULL}- ${PROJECT_VERSION}- pos)
 		if(NOT pos EQUAL 0)
