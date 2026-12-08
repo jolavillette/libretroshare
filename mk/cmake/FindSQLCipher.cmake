@@ -38,6 +38,24 @@ if(PkgConfig_FOUND)
   pkg_check_modules(SQLCipher IMPORTED_TARGET GLOBAL sqlcipher)
 endif()
 
+# Without a sqlcipher.pc (the Android and iOS toolchains build SQLCipher
+# themselves and install libsqlcipher.a with sqlcipher/sqlite3.h, the way
+# master's CMake looks for it), look for the library and the header directly.
+if(NOT SQLCipher_FOUND)
+  find_library(SQLCipher_LIBRARY sqlcipher)
+  find_path(SQLCipher_INCLUDE_DIR "sqlcipher/sqlite3.h"
+    PATH_SUFFIXES "include" "includes")
+  if(SQLCipher_LIBRARY AND SQLCipher_INCLUDE_DIR)
+    set(SQLCipher_FOUND TRUE)
+    if(NOT TARGET SQLCipher::SQLCipher)
+      add_library(SQLCipher::SQLCipher UNKNOWN IMPORTED GLOBAL)
+      set_target_properties(SQLCipher::SQLCipher PROPERTIES
+        IMPORTED_LOCATION "${SQLCipher_LIBRARY}"
+        INTERFACE_INCLUDE_DIRECTORIES "${SQLCipher_INCLUDE_DIR}/sqlcipher")
+    endif()
+  endif()
+endif()
+
 include(FindPackageHandleStandardArgs)
 find_package_handle_standard_args(SQLCipher
   REQUIRED_VARS SQLCipher_FOUND
