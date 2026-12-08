@@ -820,6 +820,36 @@ public:
 	virtual void getCurrentExtIPList(std::list<std::string>& ip_list) = 0;
 	virtual void allowServerIPDetermination(bool) = 0;
 	virtual bool resetOwnExternalAddressList() = 0;
+
+	/**
+	 * @brief Remove the stale entries of a node's address history: the
+	 *  entries not seen for 30 days and the private addresses outside our
+	 *  local networks. The node's current addresses stay.
+	 * @jsonapi{development}
+	 * @param[in] sslId id of a friend node, or our own
+	 * @return number of entries removed, -1 if the node is unknown
+	 */
+	virtual int cleanAddressHistory(const RsPeerId& sslId) = 0;
+
+	/**
+	 * @brief Run cleanAddressHistory() on our node and on every friend node.
+	 * @jsonapi{development}
+	 * @return total number of entries removed
+	 */
+	virtual int cleanAllAddressHistories() = 0;
+
+	/**
+	 * @brief Remove one address from a node's address history. A friend's
+	 *  current address equal to it is forgotten too.
+	 * @jsonapi{development}
+	 * @param[in] sslId id of a friend node, or our own
+	 * @param[in] address the address as it starts the entries of
+	 *  RsPeerDetails::ipAddressList, e.g. "ipv4://192.0.2.1:5000"
+	 * @return false if the node is unknown, the address unreadable or not in
+	 *  the history
+	 */
+	virtual bool removeAddressFromHistory( const RsPeerId& sslId,
+	                                       const std::string& address ) = 0;
 	virtual bool getAllowServerIPDetermination() = 0 ;
 
 	/**
