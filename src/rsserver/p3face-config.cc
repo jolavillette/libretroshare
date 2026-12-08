@@ -91,9 +91,9 @@ void RsServer::ConfigFinalSave()
 	//ftserver->saveFileTransferStatus();
 
 #ifdef RS_AUTOLOGIN
-	if(!RsInit::getAutoLogin())
+	if(RsInit::autoLoginForgetRequested())
 	{
-		RsInfo() << "Auto-login is off: clearing the stored password, if any";
+		RsInfo() << "Auto-login was turned off: clearing the stored password, if any";
 		RsInit::RsClearAutoLogin();
 	}
 #endif // RS_AUTOLOGIN
