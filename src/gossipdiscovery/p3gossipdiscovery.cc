@@ -35,6 +35,24 @@
 
 /*extern*/ std::shared_ptr<RsGossipDiscovery> rsGossipDiscovery(nullptr);
 
+/* Keep in an address list only the entries equal to one of the given
+ * addresses (a null address matches nothing). */
+static void keepOnlyAddresses( pqiIpAddrList& list,
+                               const sockaddr_storage& addr1,
+                               const sockaddr_storage& addr2 )
+{
+	for(auto it = list.mAddrs.begin(); it != list.mAddrs.end();)
+	{
+		if( ( !sockaddr_storage_isnull(addr1) &&
+		      sockaddr_storage_same(it->mAddr, addr1) ) ||
+		    ( !sockaddr_storage_isnull(addr2) &&
+		      sockaddr_storage_same(it->mAddr, addr2) ) )
+			++it;
+		else
+			it = list.mAddrs.erase(it);
+	}
+}
+
 static bool populateContactInfo( const peerState &detail,
                                  RsDiscContactItem *pkt,
                                  bool include_ip_information )
@@ -523,6 +541,21 @@ void p3discovery2::updatePeerAddressList(const RsDiscContactItem *item)
 		addrsFromPeer.mLocal.extractFromTlv(item->localAddrList);
 		addrsFromPeer.mExt.extractFromTlv(item->extAddrList);
 
+		/* A friend's address history for another node is hearsay: it holds
+		 * what that friend merged from others, and merging it here, then
+		 * announcing it again, spreads any wrong entry through the whole
+		 * network with its original "seen" time, so that it never ages out.
+		 * Take the full lists from the node itself only; from a third party
+		 * take the current addresses it gives for that node, the ones it last
+		 * used, with the time its lists give them. */
+		if(item->sslId != item->PeerId())
+		{
+			keepOnlyAddresses( addrsFromPeer.mLocal, item->localAddrV4.addr,
+			                   item->localAddrV6.addr );
+			keepOnlyAddresses( addrsFromPeer.mExt, item->extAddrV4.addr,
+			                   item->extAddrV6.addr );
+		}
+
 #ifdef P3DISC_DEBUG
 		std::cerr << "Setting address list to peer " << item->sslId
 		          << ", to be:" << std::endl ;
@@ -888,7 +921,12 @@ void p3discovery2::sendContactInfo_locked(const RsPgpId &aboutId, const RsPeerId
 
                 // send to each peer its own connection address.
 
-                if(sit->first == toId && mLinkMgr->getFriendNetStatus(sit->first,detail2))
+                // Not over a UDP relay: that address is the relay's view of
+                // the peer (often the relay's own IP), not the peer's address.
+                if( sit->first == toId &&
+                        mLinkMgr->getFriendNetStatus(sit->first,detail2) &&
+                        !( (detail2.connecttype & RS_NET_CONN_UDP_ALL) &&
+                           (detail2.linkType & RS_NET_CONN_TRANS_UDP_RELAY) ) )
                     pkt->currentConnectAddress.addr = detail2.connectaddr;
                 else
                     sockaddr_storage_clear(pkt->currentConnectAddress.addr) ;
