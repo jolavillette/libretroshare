@@ -548,6 +548,11 @@ void p3discovery2::updatePeerAddressList(const RsDiscContactItem *item)
 			return;
 		}
 
+		/* The node gave these addresses itself. The sources it stored in
+		 * its own list say nothing here. */
+		for(auto& a: addrsFromPeer.mLocal.mAddrs) a.mSrc = RS_ADDR_SRC_SELF;
+		for(auto& a: addrsFromPeer.mExt.mAddrs)   a.mSrc = RS_ADDR_SRC_SELF;
+
 #ifdef P3DISC_DEBUG
 		std::cerr << "Setting address list to peer " << item->sslId
 		          << ", to be:" << std::endl ;
@@ -557,11 +562,6 @@ void p3discovery2::updatePeerAddressList(const RsDiscContactItem *item)
 		std::cerr << addrstr;
 		std::cerr << std::endl;
 #endif
-		/* The node gave these addresses itself. The sources it stored in
-		 * its own list say nothing here. */
-		for(auto& a: addrsFromPeer.mLocal.mAddrs) a.mSrc = RS_ADDR_SRC_SELF;
-		for(auto& a: addrsFromPeer.mExt.mAddrs)   a.mSrc = RS_ADDR_SRC_SELF;
-
 		mPeerMgr->updateAddressList(item->sslId, addrsFromPeer);
 	}
 }
