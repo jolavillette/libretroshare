@@ -21,7 +21,6 @@
  *                                                                             *
  *******************************************************************************/
 #include <vector>    // for std::vector
-#include <cstring>   // for memcmp
 #include <algorithm> // for std::shuffle
 #include <random>    // std::default_random_engine
 #include <chrono>    // std::chrono::system_clock
@@ -692,63 +691,22 @@ bool p3PeerMgrIMPL::resetOwnExternalAddressList()
  * addresses for years when few new ones come in. */
 static const rstime_t PEER_ADDRESS_MAX_AGE = 30*24*3600;
 
-static bool isPrivateOrLinkLocal(const sockaddr_storage& addr)
-{
-	return sockaddr_storage_isPrivateNet(addr) ||
-	        sockaddr_storage_isLinkLocalNet(addr);
-}
-
-/* Same network as one of our interfaces: same /24 for IPv4, same /64 for
- * IPv6 (the netmask is not known here). */
-static bool sameNetworkAsOneOf( const sockaddr_storage& addr,
-                                const std::vector<sockaddr_storage>& ours )
-{
-	sockaddr_storage a = addr;
-	sockaddr_storage_ipv6_to_ipv4(a);
-
-	for(const sockaddr_storage& o: ours)
-	{
-		sockaddr_storage b = o;
-		sockaddr_storage_ipv6_to_ipv4(b);
-
-		if(a.ss_family != b.ss_family) continue;
-
-		if(a.ss_family == AF_INET)
-		{
-			uint32_t x = ntohl(reinterpret_cast<const sockaddr_in&>(a).sin_addr.s_addr);
-			uint32_t y = ntohl(reinterpret_cast<const sockaddr_in&>(b).sin_addr.s_addr);
-			if((x >> 8) == (y >> 8)) return true;
-		}
-		else if(a.ss_family == AF_INET6)
-		{
-			const uint8_t* x = reinterpret_cast<const sockaddr_in6&>(a).sin6_addr.s6_addr;
-			const uint8_t* y = reinterpret_cast<const sockaddr_in6&>(b).sin6_addr.s6_addr;
-			if(!memcmp(x, y, 8)) return true;
-		}
-	}
-	return false;
-}
-
 /* Removes from an address history the entries older than
- * PEER_ADDRESS_MAX_AGE and, when ours is given, the private addresses outside
- * our networks. The entries equal to keep1 or keep2 (the node's current
- * addresses) stay. Returns the number of entries removed. */
+ * PEER_ADDRESS_MAX_AGE, or all of them with currentOnly. The entries equal to
+ * keep1 or keep2 (the node's current addresses) always stay. Returns the
+ * number of entries removed. */
 static int pruneAddressList( std::list<pqiIpAddress>& lst, rstime_t now,
                              const sockaddr_storage& keep1,
-                             const sockaddr_storage& keep2,
-                             const std::vector<sockaddr_storage>* ours )
+                             const sockaddr_storage& keep2, bool currentOnly )
 {
 	int removed = 0;
 	for(auto it = lst.begin(); it != lst.end();)
 	{
 		bool keep = sockaddr_storage_same(it->mAddr, keep1) ||
 		        sockaddr_storage_same(it->mAddr, keep2);
-
 		bool old = it->mSeenTime + PEER_ADDRESS_MAX_AGE < now;
-		bool foreignPrivate = ours && isPrivateOrLinkLocal(it->mAddr) &&
-		        !sameNetworkAsOneOf(it->mAddr, *ours);
 
-		if(!keep && (old || foreignPrivate))
+		if(!keep && (currentOnly || old))
 		{
 			it = lst.erase(it);
 			++removed;
@@ -758,8 +716,7 @@ static int pruneAddressList( std::list<pqiIpAddress>& lst, rstime_t now,
 	return removed;
 }
 
-/* Called by tick(): age only. The private addresses of a friend's LAN stay,
- * we may be on that LAN again later. */
+/* Called by tick(): age only. */
 bool p3PeerMgrIMPL::removeOldAddresses()
 {
 	rstime_t now = time(nullptr);
@@ -771,17 +728,17 @@ bool p3PeerMgrIMPL::removeOldAddresses()
 		{
 			removed += pruneAddressList( it.second.ipAddrs.mExt.mAddrs, now,
 			                             it.second.serveraddr,
-			                             it.second.localaddr, nullptr );
+			                             it.second.localaddr, false );
 			removed += pruneAddressList( it.second.ipAddrs.mLocal.mAddrs, now,
 			                             it.second.serveraddr,
-			                             it.second.localaddr, nullptr );
+			                             it.second.localaddr, false );
 		}
 		removed += pruneAddressList( mOwnState.ipAddrs.mExt.mAddrs, now,
 		                             mOwnState.serveraddr, mOwnState.localaddr,
-		                             nullptr );
+		                             false );
 		removed += pruneAddressList( mOwnState.ipAddrs.mLocal.mAddrs, now,
 		                             mOwnState.serveraddr, mOwnState.localaddr,
-		                             nullptr );
+		                             false );
 	}
 
 	if(removed)
@@ -794,11 +751,13 @@ bool p3PeerMgrIMPL::removeOldAddresses()
 	return removed > 0;
 }
 
+/* Keeps only the current addresses: the ones we last connected to or the node
+ * gave itself (a third party's word is never stored, see p3discovery2). The
+ * history may hold wrong addresses that are recent, e.g. a UDP relay's own IP
+ * stored by an older node as this node's address; the node announces its own
+ * addresses again when it connects. */
 int p3PeerMgrIMPL::cleanAddressHistory(const RsPeerId& id)
 {
-	std::vector<sockaddr_storage> ours;
-	getLocalAddresses(ours);
-
 	rstime_t now = time(nullptr);
 	int removed = 0;
 	{
@@ -814,9 +773,9 @@ int p3PeerMgrIMPL::cleanAddressHistory(const RsPeerId& id)
 		}
 
 		removed += pruneAddressList( ps->ipAddrs.mExt.mAddrs, now,
-		                             ps->serveraddr, ps->localaddr, &ours );
+		                             ps->serveraddr, ps->localaddr, true );
 		removed += pruneAddressList( ps->ipAddrs.mLocal.mAddrs, now,
-		                             ps->serveraddr, ps->localaddr, &ours );
+		                             ps->serveraddr, ps->localaddr, true );
 	}
 
 	if(removed) IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_OFTEN);
