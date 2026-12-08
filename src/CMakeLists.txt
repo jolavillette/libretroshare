@@ -94,6 +94,9 @@ list(APPEND RS_PUBLIC_HEADERS
 	retroshare/rsgxsifacetypes.h
 	retroshare/rstypes.h
 	retroshare/rsgxsforums.h
+	retroshare/rsmobilelink.h
+	retroshare/rsmobilepush.h
+	retroshare/rsdistantrooms.h
 	retroshare/rsevents.h
 	retroshare/rsfiles.h
 	retroshare/rsinit.h
@@ -424,6 +427,9 @@ list(APPEND RS_SOURCES
 	rsitems/rsfiletransferitems.cc
 	rsitems/rsgxscommentitems.cc
 	rsitems/rsgxsforumitems.cc
+	rsitems/rsmobilelinkitems.cc
+	rsitems/rsmobilepushitems.cc
+	rsitems/rsdistantroomitems.cc
 	rsitems/rsgxsiditems.cc
 	rsitems/rsgxsrecognitems.cc
 	rsitems/rsgxsreputationitems.cc
@@ -458,6 +464,9 @@ list(APPEND RS_IMPLEMENTATION_HEADERS
 	rsitems/rsgxscircleitems.h
 	rsitems/rsgxscommentitems.h
 	rsitems/rsgxsforumitems.h
+	rsitems/rsmobilelinkitems.h
+	rsitems/rsmobilepushitems.h
+	rsitems/rsdistantroomitems.h
 	rsitems/rsgxsiditems.h
 	rsitems/rsgxsitems.h
 	rsitems/rsgxsrecognitems.h
@@ -570,6 +579,11 @@ list(APPEND RS_SOURCES
 	services/p3idservice.cc
 	services/p3gxschannels.cc
 	services/p3gxsforums.cc
+	services/p3mobilelink.cc
+	services/p3mobilepush.cc
+	services/distantroomrouter.cc
+	services/distantroomstate.cc
+	services/p3distantrooms.cc
 )
 
 list(APPEND RS_IMPLEMENTATION_HEADERS
@@ -580,6 +594,11 @@ list(APPEND RS_IMPLEMENTATION_HEADERS
 	services/p3gxscircles.h
 	services/p3gxscommon.h
 	services/p3gxsforums.h
+	services/p3mobilelink.h
+	services/p3mobilepush.h
+	services/distantroomrouter.h
+	services/distantroomstate.h
+	services/p3distantrooms.h
 	services/p3gxsreputation.h
 	services/p3heartbeat.h
 	services/p3idservice.h
