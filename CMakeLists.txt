@@ -103,6 +103,12 @@ option(
 	"Use restbed to expose libretroshare as JSON API via HTTP"
 	OFF )
 
+option(
+	RS_VOIP
+	"Build the VOIP service: audio and video calls with friend nodes and \
+	distant chat correspondents. The front end does the capture and the codecs"
+	OFF )
+
 cmake_dependent_option(
 	RS_FORUM_CONTENT_SEARCH
 	"Full text search of the content of the forum posts (SQLite FTS4 index)"
@@ -432,6 +438,12 @@ endif(RS_GXSTHEWIRE)
 if(RS_FORUM_CONTENT_SEARCH)
 	target_compile_definitions(${PROJECT_NAME} PUBLIC RS_FORUM_CONTENT_SEARCH)
 endif(RS_FORUM_CONTENT_SEARCH)
+
+# PUBLIC: front ends that link libretroshare see whether it carries the VOIP
+# service (rsVoip).
+if(RS_VOIP)
+	target_compile_definitions(${PROJECT_NAME} PUBLIC RS_VOIP)
+endif(RS_VOIP)
 
 if(RS_GXS_SEND_ALL)
 	target_compile_definitions(
