@@ -158,6 +158,11 @@ public:
 		 */
 	void  sendGroupChatStatusString(const std::string& status_str) ;
 
+    /// Receipts, see RsChats
+    virtual void markChatMessagesRead(const ChatId& chat_id, const std::vector<RsChatMsgRef>& msgs) override;
+    virtual bool getChatReadReceipts() override;
+    virtual void setChatReadReceipts(bool enabled) override;
+
 	/*!
 		 * this retrieves custom status for a peers, generate a requests to the peer
 		 * @param peer_id the id of the peer you want status string for
