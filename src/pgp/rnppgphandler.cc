@@ -23,11 +23,18 @@
 #include <sstream>
 #include <iostream>
 #include <iomanip>
+#include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
 #ifndef WINDOWS_SYS
 #include <pthread.h>
 #include <time.h>
 #include <sys/resource.h>
+#endif
+#if defined(__linux__)
+#include <sys/syscall.h>
+#include <unistd.h>
 #endif
 #include <stdlib.h>
 #include <string.h>
@@ -1018,6 +1025,142 @@ private:
 	bool mKept = false ;
 	Sample mStart, mContext, mInput, mEmptied, mLoaded, mDetails ;
 };
+
+/* Probe (debug only): the step of a key read open now, for the stall watchdog
+ * of the GUI, which takes the stack of the main thread while it waits in it
+ * (rs_gui_region_current() and rs_gui_region_wait() below). One slot: the
+ * first thread to enter holds it until it leaves, a region entered meanwhile
+ * by another thread is not shown. Only the holder writes; the slot is a
+ * seqlock, its sequence number is odd while it is written, and changes at each
+ * enter and leave. */
+struct GuiRegionSlot
+{
+	std::atomic<uint64_t> thread {0};          ///< native id of the holder, 0: free
+	std::atomic<uint64_t> seq {0};
+	std::atomic<const char*> name {nullptr};   ///< a string literal
+	std::atomic<int64_t> startNs {0};          ///< steady clock; 0: no region open
+
+	std::mutex wakeMtx;
+	std::condition_variable wake;
+	uint64_t enters = 0;                       ///< under wakeMtx
+};
+
+GuiRegionSlot& guiRegionSlot()
+{
+	static GuiRegionSlot slot ;
+	return slot ;
+}
+
+int64_t guiRegionNowNs()
+{
+	return std::chrono::duration_cast<std::chrono::nanoseconds>(
+	            std::chrono::steady_clock::now().time_since_epoch() ).count() ;
+}
+
+uint64_t guiRegionThreadId()
+{
+#ifdef WINDOWS_SYS
+	return GetCurrentThreadId() ;
+#elif defined(__linux__)
+	return static_cast<uint64_t>(syscall(SYS_gettid)) ;
+#elif defined(__APPLE__)
+	uint64_t id = 0 ;
+	pthread_threadid_np(nullptr,&id) ;
+	return id ;
+#else
+	return (uint64_t)(uintptr_t) pthread_self() ;
+#endif
+}
+
+class GuiRegion
+{
+public:
+	explicit GuiRegion(const char *name) : mSlot(guiRegionSlot())
+	{
+		uint64_t none = 0 ;
+		mHeld = mSlot.thread.compare_exchange_strong(none,guiRegionThreadId()) ;
+		if(!mHeld)
+			return ;
+
+		write(name,guiRegionNowNs()) ;
+		{
+			std::lock_guard<std::mutex> lock(mSlot.wakeMtx) ;
+			++mSlot.enters ;
+		}
+		mSlot.wake.notify_all() ;
+	}
+
+	~GuiRegion()
+	{
+		if(!mHeld)
+			return ;
+
+		write(nullptr,0) ;
+		mSlot.thread.store(0,std::memory_order_release) ;
+	}
+
+private:
+	void write(const char *name,int64_t startNs)
+	{
+		const uint64_t seq = mSlot.seq.load(std::memory_order_relaxed) ;
+		mSlot.seq.store(seq + 1,std::memory_order_relaxed) ;
+		std::atomic_thread_fence(std::memory_order_release) ;
+		mSlot.name.store(name,std::memory_order_relaxed) ;
+		mSlot.startNs.store(startNs,std::memory_order_relaxed) ;
+		mSlot.seq.store(seq + 2,std::memory_order_release) ;
+	}
+
+	GuiRegionSlot& mSlot ;
+	bool mHeld = false ;
+};
+}
+
+/** For the stall watchdog of the GUI, a probe, not an API: the step of a key
+ * read open now. Returns 1 and fills @p name (a string literal), @p thread
+ * (Windows thread id, Linux tid, macOS thread id), @p ageNs and @p seq (the
+ * same for the whole region, another one for the next) when one is open, else
+ * 0. Plain C, so that a caller can look it up at run time and do without it in
+ * a build that lacks it. */
+extern "C"
+#if defined(__GNUC__) && !defined(_WIN32)
+__attribute__((visibility("default")))
+#endif
+int rs_gui_region_current(const char **name, uint64_t *thread, int64_t *ageNs, uint64_t *seq)
+{
+	GuiRegionSlot& slot(guiRegionSlot()) ;
+
+	const uint64_t s = slot.seq.load(std::memory_order_acquire) ;
+	if(s & 1)
+		return 0 ; // being written
+	const uint64_t holder = slot.thread.load(std::memory_order_relaxed) ;
+	const char *n = slot.name.load(std::memory_order_relaxed) ;
+	const int64_t start = slot.startNs.load(std::memory_order_relaxed) ;
+	std::atomic_thread_fence(std::memory_order_acquire) ;
+	if(slot.seq.load(std::memory_order_relaxed) != s || !start || !n || !holder)
+		return 0 ;
+
+	*name = n ;
+	*thread = holder ;
+	*ageNs = guiRegionNowNs() - start ;
+	*seq = s ;
+	return 1 ;
+}
+
+/** For the stall watchdog of the GUI, a probe, not an API: waits until a
+ * region is entered or @p timeoutMs ms have passed. Returns 1 when a region
+ * was entered, else 0. An entry just before the call is not seen: the caller
+ * looks with rs_gui_region_current() as well. */
+extern "C"
+#if defined(__GNUC__) && !defined(_WIN32)
+__attribute__((visibility("default")))
+#endif
+int rs_gui_region_wait(int timeoutMs)
+{
+	GuiRegionSlot& slot(guiRegionSlot()) ;
+	std::unique_lock<std::mutex> lock(slot.wakeMtx) ;
+	const uint64_t enters = slot.enters ;
+	return slot.wake.wait_for(lock,std::chrono::milliseconds(timeoutMs),
+	                          [&slot,enters]() { return slot.enters != enters ; }) ? 1 : 0 ;
 }
 
 bool RNPPGPHandler::getGPGDetailsFromBinaryBlock(const unsigned char *mem_block,size_t mem_size,RsPgpId& key_id, std::string& name, std::list<RsPgpId>& signers) const
@@ -1071,7 +1214,12 @@ bool RNPPGPHandler::getGPGDetailsFromBinaryBlock(const unsigned char *mem_block,
             throw std::runtime_error("Cannot empty the RNP context used to read keys.") ;
         probe.contextEmptied();
 
-        if(rnp_load_keys(tmp_ffi, RNP_KEYSTORE_GPG, input, RNP_LOAD_SAVE_PUBLIC_KEYS) != RNP_SUCCESS)
+        rnp_result_t loaded;
+        {
+            GuiRegion region("rnp load keys");	// the GUI stall watchdog takes the stack of the main thread in it
+            loaded = rnp_load_keys(tmp_ffi, RNP_KEYSTORE_GPG, input, RNP_LOAD_SAVE_PUBLIC_KEYS);
+        }
+        if(loaded != RNP_SUCCESS)
             throw std::runtime_error("Cannot interpret supplied memory block as public key.") ;
         probe.keysLoaded();
 
