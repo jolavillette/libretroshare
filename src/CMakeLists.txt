@@ -143,12 +143,14 @@ if(RS_BITDHT)
 		dht/p3bitdht_peernet.cc
 		dht/p3bitdht_peers.cc
 		dht/p3bitdht_relay.cc
+		dht/p3bitdht_rscensus.cc
 	)
 
 	list(APPEND RS_IMPLEMENTATION_HEADERS
 		dht/connectstatebox.h
 		dht/p3bitdht.h
 		dht/stunaddrassist.h
+		dht/p3bitdht_rscensus.h
 	)
 endif(RS_BITDHT)
 
