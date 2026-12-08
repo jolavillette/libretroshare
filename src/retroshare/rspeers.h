@@ -822,10 +822,10 @@ public:
 	virtual bool resetOwnExternalAddressList() = 0;
 
 	/**
-	 * @brief Clean a node's address history: keep only its current addresses,
-	 *  the ones we last connected to or the node gave itself. The node
-	 *  announces its other addresses again when it connects. (Entries not
-	 *  seen for 30 days are dropped anyway, every 5 minutes.)
+	 * @brief Clean a node's address history: remove the entries of unknown
+	 *  origin. Its current addresses stay, and the ones known to come from
+	 *  the node itself, from a connection of ours or from the user. (Entries
+	 *  not seen for 30 days are dropped anyway, every 5 minutes.)
 	 * @jsonapi{development}
 	 * @param[in] sslId id of a friend node, or our own
 	 * @return number of entries removed, -1 if the node is unknown

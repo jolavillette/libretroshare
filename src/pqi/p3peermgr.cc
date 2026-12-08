@@ -692,12 +692,12 @@ bool p3PeerMgrIMPL::resetOwnExternalAddressList()
 static const rstime_t PEER_ADDRESS_MAX_AGE = 30*24*3600;
 
 /* Removes from an address history the entries older than
- * PEER_ADDRESS_MAX_AGE, or all of them with currentOnly. The entries equal to
- * keep1 or keep2 (the node's current addresses) always stay. Returns the
- * number of entries removed. */
+ * PEER_ADDRESS_MAX_AGE and, with unknownSource, the ones whose source is not
+ * recorded (mSrc == 0). The entries equal to keep1 or keep2 (the node's
+ * current addresses) always stay. Returns the number of entries removed. */
 static int pruneAddressList( std::list<pqiIpAddress>& lst, rstime_t now,
                              const sockaddr_storage& keep1,
-                             const sockaddr_storage& keep2, bool currentOnly )
+                             const sockaddr_storage& keep2, bool unknownSource )
 {
 	int removed = 0;
 	for(auto it = lst.begin(); it != lst.end();)
@@ -706,7 +706,7 @@ static int pruneAddressList( std::list<pqiIpAddress>& lst, rstime_t now,
 		        sockaddr_storage_same(it->mAddr, keep2);
 		bool old = it->mSeenTime + PEER_ADDRESS_MAX_AGE < now;
 
-		if(!keep && (currentOnly || old))
+		if(!keep && (old || (unknownSource && it->mSrc == 0)))
 		{
 			it = lst.erase(it);
 			++removed;
@@ -751,11 +751,12 @@ bool p3PeerMgrIMPL::removeOldAddresses()
 	return removed > 0;
 }
 
-/* Keeps only the current addresses: the ones we last connected to or the node
- * gave itself (a third party's word is never stored, see p3discovery2). The
- * history may hold wrong addresses that are recent, e.g. a UDP relay's own IP
- * stored by an older node as this node's address; the node announces its own
- * addresses again when it connects. */
+/* Keeps the current addresses and the entries whose source is recorded
+ * (pqiIpAddress::mSrc): announced by the node itself, joined by us, given by
+ * the user. The entries of unknown source go: they may be wrong and recent,
+ * e.g. a UDP relay's own IP stored by an older node as this node's address.
+ * Where no source is recorded yet, that leaves the current addresses only;
+ * the node announces its other addresses again when it connects. */
 int p3PeerMgrIMPL::cleanAddressHistory(const RsPeerId& id)
 {
 	rstime_t now = time(nullptr);
