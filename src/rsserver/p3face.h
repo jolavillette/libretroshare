@@ -87,6 +87,12 @@ public:
     void setShutdownCallback(const std::function<void(int)>& callback) override
 	{ mShutdownCallback = callback; }
 
+	/// @see RsControl::setShutdownRequestHandler
+	void setShutdownRequestHandler(const std::function<void()>& handler) override;
+
+	/// @see RsControl::requestShutdown
+	void requestShutdown() override;
+
 	void threadTick() override; /// @see RsTickingThread
 
 		/* locking stuff */
@@ -202,6 +208,11 @@ public:
 
 	/// @see RsControl::setShutdownCallback
 	std::function<void(int)> mShutdownCallback;
+
+	/// @see RsControl::setShutdownRequestHandler
+	std::function<void()> mShutdownRequestHandler;
+	/// Set from the front end's thread, read from a JSON API thread
+	RsMutex mShutdownRequestMtx;
 
 	/** Keep track of the core being fully ready, true only after
 	 *  StartupRetroShare() finish and before rsGlobalShutDown() begin
