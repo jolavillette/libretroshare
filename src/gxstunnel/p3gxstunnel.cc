@@ -1707,6 +1707,21 @@ void p3GxsTunnelService::startClientGxsTunnelConnection(const RsGxsId& to_gxs_id
     RsFileHash hash = randomHashFromDestinationGxsId(to_gxs_id) ;
     
     tunnel_id = makeGxsTunnelId(from_gxs_id,to_gxs_id) ;
+
+    // A contact the peer closed is only kept until flush() erases it, 20 s later. A new request for it starts a
+    // contact of its own: finding the closed one below would dig no tunnel, and that contact would then be erased
+    // under the requesting service.
+    {
+        RsStackMutex stack(mGxsTunnelMtx); /********** STACK LOCKED MTX ******/
+
+        std::map<RsGxsTunnelId,GxsTunnelPeerInfo>::iterator closed_it = _gxs_tunnel_contacts.find(tunnel_id) ;
+
+        if(closed_it != _gxs_tunnel_contacts.end() && closed_it->second.status == RS_GXS_TUNNEL_STATUS_REMOTELY_CLOSED)
+        {
+            locked_dropPendingData(tunnel_id) ;
+            _gxs_tunnel_contacts.erase(closed_it) ;
+        }
+    }
     
     {
         RsStackMutex stack(mGxsTunnelMtx); /********** STACK LOCKED MTX ******/
