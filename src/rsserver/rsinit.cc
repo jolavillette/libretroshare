@@ -930,6 +930,32 @@ void RsControl::earlyInitNotificationSystem()
 
 
 /*
+ * Directory of the running executable. argv[0] (RsInit::executablePath()) is not
+ * enough here: it is a bare name when the program was found through PATH, and the
+ * .AppImage file when the program runs inside an AppImage.
+ */
+static std::string runningExecutableDirectory()
+{
+	std::string path;
+
+#if defined(__linux__) && !defined(__ANDROID__)
+	char buf[PATH_MAX];
+	const ssize_t len = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+	if(len > 0) path.assign(buf, static_cast<size_t>(len));
+#elif defined(WINDOWS_SYS)
+	std::vector<wchar_t> buf(32768);
+	const DWORD len = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+	if(len > 0 && len < buf.size())
+		librs::util::ConvertUtf16ToUtf8(std::wstring(buf.data(), len), path);
+#endif
+
+	if(path.empty() && !rsInitConfig->mainExecutablePath.empty())
+		path = RsDirUtil::removeSymLinks(rsInitConfig->mainExecutablePath);
+
+	return RsDirUtil::getDirectory(path);
+}
+
+/*
  * The Real RetroShare Startup Function.
  */
 
@@ -1346,6 +1372,19 @@ int RsServer::StartupRetroShare()
 	// cache directories, get pointers to cache strapper, or access ownId()
 	//
 	mPluginsManager->setServiceControl(serviceCtrl) ;
+
+	// plugins.sha1 lists the plugins built with this executable. It is read only from
+	// the directories of the installation, never from a plugin directory of the user
+	// profile such as extensions6.
+	//
+	std::vector<std::string> manifest_directories ;
+	const std::string manifest_exe_dir = runningExecutableDirectory() ;
+	if(!manifest_exe_dir.empty())
+		manifest_directories.push_back(manifest_exe_dir) ;
+#ifdef __APPLE__
+	manifest_directories.push_back(RsAccounts::systemDataDirectory()) ;	// Contents/Resources of the bundle
+#endif
+	mPluginsManager->loadPluginManifests(manifest_directories) ;
 
 	// Now load the plugins. This parses the available SO/DLL files for known symbols.
 	//
