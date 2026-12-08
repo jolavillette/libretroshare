@@ -171,6 +171,12 @@ virtual bool    assignPeersToGroup(const RsNodeGroupId &groupId, const std::list
 
 	virtual bool resetOwnExternalAddressList() = 0 ;
 
+	/* Address history cleaning, see RsPeers::cleanAddressHistory() */
+	virtual int cleanAddressHistory(const RsPeerId& id) = 0;
+	virtual int cleanAllAddressHistories() = 0;
+	virtual bool removeAddressFromHistory( const RsPeerId& id,
+	                                       const sockaddr_storage& addr ) = 0;
+
 	virtual ServicePermissionFlags servicePermissionFlags(const RsPgpId& gpg_id) =0;
 	virtual ServicePermissionFlags servicePermissionFlags(const RsPeerId& ssl_id) =0;
 	virtual void setServicePermissionFlags(const RsPgpId& gpg_id,const ServicePermissionFlags& flags) =0;
@@ -328,6 +334,11 @@ public:
 
     virtual bool resetOwnExternalAddressList() ;
 
+    virtual int cleanAddressHistory(const RsPeerId& id) override;
+    virtual int cleanAllAddressHistories() override;
+    virtual bool removeAddressFromHistory( const RsPeerId& id,
+                                           const sockaddr_storage& addr ) override;
+
     // THIS MUST ONLY BE CALLED BY NETMGR!!!!
     virtual bool    UpdateOwnAddress(const struct sockaddr_storage &local_addr, const struct sockaddr_storage &ext_addr);
     /**************** Net Status Info ****************/
@@ -398,6 +409,7 @@ protected:
 
     bool 	removeUnusedLocations();
     bool 	removeBannedIps();
+    bool 	removeOldAddresses();
 
     void    printPeerLists(std::ostream &out);
 
