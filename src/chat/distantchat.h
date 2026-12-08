@@ -53,6 +53,14 @@ public:
 	                                   uint32_t &error_code,
 	                                   bool notify = true );
     bool closeDistantChatConnexion(const DistantChatPeerId &tunnel_id) ;
+
+    /// Delay without a chat message after which the tunnel of an established
+    /// conversation is closed, 0 to never do it.
+    void setDistantChatIdlePause(uint32_t seconds) ;
+
+    /// Closes the tunnels of the conversations idle for longer than that delay.
+    /// Cheap, meant to be called from the chat service tick.
+    void pauseIdleDistantChats() ;
     
     // Sets flags to only allow connexion from some people.
     
@@ -77,14 +85,23 @@ private:
     {
         RsGxsId from_id ;
         RsGxsId to_id ;
+        rstime_t last_message = 0 ;	// last chat message sent or received, or the start of the conversation
+        bool paused = false ;		// this node closed the tunnel for idleness
     };
-    // This maps contains the current peers to talk to with distant chat.
+    // This maps contains the current peers to talk to with distant chat. A contact
+    // stays here without a tunnel when the conversation is paused or when the peer
+    // closed it: the next message sent in it asks for a new tunnel.
     //
     std::map<DistantChatPeerId, DistantChatContact> 	mDistantChatContacts ;		// current peers we can talk to
 
     // Permission handling
     
     uint32_t mDistantChatPermissions ;
+
+    // Idle pause, see setDistantChatIdlePause()
+
+    uint32_t mIdlePauseDelay = 0 ;
+    rstime_t mLastIdleCheck = 0 ;
 
     // Overloaded from RsGxsTunnelClientService
     
