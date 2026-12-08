@@ -35,24 +35,6 @@
 
 /*extern*/ std::shared_ptr<RsGossipDiscovery> rsGossipDiscovery(nullptr);
 
-/* Keep in an address list only the entries equal to one of the given
- * addresses (a null address matches nothing). */
-static void keepOnlyAddresses( pqiIpAddrList& list,
-                               const sockaddr_storage& addr1,
-                               const sockaddr_storage& addr2 )
-{
-	for(auto it = list.mAddrs.begin(); it != list.mAddrs.end();)
-	{
-		if( ( !sockaddr_storage_isnull(addr1) &&
-		      sockaddr_storage_same(it->mAddr, addr1) ) ||
-		    ( !sockaddr_storage_isnull(addr2) &&
-		      sockaddr_storage_same(it->mAddr, addr2) ) )
-			++it;
-		else
-			it = list.mAddrs.erase(it);
-	}
-}
-
 static bool populateContactInfo( const peerState &detail,
                                  RsDiscContactItem *pkt,
                                  bool include_ip_information )
@@ -541,19 +523,29 @@ void p3discovery2::updatePeerAddressList(const RsDiscContactItem *item)
 		addrsFromPeer.mLocal.extractFromTlv(item->localAddrList);
 		addrsFromPeer.mExt.extractFromTlv(item->extAddrList);
 
-		/* A friend's address history for another node is hearsay: it holds
-		 * what that friend merged from others, and merging it here, then
-		 * announcing it again, spreads any wrong entry through the whole
-		 * network with its original "seen" time, so that it never ages out.
-		 * Take the full lists from the node itself only; from a third party
-		 * take the current addresses it gives for that node, the ones it last
-		 * used, with the time its lists give them. */
+		/* What a friend says about another node's addresses is hearsay: its
+		 * history holds what it merged from others, and even its current
+		 * address for that node may be the one a UDP relay gave it (the
+		 * relay's own IP), on an older node. Stored here and announced again,
+		 * a wrong entry spread through the whole network with its original
+		 * "seen" time, so that it never aged out. So the addresses are stored
+		 * only from the node itself. A third party's current external address
+		 * for the node is only tried, like an address the DHT found: if a TCP
+		 * connection succeeds there, the link manager stores it. That still
+		 * finds, through a mutual friend, a friend whose address changed. */
 		if(item->sslId != item->PeerId())
 		{
-			keepOnlyAddresses( addrsFromPeer.mLocal, item->localAddrV4.addr,
-			                   item->localAddrV6.addr );
-			keepOnlyAddresses( addrsFromPeer.mExt, item->extAddrV4.addr,
-			                   item->extAddrV6.addr );
+			sockaddr_storage hint = item->extAddrV4.addr;
+			if( sockaddr_storage_isExternalNet(hint) &&
+			        sockaddr_storage_port(hint) != 0 )
+			{
+				sockaddr_storage none;
+				sockaddr_storage_clear(none);
+				mLinkMgr->peerConnectRequest( item->sslId, hint, none, none,
+				                              RS_CB_DHT, RS_CB_FLAG_MODE_TCP,
+				                              0, 0 );
+			}
+			return;
 		}
 
 #ifdef P3DISC_DEBUG
