@@ -615,49 +615,11 @@ RsGxsNetService::~RsGxsNetService()
 
 int RsGxsNetService::tick()
 {
-	// always check for new items arriving
-	// from peers
-	recvNxsItemQueue();
+	// Nothing is done here: this tick runs on the thread shared by every service and every peer
+	// link, and all the work of this service reads group metas from the database while holding
+	// mNxsMutex. When the database is busy (cold start, a large read on another thread) that
+	// wait lasted seconds, during which no peer and no service was served. See threadTick().
 
-    bool should_notify = false;
-
-    {
-	    RS_STACK_MUTEX(mNxsMutex) ;
-
-	    should_notify = should_notify || !mNewGroupsToNotify.empty() ;
-	    should_notify = should_notify || !mNewMessagesToNotify.empty() ;
-	    should_notify = should_notify || !mNewPublishKeysToNotify.empty() ;
-	    should_notify = should_notify || !mNewStatsToNotify.empty() ;
-        should_notify = should_notify || !mNewGrpSyncParamsToNotify.empty() ;
-    }
-
-    if(should_notify)
-        processObserverNotifications() ;
-
-    rstime_t now = time(NULL);
-    rstime_t elapsed = mSYNC_PERIOD + mSyncTs;
-
-    if((elapsed) < now)
-    {
-		checkUpdatesFromPeers();
-        syncGrpStatistics();
-		checkDistantSyncState();
-
-    	mSyncTs = now;
-    }
-
-    if(now > 10 + mLastKeyPublishTs)
-    {
-        sharePublishKeysPending() ;
-
-        mLastKeyPublishTs = now ;
-    }
-
-    if(now > 3600 + mLastCleanRejectedMessages)
-    {
-        mLastCleanRejectedMessages = now ;
-        cleanRejectedMessages() ;
-    }
     return 1;
 }
 
@@ -2296,6 +2258,10 @@ void RsGxsNetService::threadTick()
         if(mUpdateCounter % 20 == 0)	// dump the full shit every 20 secs
             debugDump() ;
 
+        // items from peers: sync requests, lists, transactions. Their handlers hit the database;
+        // keep them off the shared service tick thread (see tick()).
+        recvNxsItemQueue();
+
         // process active transactions
         processTransactions();
 
@@ -2310,6 +2276,49 @@ void RsGxsNetService::threadTick()
         askHomesThatJustAnswered();
 
         processExplicitGroupRequests();
+
+        // notifications to the observer and periodic sync requests: moved here from tick(), which
+        // must not wait for the database nor for mNxsMutex.
+
+        bool should_notify = false;
+
+        {
+            RS_STACK_MUTEX(mNxsMutex) ;
+
+            should_notify = should_notify || !mNewGroupsToNotify.empty() ;
+            should_notify = should_notify || !mNewMessagesToNotify.empty() ;
+            should_notify = should_notify || !mNewPublishKeysToNotify.empty() ;
+            should_notify = should_notify || !mNewStatsToNotify.empty() ;
+            should_notify = should_notify || !mNewGrpSyncParamsToNotify.empty() ;
+        }
+
+        if(should_notify)
+            processObserverNotifications() ;
+
+        rstime_t now = time(NULL);
+        rstime_t elapsed = mSYNC_PERIOD + mSyncTs;
+
+        if((elapsed) < now)
+        {
+            checkUpdatesFromPeers();
+            syncGrpStatistics();
+            checkDistantSyncState();
+
+            mSyncTs = now;
+        }
+
+        if(now > 10 + mLastKeyPublishTs)
+        {
+            sharePublishKeysPending() ;
+
+            mLastKeyPublishTs = now ;
+        }
+
+        if(now > 3600 + mLastCleanRejectedMessages)
+        {
+            mLastCleanRejectedMessages = now ;
+            cleanRejectedMessages() ;
+        }
 }
 
 void RsGxsNetService::debugDump()
