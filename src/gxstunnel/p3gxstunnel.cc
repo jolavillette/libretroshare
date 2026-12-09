@@ -129,11 +129,18 @@ RsServiceInfo p3GxsTunnelService::getServiceInfo()
 
 void p3GxsTunnelService::flush()
 {
-    // Flush pending DH items. This is a higher priority, so we deal with them first.
-    
-#ifdef DEBUG_GXS_TUNNEL    
+#ifdef DEBUG_GXS_TUNNEL
     std::cerr << "p3GxsTunnelService::flush() flushing pending items." << std::endl;
 #endif
+    // Choose the tunnel each contact sends on, before anything is sent.
+    {
+	    RS_STACK_MUTEX(mGxsTunnelMtx); /********** STACK LOCKED MTX ******/
+
+	    for(std::map<RsGxsTunnelId,GxsTunnelPeerInfo>::iterator it(_gxs_tunnel_contacts.begin());it!=_gxs_tunnel_contacts.end();++it)
+		    locked_selectVirtualPeer(it->first,it->second) ;
+    }
+
+    // Flush pending DH items. This is a higher priority, so we deal with them first.
     {
 	    RS_STACK_MUTEX(mGxsTunnelMtx); /********** STACK LOCKED MTX ******/
 
@@ -147,6 +154,52 @@ void p3GxsTunnelService::flush()
 			    ++it ;
     }
         
+    // Connection ACKs go on the tunnel whose DH session they confirm, not on the tunnel the contact sends on. The ACK
+    // is sent once, and a peer that keyed only one of several tunnels dug at the same time drops what comes on the
+    // others (a peer on older code keeps the first one): sent on another tunnel, it would be lost, and that peer
+    // would never learn that the tunnel can talk. Each ACK gets one try on its own tunnel; if that tunnel is gone or
+    // the send fails, it goes the usual way below.
+    {
+	    RS_STACK_MUTEX(mGxsTunnelMtx); /********** STACK LOCKED MTX ******/
+
+	    for(std::list<RsGxsTunnelItem*>::iterator it=pendingGxsTunnelItems.begin();it!=pendingGxsTunnelItems.end();)
+	    {
+		    std::map<RsGxsTunnelItem*,TurtleVirtualPeerId>::iterator ack = mAckTunnels.find(*it) ;
+
+		    if(ack == mAckTunnels.end())
+		    {
+			    ++it ;
+			    continue ;
+		    }
+		    const TurtleVirtualPeerId vpid = ack->second ;
+		    mAckTunnels.erase(ack) ;
+
+		    std::map<RsGxsTunnelId,GxsTunnelPeerInfo>::iterator contact = _gxs_tunnel_contacts.find(RsGxsTunnelId((*it)->PeerId())) ;
+		    std::map<TurtleVirtualPeerId,GxsTunnelDHInfo>::const_iterator tunnel = _gxs_tunnel_virtual_peer_ids.find(vpid) ;
+
+		    if(contact == _gxs_tunnel_contacts.end() || tunnel == _gxs_tunnel_virtual_peer_ids.end()
+		            || tunnel->second.tunnel_id != contact->first || tunnel->second.status != RS_GXS_TUNNEL_DH_STATUS_KEY_AVAILABLE)
+		    {
+			    ++it ;
+			    continue ;
+		    }
+
+		    // locked_sendEncryptedTunnelData() sends on the contact's tunnel: point it at this one for this item only.
+		    const TurtleVirtualPeerId selected = contact->second.virtual_peer_id ;
+		    contact->second.virtual_peer_id = vpid ;
+		    const bool sent = locked_sendEncryptedTunnelData(*it) ;
+		    contact->second.virtual_peer_id = selected ;
+
+		    if(sent)
+		    {
+			    delete *it ;
+			    it = pendingGxsTunnelItems.erase(it) ;
+		    }
+		    else
+			    ++it ;
+	    }
+    }
+
     // Flush items that could not be sent, probably because of a Mutex protected zone.
     //
     {
@@ -621,6 +674,29 @@ void p3GxsTunnelService::locked_restartDHSession(const RsPeerId& virtual_peer_id
         std::cerr << "  (EE) Cannot send DH public key. Something went wrong." << std::endl;
 }
 
+// Chooses the tunnel a contact sends on: among the keyed tunnels of that contact, the one the peer was last heard on,
+// ties broken by the largest virtual peer id. Each end answers on the tunnel the other talks on, so both settle on one
+// tunnel and the others die of inactivity; a tunnel that died without a CLOSING item is left as soon as the peer shows
+// up on another one. Returns false when there is nothing to send on.
+
+bool p3GxsTunnelService::locked_selectVirtualPeer(const RsGxsTunnelId& tunnel_id,GxsTunnelPeerInfo& info)
+{
+    TurtleVirtualPeerId best ;
+    rstime_t best_time = 0 ;
+
+    for(std::map<TurtleVirtualPeerId,GxsTunnelDHInfo>::const_iterator it(_gxs_tunnel_virtual_peer_ids.begin());it!=_gxs_tunnel_virtual_peer_ids.end();++it)
+        if(it->second.tunnel_id == tunnel_id && it->second.status == RS_GXS_TUNNEL_DH_STATUS_KEY_AVAILABLE
+                && (best.isNull() || it->second.last_contact > best_time || (it->second.last_contact == best_time && best < it->first)))
+        {
+            best = it->first ;
+            best_time = it->second.last_contact ;
+        }
+
+    info.virtual_peer_id = best ;
+
+    return !best.isNull() ;
+}
+
 void p3GxsTunnelService::removeVirtualPeer(const TurtleFileHash& hash,const TurtleVirtualPeerId& virtual_peer_id)
 {
     bool tunnel_dn = false ;
@@ -669,10 +745,10 @@ void p3GxsTunnelService::removeVirtualPeer(const TurtleFileHash& hash,const Turt
             std::cerr << "(EE) Cannot find tunnel id " << tunnel_id << " in contact list. Weird." << std::endl;
             return ;
         }
-        if(it2->second.virtual_peer_id == virtual_peer_id)
+        // The tunnel we send on is gone: another tunnel of this contact takes over, if any.
+        if(it2->second.virtual_peer_id == virtual_peer_id && !locked_selectVirtualPeer(tunnel_id,it2->second))
         {
             it2->second.status = RS_GXS_TUNNEL_STATUS_TUNNEL_DN ;
-            it2->second.virtual_peer_id.clear() ;
             tunnel_dn = true ;
         }
         
@@ -841,14 +917,6 @@ bool p3GxsTunnelService::handleEncryptedData(const uint8_t *data_bytes,uint32_t 
         }
 #endif
 
-        // Data from a duplicate tunnel for this pair of identities (see handleRecvDHPublicKey) was never keyed, so its
-        // HMAC cannot match. Drop it without restarting the DH session of the tunnel that works.
-        if(it2->second.status == RS_GXS_TUNNEL_STATUS_CAN_TALK && it2->second.virtual_peer_id != virtual_peer_id)
-        {
-            ++it->second.dropped_packets ;
-            return false ;
-        }
-
         // Every undecryptable packet used to restart the DH session. Packets encrypted with the previous key are still in
         // flight after a restart, so that kept both sides re-keying forever, at the cost of a 2048-bit DH per packet.
         auto rejectPacket = [&](const char *why)
@@ -866,7 +934,10 @@ bool p3GxsTunnelService::handleEncryptedData(const uint8_t *data_bytes,uint32_t 
             locked_restartDHSession(virtual_peer_id,it2->second.own_gxs_id) ;
         };
 
-        memcpy(aes_key,it2->second.aes_key,GXS_TUNNEL_AES_KEY_SIZE) ;
+        // Decrypt with the key agreed on the tunnel the data comes from. Turtle may bring several tunnels for one pair
+        // of identities (both ends requesting one, or a redial while the previous tunnel is not yet known dead), each
+        // with its own DH session: a packet is valid on the tunnel it was keyed for, whatever tunnel we send on.
+        memcpy(aes_key,it->second.aes_key,GXS_TUNNEL_AES_KEY_SIZE) ;
 
 #ifdef DEBUG_GXS_TUNNEL
         std::cerr << "   Using IV: " << std::hex << *(uint64_t*)data_bytes << std::dec << std::endl;
@@ -892,6 +963,8 @@ bool p3GxsTunnelService::handleEncryptedData(const uint8_t *data_bytes,uint32_t 
         }
         it2->second.status = RS_GXS_TUNNEL_STATUS_CAN_TALK ;
         it2->second.last_contact = time(NULL) ;
+
+        it->second.last_contact = it2->second.last_contact ;	// this tunnel is alive, see locked_selectVirtualPeer()
 
 #ifdef DEBUG_GXS_TUNNEL
         std::cerr << "(II) Decrypted data: size=" << decrypted_size << std::endl;
@@ -1041,23 +1114,6 @@ void p3GxsTunnelService::handleRecvDHPublicKey(RsGxsTunnelDHPublicKeyItem *item)
     it->second.tunnel_id = tunnel_id ;
     it->second.gxs_id = senders_id ;
 
-    // When both ends request a tunnel to each other, turtle brings up one tunnel per direction for the same pair of
-    // identities. The contact entry holds a single AES key, so the second handshake would overwrite the key of the
-    // tunnel that is already talking, and both tunnels would then fail every HMAC check and restart DH sessions
-    // forever. Keep the tunnel that talks, ignore the newcomer.
-    {
-        std::map<RsGxsTunnelId,GxsTunnelPeerInfo>::const_iterator cit = _gxs_tunnel_contacts.find(tunnel_id) ;
-
-        if(cit != _gxs_tunnel_contacts.end() && cit->second.status == RS_GXS_TUNNEL_STATUS_CAN_TALK
-                && cit->second.virtual_peer_id != vpid
-                && _gxs_tunnel_virtual_peer_ids.find(cit->second.virtual_peer_id) != _gxs_tunnel_virtual_peer_ids.end())
-        {
-            std::cerr << "(WW) GxsTunnel: tunnel " << tunnel_id << " is already active on virtual peer " << cit->second.virtual_peer_id
-                      << ". Ignoring duplicate tunnel on virtual peer " << vpid << "." << std::endl;
-            return ;
-        }
-    }
-
     // Looks for the DH params. If not there yet, create them.
     //
     int size = DH_size(it->second.dh) ;
@@ -1075,18 +1131,26 @@ void p3GxsTunnelService::handleRecvDHPublicKey(RsGxsTunnelDHPublicKeyItem *item)
 #endif
     // make a hash of destination and source GXS ids in order to create the tunnel name
     
+    // The contact's direction is set once, when the contact is created: by startClientGxsTunnelConnection() on the side
+    // that asked for the tunnel, here on the other side. When both ends ask, tunnels dug from both sides serve the same
+    // contact, and the tunnel keyed last must not decide which side manages the contact.
+
+    const bool new_contact = (_gxs_tunnel_contacts.find(tunnel_id) == _gxs_tunnel_contacts.end()) ;
     GxsTunnelPeerInfo& pinfo(_gxs_tunnel_contacts[tunnel_id]) ;
 
-    // Now hash the key buffer into a 16 bytes key.
+    // Now hash the key buffer into a 16 bytes key. The key belongs to this tunnel: several tunnels may serve the same
+    // pair of identities, each keyed by its own DH session. Which one the contact sends on is decided separately, by
+    // locked_selectVirtualPeer(); the others stay usable for what the peer sends on them.
 
     assert(GXS_TUNNEL_AES_KEY_SIZE <= Sha1CheckSum::SIZE_IN_BYTES) ;
-    memcpy(pinfo.aes_key, RsDirUtil::sha1sum(key_buff,size).toByteArray(),GXS_TUNNEL_AES_KEY_SIZE) ;
-    
+    memcpy(it->second.aes_key, RsDirUtil::sha1sum(key_buff,size).toByteArray(),GXS_TUNNEL_AES_KEY_SIZE) ;
+    it->second.last_contact = time(NULL) ;
+
     pinfo.last_contact = time(NULL) ;
     pinfo.last_keep_alive_sent = time(NULL) ;
     pinfo.status = RS_GXS_TUNNEL_STATUS_CAN_TALK ;
-    pinfo.virtual_peer_id = vpid ;
-    pinfo.direction = it->second.direction ;
+    if(new_contact)
+        pinfo.direction = it->second.direction ;
     pinfo.own_gxs_id = own_id ;
     pinfo.to_gxs_id = item->signature.keyId;	// this is already set for client side but not for server side.
     
@@ -1094,7 +1158,7 @@ void p3GxsTunnelService::handleRecvDHPublicKey(RsGxsTunnelDHPublicKeyItem *item)
 
 #ifdef DEBUG_GXS_TUNNEL
     std::cerr << "  DH key computed. Tunnel is now secured!" << std::endl;
-    std::cerr << "  Key computed: " << RsUtil::BinToHex((char*)pinfo.aes_key,16) << std::endl;
+    std::cerr << "  Key computed: " << RsUtil::BinToHex((char*)it->second.aes_key,16) << std::endl;
     std::cerr << "  Sending a ACK packet." << std::endl;
 #endif
 
@@ -1109,6 +1173,7 @@ void p3GxsTunnelService::handleRecvDHPublicKey(RsGxsTunnelDHPublicKeyItem *item)
     cs->status = RS_GXS_TUNNEL_FLAG_ACK_DISTANT_CONNECTION;
     cs->PeerId(RsPeerId(tunnel_id)) ;
 
+    mAckTunnels[cs] = vpid ;	// sent on this tunnel, see flush()
     pendingGxsTunnelItems.push_back(cs) ;
 }
 
@@ -1363,10 +1428,22 @@ bool p3GxsTunnelService::locked_sendEncryptedTunnelData(RsGxsTunnelItem *item)
 		return false;
 	}
 
-    it->second.total_sent += rssize ;	// counts the size of clear data that is sent
-    
-    memcpy(aes_key,it->second.aes_key,GXS_TUNNEL_AES_KEY_SIZE) ;
     RsPeerId virtual_peer_id = it->second.virtual_peer_id ;
+
+    // The key is the one agreed on the tunnel we send on.
+    std::map<TurtleVirtualPeerId,GxsTunnelDHInfo>::const_iterator it2 = _gxs_tunnel_virtual_peer_ids.find(virtual_peer_id) ;
+
+    if(it2 == _gxs_tunnel_virtual_peer_ids.end() || it2->second.status != RS_GXS_TUNNEL_DH_STATUS_KEY_AVAILABLE)
+    {
+#ifdef DEBUG_GXS_TUNNEL
+        std::cerr << "(EE) No keyed tunnel to send on for tunnel id " << tunnel_id << ". Cannot send message!" << std::endl;
+#endif
+        return false;
+    }
+
+    it->second.total_sent += rssize ;	// counts the size of clear data that is sent
+
+    memcpy(aes_key,it2->second.aes_key,GXS_TUNNEL_AES_KEY_SIZE) ;
 
     while(IV == 0) IV = RSRandom::random_u64() ; // make a random 8 bytes IV, that is not 0
 
@@ -1596,8 +1673,6 @@ void p3GxsTunnelService::startClientGxsTunnelConnection(const RsGxsId& to_gxs_id
     info.virtual_peer_id.clear();
     info.client_services.insert(service_id) ;
 
-    memset(info.aes_key,0,GXS_TUNNEL_AES_KEY_SIZE) ;
-
     {
         RsStackMutex stack(mGxsTunnelMtx); /********** STACK LOCKED MTX ******/
         
@@ -1676,6 +1751,13 @@ void p3GxsTunnelService::locked_dropPendingData(const RsGxsTunnelId& tunnel_id)
 {
     const RsPeerId peer(tunnel_id) ;
 
+    // Before the items below are freed: mAckTunnels is keyed by them.
+    for(auto it(mAckTunnels.begin());it!=mAckTunnels.end();)
+        if(it->first->PeerId() == peer)
+            it = mAckTunnels.erase(it) ;
+        else
+            ++it ;
+
     for(auto it(pendingGxsTunnelDataItems.begin());it!=pendingGxsTunnelDataItems.end();)
         if(it->second.data_item->PeerId() == peer)
         {
@@ -1704,7 +1786,6 @@ bool p3GxsTunnelService::closeExistingTunnel(const RsGxsTunnelId& tunnel_id, uin
     // 	  if a message arrives.
 
     TurtleFileHash hash ;
-    TurtleVirtualPeerId vpid ;
     bool close_tunnel = false ;
     int direction ;
     {
@@ -1719,14 +1800,10 @@ bool p3GxsTunnelService::closeExistingTunnel(const RsGxsTunnelId& tunnel_id, uin
 
 		    return false ;
 	    }
-	    vpid = it->second.virtual_peer_id ;
+	    // The hash this side asked turtle to monitor when it asked for the tunnel. The tunnel currently used may have
+	    // been dug by the peer, under the peer's hash, which this side never monitored.
 
-	    std::map<TurtleVirtualPeerId, GxsTunnelDHInfo>::const_iterator it2 = _gxs_tunnel_virtual_peer_ids.find(vpid) ;
-
-	    if(it2 != _gxs_tunnel_virtual_peer_ids.end())
-		    hash = it2->second.hash ;
-	else
-		hash = it->second.hash ;
+	    hash = it->second.hash ;
 
 	    // check how many clients are used. If empty, close the tunnel
 
