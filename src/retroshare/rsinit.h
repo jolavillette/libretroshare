@@ -35,6 +35,7 @@
 #include <map>
 #include <vector>
 #include <cstdint>
+#include <functional>
 #include <system_error>
 
 #include "retroshare/rstypes.h"
@@ -140,7 +141,6 @@ struct RsConfigOptions
 	int  debugLevel;
 
     std::string logfname;			/* output filename for log */
-	std::string opModeStr;          /* operating mode. Acceptable values: "Full", "NoTurtle", "Gaming", "Minimal" */
 	std::string optBaseDir;			/* base directory where to find profiles, etc */
     std::string userSuppliedTorExecutable; /* allows the user to supply his own Tor executable, or to tell RS where to find Tor */
 
@@ -149,6 +149,11 @@ struct RsConfigOptions
 
     bool        enableWebUI;		/* enable web interface */
     std::string webUIPasswd;        /* passwd to start the webui with */
+
+	/* Name and version of the program that runs libretroshare, for example
+	 * "RetroShare 0.6.7-3489-gb960be638". Empty: friends are told the plain
+	 * version only. @see RsInit::setAppVersion() */
+	std::string appVersion;
 };
 
 
@@ -238,6 +243,40 @@ public:
 	static LoadCertificateStatus LockAndLoadCertificates(
 	        bool autoLoginNT, std::string& lockFilePath );
 
+	/*
+	 * Compaction of the GXS databases (SQLite VACUUM). It rewrites each file
+	 * in page order: the space freed by deleted messages goes back to the
+	 * disk, and the pages of each table and index end up next to each other,
+	 * which makes the cold reads at startup sequential again. VACUUM cannot
+	 * be split and needs the database to itself, so it runs at startup, after
+	 * LockAndLoadCertificates() and before RsControl::StartupRetroShare(),
+	 * when no service has opened its database yet. These functions refer to
+	 * the account selected by the login.
+	 */
+
+	/// Ask for (or cancel) the compaction of the GXS databases at next start.
+	static bool setGxsDatabaseCompactionRequested(bool requested);
+
+	/// True when a compaction was asked for (see above).
+	static bool isGxsDatabaseCompactionRequested();
+
+	/// Size on disk of the GXS databases of the account, in bytes.
+	static uint64_t gxsDatabasesSize();
+
+	/**
+	 * Compact every GXS database of the account. Blocking: minutes for large
+	 * databases on rotating disks. Clears the request first, so that a
+	 * compaction that keeps failing is not retried at every start. An
+	 * interrupted VACUUM leaves its database as it was.
+	 * @param progress called before each database with its file name, the
+	 *        bytes of the databases already compacted and the total, and once
+	 *        at the end with an empty name. Return false to stop before the
+	 *        next database.
+	 * @return true when every database was compacted.
+	 */
+	static bool compactGxsDatabases(
+	        const std::function<bool(const std::string& dbName, uint64_t doneBytes, uint64_t totalBytes)>& progress );
+
 	// Post Login Options
 	static bool getStartMinimised();
 
@@ -248,6 +287,28 @@ public:
 
     static std::string executablePath() ;
 	static const char* libRetroShareVersion();
+
+	/**
+	 * @brief Say which program runs libretroshare. Discovery then tells direct
+	 *  friends that text followed by the libretroshare version, so they see
+	 *  which build runs here. To be called before the login; RsInit::InitRetroShare()
+	 *  does it with RsConfigOptions::appVersion, and a program that only talks
+	 *  to the JSON API has RsJsonApi::setAppVersion().
+	 * @param[in] appVersion name and version of the program, for example
+	 *  "RetroShare mobile 350-g03a0acbcb"; printable ASCII, 64 characters at
+	 *  most, the rest is dropped; empty to announce the plain version again
+	 */
+	static void setAppVersion(const std::string& appVersion);
+
+	/**
+	 * @brief The version string that discovery sends to direct friends. Without
+	 *  a program version it is RS_SHARED_VERSION, less precise than the
+	 *  human-readable version to mitigate node correlation. With one it is that
+	 *  text, " lib " and the libretroshare version without its "0.6.7-" start,
+	 *  for example "RetroShare mobile 350-g03a0acbcb lib 1186-g438fa207b".
+	 *  Nothing parses it: the pages that show a friend's version print it.
+	 */
+	static std::string sharedVersion();
 
 private:
 	/** @brief Lock profile directory

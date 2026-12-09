@@ -41,6 +41,9 @@
 
 #include <iostream>
 #include <fstream>
+#include <chrono>
+#include <iomanip>
+#include <sstream>
 
 //static const int MAX_TIME_KEEP_LOCATION_WITHOUT_CONTACT = 30*24*3600 ; // 30 days.
 
@@ -428,6 +431,17 @@ bool p3Peers::getPeerDetails(const RsPeerId& id, RsPeerDetails &d)
 	std::cerr << "p3Peers::getPeerDetails() got a SSL id and is returning SSL and GPG details for id : " << id << std::endl;
 #endif
 
+	/* A link not shown to the user yet (see peerConnectState::linkShown) is
+	 * reported as a connection attempt to its address. */
+	if ((pcs.state & RS_PEER_S_CONNECTED) && !pcs.linkShown)
+	{
+		pcs.state &= ~RS_PEER_S_CONNECTED;
+		pcs.inConnAttempt = true;
+		pcs.currentConnAddrAttempt.type =
+		        pcs.connecttype ? pcs.connecttype : RS_NET_CONN_TCP_ALL;
+		pcs.currentConnAddrAttempt.addr = pcs.connectaddr;
+	}
+
 	if (pcs.state & RS_PEER_S_CONNECTED)
 	{
 		sockaddr_storage_ipv6_to_ipv4(pcs.connectaddr);
@@ -753,6 +767,8 @@ bool 	p3Peers::addFriend(const RsPeerId &ssl_id, const RsPgpId &gpg_id,ServicePe
 #ifdef P3PEERS_DEBUG
 			std::cerr << "p3Peers::addFriend() Authorization OK." << std::endl;
 #endif
+			// A profile made a friend is no longer ignored.
+			AuthSSL::instance().removeNotifyDeny(gpg_id);
 		}
 		else
 		{
@@ -792,6 +808,9 @@ bool p3Peers::addSslOnlyFriend( const RsPeerId& sslId, const RsPgpId& pgp_id,con
 {
     if( mPeerMgr->addSslOnlyFriend(sslId, pgp_id,details))
     {
+        // A profile made a friend is no longer ignored.
+        AuthSSL::instance().removeNotifyDeny(pgp_id);
+
         FriendsChanged(sslId,true);
         return true;
     }
@@ -856,8 +875,22 @@ bool 	p3Peers::connectAttempt(const RsPeerId &id)
         std::cerr << "p3Peers::connectAttempt() " << id << std::endl;
 #endif
 
+	RsInfo() << "LINK-PROBE connection requested by the user or the API for "
+	         << id << std::endl;
 	return mLinkMgr->retryConnect(id);
 }
+
+bool p3Peers::addToNoDialList(const RsPeerId& sslId)
+{ return mPeerMgr->addToNoDialList(sslId); }
+
+bool p3Peers::removeFromNoDialList(const RsPeerId& sslId)
+{ return mPeerMgr->removeFromNoDialList(sslId); }
+
+bool p3Peers::isInNoDialList(const RsPeerId& sslId)
+{ return mPeerMgr->isInNoDialList(sslId); }
+
+void p3Peers::getNoDialList(std::set<RsPeerId>& sslIds)
+{ mPeerMgr->getNoDialList(sslIds); }
 
 void p3Peers::getIPServersList(std::list<std::string>& ip_servers) 
 {
@@ -872,6 +905,31 @@ bool p3Peers::resetOwnExternalAddressList()
 	//TODO Phenom 2021-10-30: Need to call something like mNetMgr->netReset();
 	// to update this addresslist.
 	return mPeerMgr->resetOwnExternalAddressList();
+}
+
+int p3Peers::cleanAddressHistory(const RsPeerId& sslId)
+{
+	return mPeerMgr->cleanAddressHistory(sslId);
+}
+
+int p3Peers::cleanAllAddressHistories()
+{
+	return mPeerMgr->cleanAllAddressHistories();
+}
+
+bool p3Peers::removeAddressFromHistory( const RsPeerId& sslId,
+                                        const std::string& address )
+{
+	/* The entries of RsPeerDetails::ipAddressList are "<address>    <age>
+	 * sec loc|ext": take the first word. */
+	std::string a = address.substr(0, address.find_first_of(" \t"));
+
+	sockaddr_storage addr;
+	sockaddr_storage_clear(addr);
+	if(!sockaddr_storage_fromString(a, addr) ||
+	        !sockaddr_storage_isValidNet(addr)) return false;
+
+	return mPeerMgr->removeAddressFromHistory(sslId, addr);
 }
 void p3Peers::allowServerIPDetermination(bool b)
 {
@@ -1585,18 +1643,76 @@ bool p3Peers::loadPgpKeyFromBinaryData( const unsigned char *bin_key_data,uint32
 	return res;
 }
 
+// Probe (debug only): how long reading a certificate takes, logged when it
+// takes CERT_PEER_PROBE_MS or more. The steps of the PGP block are on the
+// "CERT-PARSE pgp block" line logged just before, when they reach that time too.
+namespace {
+static const double CERT_PEER_PROBE_MS = 50.0 ;
+
+class CertParseProbe
+{
+public:
+	typedef std::chrono::steady_clock Clock ;
+
+	explicit CertParseProbe(size_t length) : mLength(length), mStart(Clock::now()) {}
+
+	void decoded() { mDecoded = Clock::now() ; }
+	void pgpRead() { mPgpRead = Clock::now() ; }
+
+	~CertParseProbe()
+	{
+		const Clock::time_point end = Clock::now() ;
+
+		if(ms(mStart,end) < CERT_PEER_PROBE_MS)
+			return ;
+
+		Clock::time_point last = mStart ;
+		std::ostringstream out ;
+		out << std::fixed << std::setprecision(2) ;
+		out << "CERT-PARSE: " << ms(mStart,end) << " ms for a certificate of " << mLength << " characters: " ;
+		step(out,"decode",mDecoded,last) ;
+		step(out,", pgp block",mPgpRead,last) ;
+		out << ", rest " << ms(last,end) << " ms" ;
+		RsWarn() << out.str() ;
+	}
+
+private:
+	static double ms(Clock::time_point from,Clock::time_point to)
+	{
+		return std::chrono::duration<double,std::milli>(to - from).count() ;
+	}
+	static void step(std::ostringstream& out,const char *name,Clock::time_point t,Clock::time_point& last)
+	{
+		if(t == Clock::time_point())
+		{
+			out << name << " not reached" ;
+			return ;
+		}
+		out << name << " " << ms(last,t) << " ms" ;
+		last = t ;
+	}
+
+	size_t mLength ;
+	Clock::time_point mStart, mDecoded, mPgpRead ;
+};
+}
+
 bool p3Peers::loadDetailsFromStringCert( const std::string &certstr,
                                          RsPeerDetails &pd,
                                          uint32_t& error_code )
 {
 	Dbg3() << __PRETTY_FUNCTION__ << std::endl;
+	CertParseProbe probe(certstr.size());
 
 	auto certPtr = RsCertificate::fromString(certstr, error_code);
+	probe.decoded();
 	if(!certPtr) return false;
 
 	RsCertificate& cert = *certPtr;
 
-    if(!AuthPGP::getPgpDetailsFromBinaryBlock( cert.pgp_key(), cert.pgp_key_size(), pd.gpg_id, pd.name, pd.gpgSigners ))
+	const bool pgpRead = AuthPGP::getPgpDetailsFromBinaryBlock( cert.pgp_key(), cert.pgp_key_size(), pd.gpg_id, pd.name, pd.gpgSigners );
+	probe.pgpRead();
+	if(!pgpRead)
 		return false;
 
 	Dbg4() << __PRETTY_FUNCTION__ << " Parsing cert for sslid, location, ext "
@@ -1851,3 +1967,20 @@ RsPeerStateChangedEvent::RsPeerStateChangedEvent(RsPeerId sslId) :
 
 RsPeers::~RsPeers() = default;
 RsAuthSslConnectionAutenticationEvent::~RsAuthSslConnectionAutenticationEvent() = default;
+
+void p3Peers::addToIgnoreList(const RsPgpId& pgpId, const std::string& name)
+{
+	// Never the own profile: it cannot be removed from the friends, and its
+	// other nodes would connect without any notification.
+	if(!pgpId.isNull() && pgpId != AuthPGP::getPgpOwnId())
+		AuthSSL::instance().addNotifyDeny(pgpId, name);
+}
+
+void p3Peers::removeFromIgnoreList(const RsPgpId& pgpId)
+{ AuthSSL::instance().removeNotifyDeny(pgpId); }
+
+bool p3Peers::isIgnored(const RsPgpId& pgpId)
+{ return AuthSSL::instance().isNotifyDenied(pgpId); }
+
+void p3Peers::getIgnoreList(std::map<RsPgpId, std::string>& ids)
+{ AuthSSL::instance().getNotifyDenyList(ids); }

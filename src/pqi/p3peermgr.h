@@ -110,6 +110,11 @@ class peerState
     	uint32_t maxDnRate ;
 };
 
+/// Debug probe (RS_ADDR_PROBE, on by default on Android): names, for the
+/// probe lines, where the address lists the calling thread passes to
+/// p3PeerMgr::updateAddressList() come from. Empty when done.
+void addrProbeSetOrigin(const std::string& origin);
+
 class RsNodeGroupItem;
 struct RsGroupInfo;
 
@@ -141,6 +146,14 @@ public:
 	virtual bool isFriend(const RsPeerId& ssl_id) = 0;
     virtual bool isSslOnlyFriend(const RsPeerId &ssl_id)=0;
 
+	/* Friend nodes we do not call: no connection attempt and no DHT search
+	 * from our side. Their own connections are accepted, and the first one
+	 * takes the node out of the list. */
+	virtual bool addToNoDialList(const RsPeerId& sslId) = 0;
+	virtual bool removeFromNoDialList(const RsPeerId& sslId) = 0;
+	virtual bool isInNoDialList(const RsPeerId& sslId) = 0;
+	virtual void getNoDialList(std::set<RsPeerId>& sslIds) = 0;
+
 virtual bool 	getAssociatedPeers(const RsPgpId &gpg_id, std::list<RsPeerId> &ids) = 0;
 virtual bool 	removeAllFriendLocations(const RsPgpId &gpgid) = 0;
 
@@ -157,6 +170,12 @@ virtual bool    getGroupInfoList(std::list<RsGroupInfo> &groupInfoList) = 0;
 virtual bool    assignPeersToGroup(const RsNodeGroupId &groupId, const std::list<RsPgpId> &peerIds, bool assign) = 0;
 
 	virtual bool resetOwnExternalAddressList() = 0 ;
+
+	/* Address history cleaning, see RsPeers::cleanAddressHistory() */
+	virtual int cleanAddressHistory(const RsPeerId& id) = 0;
+	virtual int cleanAllAddressHistories() = 0;
+	virtual bool removeAddressFromHistory( const RsPeerId& id,
+	                                       const sockaddr_storage& addr ) = 0;
 
 	virtual ServicePermissionFlags servicePermissionFlags(const RsPgpId& gpg_id) =0;
 	virtual ServicePermissionFlags servicePermissionFlags(const RsPeerId& ssl_id) =0;
@@ -263,6 +282,11 @@ public:
     virtual bool	isFriend(const RsPeerId &ssl_id);
     virtual bool	isSslOnlyFriend(const RsPeerId &ssl_id);
 
+    bool addToNoDialList(const RsPeerId& sslId) override;
+    bool removeFromNoDialList(const RsPeerId& sslId) override;
+    bool isInNoDialList(const RsPeerId& sslId) override;
+    void getNoDialList(std::set<RsPeerId>& sslIds) override;
+
     virtual bool    getAssociatedPeers(const RsPgpId &gpg_id, std::list<RsPeerId> &ids);
     virtual bool    removeAllFriendLocations(const RsPgpId &gpgid);
 
@@ -309,6 +333,11 @@ public:
     virtual bool    updateAddressList(const RsPeerId& id, const pqiIpAddrSet &addrs);
 
     virtual bool resetOwnExternalAddressList() ;
+
+    virtual int cleanAddressHistory(const RsPeerId& id) override;
+    virtual int cleanAllAddressHistories() override;
+    virtual bool removeAddressFromHistory( const RsPeerId& id,
+                                           const sockaddr_storage& addr ) override;
 
     // THIS MUST ONLY BE CALLED BY NETMGR!!!!
     virtual bool    UpdateOwnAddress(const struct sockaddr_storage &local_addr, const struct sockaddr_storage &ext_addr);
@@ -380,6 +409,7 @@ protected:
 
     bool 	removeUnusedLocations();
     bool 	removeBannedIps();
+    bool 	removeOldAddresses();
 
     void    printPeerLists(std::ostream &out);
 
@@ -420,6 +450,9 @@ private:
 
     std::map<RsPgpId, ServicePermissionFlags> mFriendsPermissionFlags ; // permission flags for each gpg key
     std::map<RsPgpId, PeerBandwidthLimits> mPeerBandwidthLimits ; // bandwidth limits for each gpg key
+
+    // Kept when the node leaves the friend list: discovery may add it again.
+    std::set<RsPeerId> mNoDialList;
 
     struct sockaddr_storage mProxyServerAddressTor;
     struct sockaddr_storage mProxyServerAddressI2P;

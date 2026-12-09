@@ -21,8 +21,15 @@
  *                                                                             *
  *******************************************************************************/
 
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <cstdlib>
 #include <string>
 #include <thread>
+#ifdef __GNUC__
+#	include <cxxabi.h>
+#endif
 
 #include "services/rseventsservice.h"
 
@@ -101,7 +108,7 @@ RsEventType RsEventsService::getDynamicEventType(const std::string& unique_servi
     if(it == mRegisteredExtraEventTypes.end())
     {
         mRegisteredExtraEventTypes[unique_service_identifier] = static_cast<RsEventType>(mHandlerMaps.size());
-        mHandlerMaps.push_back(  std::map<RsEventsHandlerId_t,std::function<void(std::shared_ptr<const RsEvent>)> >());
+        mHandlerMaps.emplace_back();
 
         it = mRegisteredExtraEventTypes.find(unique_service_identifier);
 
@@ -159,40 +166,210 @@ std::error_condition RsEventsService::registerEventsHandler(
         }
     }
 
-	mHandlerMaps[static_cast<std::size_t>(eventType)][hId] = multiCallback;
+	auto handler = std::make_shared<Handler>();
+	handler->id = hId;
+	handler->callbackType = &multiCallback.target_type();
+	handler->callback = std::move(multiCallback);
+	mHandlerMaps[static_cast<std::size_t>(eventType)][hId] = std::move(handler);
 	return std::error_condition();
+}
+
+namespace {
+/* Handlers running on the current thread, innermost first (sendEvent() can
+ * nest). Lets unregisterEventsHandler() skip waiting on itself when a callback
+ * unregisters its own handler. */
+struct RunningHandler
+{
+	explicit RunningHandler(const void* h): handler(h), prev(top) { top = this; }
+	~RunningHandler() { top = prev; }
+
+	const void* handler;
+	RunningHandler* prev;
+	static thread_local RunningHandler* top;
+};
+thread_local RunningHandler* RunningHandler::top = nullptr;
+
+/* Timing lines, always on: a callback running longer than SLOW_HANDLER_MS, and
+ * an unregisterEventsHandler() waiting longer than SLOW_UNREGISTER_MS for a
+ * dispatch that runs the handler on another thread (plus one line per second
+ * while it waits). */
+constexpr int64_t SLOW_HANDLER_MS = 200;
+constexpr int64_t SLOW_UNREGISTER_MS = 20;
+
+std::string callbackName(const std::type_info* t)
+{
+	if(!t) return "?";
+#ifdef __GNUC__
+	int status = 0;
+	char* demangled = abi::__cxa_demangle(t->name(), nullptr, nullptr, &status);
+	if(demangled && status == 0)
+	{
+		std::string name(demangled);
+		free(demangled);
+		return name;
+	}
+	free(demangled);
+#endif
+	return t->name();
+}
+
+int64_t msSince(std::chrono::steady_clock::time_point start)
+{
+	return std::chrono::duration_cast<std::chrono::milliseconds>(
+	            std::chrono::steady_clock::now() - start ).count();
+}
+
+/* The callbacks running now, for a stall watchdog that takes the stack of the
+ * thread of a slow one: one slot per thread that dispatches events, read by
+ * rs_events_running_callbacks() at the end of this file. Each slot is a
+ * seqlock: its sequence number is odd while it is written. */
+struct CallbackSlot
+{
+	std::atomic<uint64_t> thread {0};   ///< native thread id, 0: free slot
+	std::atomic<uint64_t> seq {0};
+	std::atomic<uint64_t> handler {0};
+	std::atomic<int> eventType {-1};
+	std::atomic<int64_t> startNs {0};   ///< steady_clock; 0: no callback running
+};
+
+constexpr int CALLBACK_SLOTS = 16;
+CallbackSlot callbackSlots[CALLBACK_SLOTS];
+
+uint64_t nativeThreadId(); // at the end of this file
+
+int64_t steadyNs()
+{
+	return std::chrono::duration_cast<std::chrono::nanoseconds>(
+	            std::chrono::steady_clock::now().time_since_epoch() ).count();
+}
+
+/// The slot of this thread, taken at its first callback; null if all are taken
+CallbackSlot* myCallbackSlot()
+{
+	static thread_local bool looked = false;
+	static thread_local CallbackSlot* mine = nullptr;
+	if(looked) return mine;
+	looked = true;
+	const uint64_t me = nativeThreadId();
+	for(CallbackSlot& slot: callbackSlots)
+	{
+		uint64_t none = 0;
+		if(slot.thread.compare_exchange_strong(none, me))
+		{
+			mine = &slot;
+			break;
+		}
+	}
+	return mine;
+}
+
+/// Shows a callback in the slot of its thread, then the outer one again
+/// (sendEvent() from inside a callback) when it returns
+class PublishedCallback
+{
+public:
+	PublishedCallback(uint64_t handler, int eventType) : mSlot(myCallbackSlot())
+	{
+		if(!mSlot) return;
+		mOuterHandler = mSlot->handler.load(std::memory_order_relaxed);
+		mOuterType = mSlot->eventType.load(std::memory_order_relaxed);
+		mOuterStart = mSlot->startNs.load(std::memory_order_relaxed);
+		write(handler, eventType, steadyNs());
+	}
+
+	~PublishedCallback()
+	{
+		if(mSlot) write(mOuterHandler, mOuterType, mOuterStart);
+	}
+
+private:
+	void write(uint64_t handler, int eventType, int64_t startNs)
+	{
+		const uint64_t seq = mSlot->seq.load(std::memory_order_relaxed);
+		mSlot->seq.store(seq + 1, std::memory_order_relaxed);
+		std::atomic_thread_fence(std::memory_order_release);
+		mSlot->handler.store(handler, std::memory_order_relaxed);
+		mSlot->eventType.store(eventType, std::memory_order_relaxed);
+		mSlot->startNs.store(startNs, std::memory_order_relaxed);
+		mSlot->seq.store(seq + 2, std::memory_order_release);
+	}
+
+	CallbackSlot* mSlot;
+	uint64_t mOuterHandler = 0;
+	int mOuterType = -1;
+	int64_t mOuterStart = 0;
+};
 }
 
 std::error_condition RsEventsService::unregisterEventsHandler(
         RsEventsHandlerId_t hId )
 {
-	std::error_condition retval = RsEventsErrorNum::INVALID_HANDLER_ID;
-
+	std::shared_ptr<Handler> removed;
 	{
 		RS_STACK_MUTEX(mHandlerMapMtx);
 
-		for(uint32_t i=0; i<mHandlerMaps.size(); ++i)
+		for(auto& handlerMap: mHandlerMaps)
 		{
-			auto it = mHandlerMaps[i].find(hId);
-			if(it != mHandlerMaps[i].end())
+			auto it = handlerMap.find(hId);
+			if(it != handlerMap.end())
 			{
-				mHandlerMaps[i].erase(it);
-				retval = std::error_condition();
+				removed = std::move(it->second);
+				handlerMap.erase(it);
 				break;
 			}
 		}
 	}
 
-	/* At this point no *future* dispatch can pick up this handler. But an
-	 * ongoing handleEvent() may still hold a copy of it in flight (callbacks are
-	 * run outside mHandlerMapMtx). Fence on mDispatchMtx so that, once we return,
-	 * the handler is guaranteed not to be executing either: callers that
-	 * unregister from their destructor (most GUI widgets) can then be destroyed
-	 * safely. Recursive mutex => when called from within a callback on the
-	 * dispatching thread this is a cheap no-op instead of a self-deadlock. */
-	{ std::lock_guard<std::recursive_mutex> dispatchFence(mDispatchMtx); }
+	if(!removed) return RsEventsErrorNum::INVALID_HANDLER_ID;
 
-	return retval;
+	/* No future dispatch can pick it up anymore, but one snapshotted before
+	 * the erase may still be running it: wait for that so a caller
+	 * unregistering from its destructor can then be destroyed safely. */
+	waitNotRunning(*removed);
+	return std::error_condition();
+}
+
+void RsEventsService::waitNotRunning(const Handler& h)
+{
+	unsigned onThisThread = 0;
+	for(auto* r = RunningHandler::top; r; r = r->prev)
+		if(r->handler == &h) ++onThisThread;
+
+	auto done = [&]{ return h.inFlight.load() <= onThisThread; };
+	if(done()) return;
+
+	/* Waiters counter first, so releaseHandler() either sees it or we see its
+	 * decrement (both are seq_cst) */
+	++mUnregisterWaiters;
+	const int busyType = h.runningEventType.load();
+	const auto start = std::chrono::steady_clock::now();
+	{
+		std::unique_lock<std::mutex> lock(mUnregisterMtx);
+		while(!mUnregisterCv.wait_for(lock, std::chrono::seconds(1), done))
+			RsWarn() << "RSEVENTS: unregister of handler " << h.id << " ("
+			         << callbackName(h.callbackType) << ") still waiting after "
+			         << msSince(start) << " ms in thread " << pthread_self()
+			         << ", handler running event type "
+			         << h.runningEventType.load();
+	}
+	--mUnregisterWaiters;
+
+	const int64_t waited = msSince(start);
+	if(waited >= SLOW_UNREGISTER_MS)
+		RsWarn() << "RSEVENTS: unregister of handler " << h.id << " ("
+		         << callbackName(h.callbackType) << ") waited " << waited
+		         << " ms in thread " << pthread_self()
+		         << " for a dispatch of event type " << busyType;
+}
+
+void RsEventsService::releaseHandler(Handler& h)
+{
+	--h.inFlight;
+	if(mUnregisterWaiters.load())
+	{
+		std::lock_guard<std::mutex> lock(mUnregisterMtx);
+		mUnregisterCv.notify_all();
+	}
 }
 
 void RsEventsService::threadTick()
@@ -238,32 +415,128 @@ void RsEventsService::handleEvent(std::shared_ptr<const RsEvent> event)
 		return;
 	}
 
-	/* Hold mDispatchMtx across the whole dispatch so unregisterEventsHandler()
-	 * can fence on it and guarantee a handler is not running once it returns
-	 * (see mDispatchMtx doc). Recursive: a callback re-entering on this same
-	 * thread (self-unregister or synchronous sendEvent) does not deadlock.
-	 * Safe against GUI teardown because handlers only post asynchronously (Qt
-	 * QueuedConnection) and never block waiting on the thread that unregisters,
-	 * so there is no lock-order cycle. */
-	std::lock_guard<std::recursive_mutex> dispatchLock(mDispatchMtx);
-
-	std::list<std::function<void(std::shared_ptr<const RsEvent>)> > callbacks;
+	/* Snapshot the handlers and mark them in flight under mHandlerMapMtx, so
+	 * unregisterEventsHandler() either erases a handler before it is
+	 * snapshotted or sees it in flight and waits. Callbacks run with no lock
+	 * held so they may send events or unregister themselves. */
+	std::vector<std::shared_ptr<Handler>> handlers;
 	{
 		RS_STACK_MUTEX(mHandlerMapMtx);
-		/* It is important to NOT call the callback under mHandlerMapMtx
-		 * protection to allow callbacks to send other events or unregister
-		 * themselves, which would otherwise deadlock. */
 
-		// Call all clients that registered a callback for this event type
-		for(auto& cbit: mHandlerMaps[static_cast<uint32_t>(event->mType)])
-			callbacks.push_back(cbit.second);
+		auto& typed = mHandlerMaps[static_cast<std::size_t>(event->mType)];
+		// Clients registered with __NONE expect all events
+		auto& all = mHandlerMaps[static_cast<std::size_t>(RsEventType::__NONE)];
 
-		/* Also call all clients that registered with NONE, meaning that they
-		 * expect all events */
-		for(auto& cbit: mHandlerMaps[static_cast<uint32_t>(RsEventType::__NONE)])
-			callbacks.push_back(cbit.second);
+		handlers.reserve(typed.size() + all.size());
+		for(auto* handlerMap: {&typed, &all})
+			for(auto& it: *handlerMap)
+			{
+				++it.second->inFlight;
+				handlers.push_back(it.second);
+			}
 	}
 
-	for(auto& cb: callbacks)
-		cb(event);
+	size_t next = 0;
+	try
+	{
+		for(; next < handlers.size(); ++next)
+		{
+			{
+				Handler& h = *handlers[next];
+				RunningHandler running(&h);
+				PublishedCallback published(h.id, static_cast<int>(event->mType));
+				h.runningEventType = static_cast<int>(event->mType);
+				const auto start = std::chrono::steady_clock::now();
+				h.callback(event);
+				const int64_t took = msSince(start);
+				h.runningEventType = -1;
+				if(took >= SLOW_HANDLER_MS)
+					RsWarn() << "RSEVENTS: handler " << h.id << " ("
+					         << callbackName(h.callbackType) << ") took " << took
+					         << " ms on event type "
+					         << static_cast<int>(event->mType) << " in thread "
+					         << pthread_self();
+			}
+			releaseHandler(*handlers[next]);
+		}
+	}
+	catch(...)
+	{
+		// Or a later unregister of one of them would wait forever
+		for(; next < handlers.size(); ++next) releaseHandler(*handlers[next]);
+		throw;
+	}
+}
+
+/** For the stall watchdog of the GUI, a probe, not an API: the event callbacks
+ * running now. For each, at most @p max: the native id of its thread (Windows
+ * thread id, Linux tid), the handler id, the event type, how long it has run
+ * in ms, and a number that changes at each callback (to look at one run once).
+ * Returns the number of entries. Plain C, so that a caller can look it up at
+ * run time and do without it in a build that lacks it. */
+extern "C"
+#if defined(__GNUC__) && !defined(_WIN32)
+__attribute__((visibility("default")))
+#endif
+int rs_events_running_callbacks( uint64_t* threads, uint64_t* handlers,
+                                 int* eventTypes, int64_t* runningMs,
+                                 uint64_t* runs, int max )
+{
+	const int64_t now = steadyNs();
+	int count = 0;
+	for(CallbackSlot& slot: callbackSlots)
+	{
+		if(count >= max) break;
+		const uint64_t thread = slot.thread.load(std::memory_order_relaxed);
+		if(!thread) continue;
+
+		const uint64_t seq = slot.seq.load(std::memory_order_acquire);
+		if(seq & 1) continue; // being written
+		const uint64_t handler = slot.handler.load(std::memory_order_relaxed);
+		const int eventType = slot.eventType.load(std::memory_order_relaxed);
+		const int64_t start = slot.startNs.load(std::memory_order_relaxed);
+		std::atomic_thread_fence(std::memory_order_acquire);
+		if(slot.seq.load(std::memory_order_relaxed) != seq || !start) continue;
+
+		threads[count] = thread;
+		handlers[count] = handler;
+		eventTypes[count] = eventType;
+		runningMs[count] = (now - start) / 1000000;
+		runs[count] = seq;
+		++count;
+	}
+	return count;
+}
+
+/* Last in the file: <windows.h> brings macros that no code below can meet. */
+#ifdef _WIN32
+#	ifndef NOMINMAX
+#		define NOMINMAX
+#	endif
+#	ifndef WIN32_LEAN_AND_MEAN
+#		define WIN32_LEAN_AND_MEAN
+#	endif
+#	include <windows.h>
+#elif defined(__linux__)
+#	include <sys/syscall.h>
+#	include <unistd.h>
+#else
+#	include <pthread.h>
+#endif
+
+namespace {
+uint64_t nativeThreadId()
+{
+#ifdef _WIN32
+	return GetCurrentThreadId();
+#elif defined(__linux__)
+	return static_cast<uint64_t>(syscall(SYS_gettid));
+#elif defined(__APPLE__)
+	uint64_t id = 0;
+	pthread_threadid_np(nullptr, &id);
+	return id;
+#else
+	return (uint64_t)(uintptr_t) pthread_self();
+#endif
+}
 }

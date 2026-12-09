@@ -28,9 +28,18 @@
 
 #define MAX_ADDRESS_LIST_SIZE 10
 
+/* Where an address of a node comes from (pqiIpAddress::mSrc, bit field).
+ * 0 means unknown: an entry stored before these flags existed, or one with
+ * no proof behind it. */
+const uint32_t RS_ADDR_SRC_SELF      = 0x0001; // the node announced it itself
+const uint32_t RS_ADDR_SRC_CONNECTED = 0x0002; // we connected to it by TCP
+const uint32_t RS_ADDR_SRC_USER      = 0x0004; // given by the user (certificate, manual entry)
+
 class pqiIpAddress
 {
 	public:
+	pqiIpAddress() : mSeenTime(0), mSrc(0) { sockaddr_storage_clear(mAddr); }
+
 	bool sameAddress(const pqiIpAddress &a) const;
 	bool validAddress() const;
 

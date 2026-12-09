@@ -38,6 +38,7 @@
 #include <openssl/ssl.h>
 
 #include "retroshare/rsinit.h"
+#include "retroshare/rsevents.h"
 #include "rsaccounts.h"
 #include "util/rsdebug.h"
 #include "util/rsdir.h"
@@ -465,6 +466,20 @@ bool	RsAccountsDetail::storePreferredAccount()
 	std::string initfile = mBaseDirectory + "/";
 	initfile += kFilenamePreferredAccount;
 
+	// Called at every login: the file is rewritten only when the selected
+	// account changes, since a file being written when the machine stops
+	// can be found empty or full of zeros at the next start.
+	const std::string line = mPreferredId.toStdString() + "\n";
+	FILE *current = RsDirUtil::rs_fopen(initfile.c_str(), "r");
+	if (current != NULL)
+	{
+		char path[1024];
+		const bool unchanged = fgets(path, sizeof(path), current) != NULL && line == path;
+		fclose(current);
+		if (unchanged)
+			return true;
+	}
+
 	// open and read in the lines.
 	FILE *ifd = RsDirUtil::rs_fopen(initfile.c_str(), "w");
 
@@ -794,6 +809,35 @@ static bool checkAccount(const std::string &accountdir, AccountDetails &account,
 	//#include <CFBundle.h>
 #endif
 
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <limits.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+/* Data directory of a relocatable install, derived from the running executable:
+ * <exedir>/../share/retroshare. Empty when there is no such directory, so a
+ * regular system wide install keeps using the compile time RS_DATA_DIR. */
+static std::string relocatableDataDirectory()
+{
+	char exePath[PATH_MAX];
+	ssize_t pathLen = readlink("/proc/self/exe", exePath, sizeof(exePath)-1);
+	if(pathLen <= 0) return std::string();
+	exePath[pathLen] = '\0';
+
+	std::string candidate(exePath);
+	size_t lastSlash = candidate.rfind('/');
+	if(lastSlash == std::string::npos) return std::string();
+	candidate.replace(lastSlash, std::string::npos, "/../share/retroshare");
+
+	if(!RsDirUtil::checkDirectory(candidate)) return std::string();
+
+	char resolved[PATH_MAX];
+	if(realpath(candidate.c_str(), resolved)) candidate = resolved;
+
+	return candidate;
+}
+#endif // defined(__linux__) && !defined(__ANDROID__)
+
 /*static*/ std::string RsAccountsDetail::PathDataDirectory(bool check)
 {
 	std::string dataDirectory;
@@ -854,6 +898,22 @@ static bool checkAccount(const std::string &accountdir, AccountDetails &account,
 	// cppcheck-suppress ConfigurationNotChecked
 	dataDirectory = RS_DATA_DIR;
 	// For all other OS the data directory must be set in libretroshare.pro
+
+#if defined(__linux__) && !defined(__ANDROID__)
+	/* An AppImage or any other self contained tree is mounted at a location
+	 * unknown at compile time, so RS_DATA_DIR cannot point inside it: when data
+	 * is shipped next to the executable, that copy wins over the system one. */
+	{
+		const std::string relocated = relocatableDataDirectory();
+		if(!relocated.empty())
+		{
+			dataDirectory = relocated;
+			std::cerr << "getRetroshareDataDirectory() relocatable: "
+			          << dataDirectory << std::endl;
+		}
+	}
+#endif // defined(__linux__) && !defined(__ANDROID__)
+
 #else
 #	error "For your target OS automatic data dir discovery is not supported, cannot compile if RS_DATA_DIR variable not set."
 #endif
@@ -1336,12 +1396,16 @@ bool RsAccounts::init(const std::string& opt_base_dir,int& error_code)
         RsInfo() << "No secret keyring compatible with RNP lib was found, but an old keyring found for OpenPGP-SDK." ;
 #endif
 
+    RsSystemEvent::sendStartupStep(RsStartupStep::LOADING_KEYRING);
+
     AuthPGP::init(	pubring_pgp_file,
                     secring_pgp_file,
                     trustdb_pgp_file,
 	                pgp_dir + "/lock");
 
 	// load Accounts.
+	RsSystemEvent::sendStartupStep(RsStartupStep::READING_ACCOUNTS);
+
 	if (!rsAccountsDetails->loadAccounts())
     {
 		error_code = RS_INIT_NO_KEYRING ;

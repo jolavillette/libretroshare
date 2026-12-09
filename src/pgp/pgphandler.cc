@@ -24,8 +24,11 @@
 #include <iostream>
 #include <iomanip>
 #include <stdlib.h>
+#include <stdio.h>
+#include <memory>
 #include <string.h>
 #include <sys/stat.h>
+#include <chrono>
 
 #include "pgphandler.h"
 #include "retroshare/rsiface.h"		// For rsicontrol.
@@ -48,6 +51,15 @@ static const uint32_t PGP_CERTIFICATE_LIMIT_MAX_PASSWD_SIZE = 1024 ;
 
 //#define DEBUG_PGPHANDLER 1
 //#define PGPHANDLER_DSA_SUPPORT
+
+// PGP-SYNC probe: a line when syncDatabase() holds the keyring mutex this long, or writes this long after it.
+static const long PGP_SYNC_PROBE_HELD_MS  = 300 ;
+static const long PGP_SYNC_PROBE_WRITE_MS = 1000 ;
+
+static long pgpSyncProbeMs(std::chrono::steady_clock::time_point from, std::chrono::steady_clock::time_point to)
+{
+    return (long)std::chrono::duration_cast<std::chrono::milliseconds>(to - from).count() ;
+}
 
 PassphraseCallback PGPHandler::_passphrase_callback = NULL ;
 
@@ -297,7 +309,31 @@ struct PrivateTrustPacket
 
 void PGPHandler::locked_readPrivateTrustDatabase()
 {
-	FILE *fdb = RsDirUtil::rs_fopen(_trustdb_path.c_str(),"rb") ;
+	if(locked_readPrivateTrustFile(_trustdb_path) > 0)
+		return;
+
+	// Nothing usable in the file. When it is missing (a stop between the two
+	// renames of replaceFileKeepingBackup()) or not empty (zeros left by a
+	// hard stop of the machine), the backup is read instead.
+	uint64_t size = 0;
+	if(RsDirUtil::checkFile(_trustdb_path, size) && size == 0)
+		return;
+
+	const std::string bak = _trustdb_path + ".bak";
+
+	if(!RsDirUtil::fileExists(bak) || locked_readPrivateTrustFile(bak) <= 0)
+		return;
+
+	RsWarn() << "PGPHandler: trust database " << _trustdb_path << " unreadable, its backup was loaded";
+
+	if(!restoreFromBackup(_trustdb_path))
+		RsErr() << "PGPHandler: could not copy " << bak << " over " << _trustdb_path;
+}
+
+// Returns the number of trust packets applied, -1 when the file is missing.
+int PGPHandler::locked_readPrivateTrustFile(const std::string& path)
+{
+	FILE *fdb = RsDirUtil::rs_fopen(path.c_str(),"rb") ;
 #ifdef DEBUG_PGPHANDLER
     RsErr() << "PGPHandler:  Reading private trust database." ;
 #endif
@@ -305,7 +341,7 @@ void PGPHandler::locked_readPrivateTrustDatabase()
 	if(fdb == NULL)
 	{
         RsErr() << "  private trust database not found. No trust info loaded." << std::endl ;
-		return ;
+		return -1 ;
 	}
 	std::map<RsPgpId,PGPCertificateInfo>::iterator it ;
 	PrivateTrustPacket trustpacket;
@@ -336,25 +372,27 @@ void PGPHandler::locked_readPrivateTrustDatabase()
 	fclose(fdb) ;
 
     RsErr() << "PGPHandler: Successfully read " << n_packets << " trust packets." ;
+	return n_packets ;
 }
 
 bool PGPHandler::locked_writePrivateTrustDatabase()
 {
-	FILE *fdb = RsDirUtil::rs_fopen((_trustdb_path+".tmp").c_str(),"wb") ;
-#ifdef DEBUG_PGPHANDLER
-    RsErr() << "PGPHandler:  Reading private trust database." ;
-#endif
+	std::string data ;
+	locked_serialiseTrustDatabase(data) ;
 
-	if(fdb == NULL)
-	{
-        RsErr() << "  (EE) Can't open private trust database file " << _trustdb_path << " for write. Giving up!" << std::endl ;
-		return false;
-	}
+	return writeTrustDatabaseFile(data) ;
+}
+
+void PGPHandler::locked_serialiseTrustDatabase(std::string& data) const
+{
 	PrivateTrustPacket trustpacket ;
 	/* Clear PrivateTrustPacket struct to suppress valgrind warnings due to the compiler extra padding*/
 	memset(&trustpacket, 0, sizeof(PrivateTrustPacket));
 
-	for( std::map<RsPgpId,PGPCertificateInfo>::iterator it =
+	data.clear() ;
+	data.reserve(_public_keyring_map.size() * sizeof(PrivateTrustPacket)) ;
+
+	for( std::map<RsPgpId,PGPCertificateInfo>::const_iterator it =
 	     _public_keyring_map.begin(); it!=_public_keyring_map.end(); ++it )
 	{
 		memcpy( trustpacket.user_id,
@@ -363,17 +401,32 @@ bool PGPHandler::locked_writePrivateTrustDatabase()
 		trustpacket.trust_level = it->second._trustLvl ;
 		trustpacket.time_stamp = it->second._time_stamp ;
 
-		if(fwrite((void*)&trustpacket,sizeof(PrivateTrustPacket),1,fdb) != 1)
-		{
-            RsErr() << "  (EE) Cannot write to trust database " << _trustdb_path << ". Disc full, or quota exceeded ? Leaving database untouched." ;
-			fclose(fdb) ;
-			return false;
-		}
+		data.append(reinterpret_cast<const char*>(&trustpacket),sizeof(PrivateTrustPacket)) ;
+	}
+}
+
+bool PGPHandler::writeTrustDatabaseFile(const std::string& data) const
+{
+	FILE *fdb = RsDirUtil::rs_fopen((_trustdb_path+".tmp").c_str(),"wb") ;
+
+	if(fdb == NULL)
+	{
+        RsErr() << "  (EE) Can't open private trust database file " << _trustdb_path << " for write. Giving up!" << std::endl ;
+		return false;
 	}
 
-	fclose(fdb) ;
+	bool ok = (fwrite(data.data(),1,data.size(),fdb) == data.size()) ;
 
-	if(!RsDirUtil::renameFile(_trustdb_path+".tmp",_trustdb_path))
+	if(fclose(fdb) != 0)
+		ok = false ;
+
+	if(!ok)
+	{
+        RsErr() << "  (EE) Cannot write to trust database " << _trustdb_path << ". Disc full, or quota exceeded ? Leaving database untouched." ;
+		return false;
+	}
+
+	if(!replaceFileKeepingBackup(_trustdb_path+".tmp",_trustdb_path))
 	{
         RsErr() << "  (EE) Cannot move temp file " << _trustdb_path+".tmp" << ". Bad write permissions?" ;
 		return false ;
@@ -382,8 +435,47 @@ bool PGPHandler::locked_writePrivateTrustDatabase()
 		return true ;
 }
 
-bool PGPHandler::locked_syncTrustDatabase()
+static bool pgpFileModificationTime(const std::string& path,rstime_t& time)
 {
+    struct stat64 buf ;
+#ifdef WINDOWS_SYS
+    std::wstring wfullname;
+    librs::util::ConvertUtf8ToUtf16(path, wfullname);
+    if(-1 == _wstati64(wfullname.c_str(), &buf))
+#else
+    if(-1 == stat64(path.c_str(), &buf))
+#endif
+        return false ;
+
+    time = buf.st_mtime ;
+    return true ;
+}
+
+bool PGPHandler::fileModificationTime(const std::string& path,rstime_t& time)
+{
+    return pgpFileModificationTime(path,time) ;
+}
+
+// True when the file was modified after time, or cannot be read: the caller then syncs as usual.
+static bool pgpFileModifiedAfter(const std::string& path, rstime_t time)
+{
+    rstime_t file_time = 0 ;
+
+    return !pgpFileModificationTime(path,file_time) || time < file_time ;
+}
+
+bool PGPHandler::locked_syncNeeded() const
+{
+    return _pubring_changed || _trustdb_changed || locked_hasNewKeys()
+            || pgpFileModifiedAfter(_pubring_path,_pubring_last_update_time)
+            || pgpFileModifiedAfter(_trustdb_path,_trustdb_last_update_time) ;
+}
+
+bool PGPHandler::locked_syncTrustDatabase(std::string *deferred_trustdb, bool *deferred_write)
+{
+	if(deferred_write != nullptr)
+		*deferred_write = false ;
+
 	struct stat64 buf ;
 #ifdef WINDOWS_SYS
 	std::wstring wfullname;
@@ -408,6 +500,14 @@ bool PGPHandler::locked_syncTrustDatabase()
 
 	if(_trustdb_changed)
 	{
+		if(deferred_trustdb != nullptr && deferred_write != nullptr)
+		{
+			// The caller writes the file without the mutex, and sets _trustdb_last_update_time when it is done.
+			locked_serialiseTrustDatabase(*deferred_trustdb) ;
+			*deferred_write = true ;
+			_trustdb_changed = false ;
+			return true ;
+		}
 #ifdef DEBUG_PGPHANDLER
         RsDbg() << "Local changes in trust database. Writing to disk..." ;
 #endif
@@ -425,20 +525,199 @@ bool PGPHandler::locked_syncTrustDatabase()
 	return true ;
 }
 
+bool PGPHandler::replaceFileKeepingBackup(const std::string& tmp_file,const std::string& file)
+{
+	// A rename can reach the disk before the data of the file it names: after
+	// a hard stop of the machine the file would hold only zeros.
+	if(!RsDirUtil::syncFileToDisk(tmp_file))
+		RsWarn() << "PGPHandler: could not flush " << tmp_file << " to the disk";
+
+	if(RsDirUtil::fileExists(file) && !RsDirUtil::renameFile(file,file+".bak"))
+		return false;
+
+	return RsDirUtil::renameFile(tmp_file,file);
+}
+
+bool PGPHandler::restoreFromBackup(const std::string& file)
+{
+	const std::string tmp_file = file + ".tmp";
+
+	if(!RsDirUtil::copyFile(file+".bak",tmp_file))
+		return false;
+
+	if(!RsDirUtil::syncFileToDisk(tmp_file))
+		RsWarn() << "PGPHandler: could not flush " << tmp_file << " to the disk";
+
+	// the file that could not be read is dropped, the backup stays as it is
+	return RsDirUtil::renameFile(tmp_file,file);
+}
+
 bool PGPHandler::syncDatabase()
 {
-    RsStackMutex mtx(pgphandlerMtx) ;				// lock access to PGP memory structures.
-    RsStackFileLock flck(_pgp_lock_filename) ;	// lock access to PGP directory.
+    // A keyring that needs saving is serialised under pgphandlerMtx, and the file is written after the mutex
+    // is released: the write of a keyring of several megabytes took more than a second, during which every
+    // reader of the keyring waited, the GUI thread among them.
+    //
+    // The trust database is written the same way: serialised under the mutex, the file written after (on
+    // Windows the write and its rename took up to 2.25 s at the first sync after a start).
+    //
+    // The lock of the PGP directory is taken under the mutex, as everywhere else, and kept until the files are
+    // written: the other functions that sync the keyring take it too, so none of them can run in between.
+    //
+    // Most syncs have nothing to read from disk nor to write: then neither the directory lock nor the free
+    // space are asked for. Taking the lock creates and truncates the lock file, which waited 460 ms under the
+    // mutex on a busy disk.
+    //
+    // A public keyring changed on disk, written by another process that uses the same PGP directory, is read
+    // and parsed before, without the mutex: read under it, a keyring of thousands of keys held it 8.7 s while
+    // every reader of the keyring waited. Under the mutex only its new and changed keys are then imported.
+    rstime_t pubring_file_time = 0 ;
+    bool pubring_changed_on_disk = false ;
+    {
+        RsStackMutex mtx(pgphandlerMtx) ;				// lock access to PGP memory structures.
+
+        if(!locked_syncNeeded())
+            return true ;
+
+        pubring_changed_on_disk = fileModificationTime(_pubring_path,pubring_file_time)
+                                  && _pubring_last_update_time < pubring_file_time ;
+    }
+
+    if(pubring_changed_on_disk)
+        preloadPublicKeyring(_pubring_path,pubring_file_time) ;
+
+    std::unique_ptr<RsStackFileLock> flck ;
+    std::string keyring_data ;
+    bool append_to_keyring = false ;	// keyring_data is the new keys only, to add at the end of the file
+    std::string trustdb_data ;
+    bool write_trustdb = false ;
+
+    // The free space is asked before taking the mutex too: the system can take seconds to answer when the
+    // disk has to wake up first.
+    const auto t_start = std::chrono::steady_clock::now() ;
+    const bool disc_space_ok = RsDiscSpace::checkForDiscSpace(RS_PGP_DIRECTORY) ;
+    const auto t_disc = std::chrono::steady_clock::now() ;
+
+    long probe_wait_ms = 0, probe_flock_ms = 0, probe_pubring_ms = 0, probe_trustdb_ms = 0, probe_held_ms = 0 ;
+    long probe_stat_ms = 0, probe_reload_ms = 0, probe_serialise_ms = 0 ;
+
+    {
+        RsStackMutex mtx(pgphandlerMtx) ;				// lock access to PGP memory structures.
+        const auto t_locked = std::chrono::steady_clock::now() ;
+        flck.reset(new RsStackFileLock(_pgp_lock_filename)) ;	// lock access to PGP directory.
+        const auto t_flock = std::chrono::steady_clock::now() ;
 
 #ifdef DEBUG_PGPHANDLER
-    RsErr() << "Sync-ing keyrings." ;
+        RsErr() << "Sync-ing keyrings." ;
 #endif
-    locked_syncPublicKeyring() ;
-    //locked_syncSecretKeyring() ;
+        locked_syncPublicKeyring(&keyring_data,&append_to_keyring,&disc_space_ok) ;
+        //locked_syncSecretKeyring() ;
+        const auto t_pubring = std::chrono::steady_clock::now() ;
 
-    // Now sync the trust database as well.
-    //
-    locked_syncTrustDatabase() ;
+        // Now sync the trust database as well.
+        //
+        locked_syncTrustDatabase(&trustdb_data,&write_trustdb) ;
+        const auto t_trustdb = std::chrono::steady_clock::now() ;
+
+        probe_wait_ms      = pgpSyncProbeMs(t_disc,t_locked) ;
+        probe_flock_ms     = pgpSyncProbeMs(t_locked,t_flock) ;
+        probe_pubring_ms   = pgpSyncProbeMs(t_flock,t_pubring) ;
+        probe_trustdb_ms   = pgpSyncProbeMs(t_pubring,t_trustdb) ;
+        probe_held_ms      = pgpSyncProbeMs(t_locked,t_trustdb) ;
+        probe_stat_ms      = _probe_pubring_stat_ms ;
+        probe_reload_ms    = _probe_pubring_reload_ms ;
+        probe_serialise_ms = _probe_pubring_serialise_ms ;
+    }
+    const size_t probe_keyring_bytes = keyring_data.size() ;
+    const bool probe_append = append_to_keyring ;
+    const auto t_write_start = std::chrono::steady_clock::now() ;
+
+    if(!keyring_data.empty())
+    {
+        // No mutex here: only the two atomic members are touched.
+
+        std::string tmp_keyring_file = _pubring_path + ".tmp" ;
+        bool ok = false ;
+        std::string current_keyring ;
+
+        // New keys only: the new file is the current one followed by them. It still goes through the tmp
+        // file and a rename, so the keyring file is never seen half written.
+
+        bool current_ok = true ;
+
+        if(append_to_keyring)
+        {
+            current_ok = false ;
+            FILE *in = RsDirUtil::rs_fopen(_pubring_path.c_str(),"rb") ;
+
+            if(in != NULL)
+            {
+                char buf[65536] ;
+                size_t n ;
+
+                while((n = fread(buf,1,sizeof(buf),in)) > 0)
+                    current_keyring.append(buf,n) ;
+
+                current_ok = !ferror(in) && !current_keyring.empty() ;
+                fclose(in) ;
+            }
+            if(!current_ok)
+                RsErr() << "Cannot read public keyring file " << _pubring_path << " to add the new keys to it. The whole keyring will be saved at the next sync." ;
+        }
+
+        FILE *f = current_ok ? RsDirUtil::rs_fopen(tmp_keyring_file.c_str(),"wb") : NULL ;
+
+        if(f != NULL)
+        {
+            ok =       (fwrite(current_keyring.data(),1,current_keyring.size(),f) == current_keyring.size())
+                    && (fwrite(keyring_data.data(),1,keyring_data.size(),f) == keyring_data.size()) ;
+
+            if(fclose(f) != 0)
+                ok = false ;
+        }
+
+        if(!current_ok)
+            ;	// reported above
+        else if(!ok)
+            RsErr() << "Cannot write public keyring tmp file. Disk full? Disk quota exceeded?" ;
+        else if(!RsDirUtil::renameFile(tmp_keyring_file,_pubring_path))
+        {
+            RsErr() << "Cannot rename tmp pubring file " << tmp_keyring_file << " into actual pubring file " << _pubring_path << ". Check writing permissions?!?" ;
+            ok = false ;
+        }
+
+        if(ok)
+            _pubring_last_update_time = time(NULL) ;	// should we get this value from the disk instead??
+        else
+            _pubring_changed = true ;			// try again at the next sync
+    }
+
+    const auto t_keyring_written = std::chrono::steady_clock::now() ;
+
+    if(write_trustdb)
+    {
+        const bool ok = writeTrustDatabaseFile(trustdb_data) ;
+
+        RsStackMutex mtx(pgphandlerMtx) ;	// the trust database flags are not atomic
+
+        if(ok)
+            _trustdb_last_update_time = time(NULL) ;
+        else
+            _trustdb_changed = true ;		// try again at the next sync
+    }
+
+    const auto t_end = std::chrono::steady_clock::now() ;
+    const long probe_keyring_write_ms = pgpSyncProbeMs(t_write_start,t_keyring_written) ;
+    const long probe_trustdb_write_ms = pgpSyncProbeMs(t_keyring_written,t_end) ;
+
+    if(probe_held_ms >= PGP_SYNC_PROBE_HELD_MS || probe_keyring_write_ms + probe_trustdb_write_ms >= PGP_SYNC_PROBE_WRITE_MS)
+        RsWarn() << "PGP-SYNC: keyring mutex held " << probe_held_ms << " ms (waited " << probe_wait_ms << " ms for it, disc space "
+                 << pgpSyncProbeMs(t_start,t_disc) << " ms before): directory lock " << probe_flock_ms
+                 << " ms, public keyring " << probe_pubring_ms << " ms (stat " << probe_stat_ms << ", reload from disk " << probe_reload_ms
+                 << ", serialise " << probe_serialise_ms << "; " << probe_keyring_bytes << " bytes to write, "
+                 << (probe_keyring_bytes == 0 ? "nothing" : (probe_append ? "new keys only" : "whole keyring"))
+                 << "), trust database " << probe_trustdb_ms << " ms (" << (write_trustdb ? "written" : "unchanged")
+                 << "); after the mutex: keyring write " << probe_keyring_write_ms << " ms, trust database write " << probe_trustdb_write_ms << " ms" ;
 
 #ifdef DEBUG_PGPHANDLER
     RsErr() << "Done. " ;
@@ -446,8 +725,16 @@ bool PGPHandler::syncDatabase()
     return true ;
 }
 
-bool PGPHandler::locked_syncPublicKeyring()
+bool PGPHandler::locked_syncPublicKeyring(std::string *deferred_keyring,bool *deferred_append,const bool *disc_space_ok)
 {
+    if(deferred_append != nullptr)
+        *deferred_append = false ;
+
+    auto discSpaceOk = [disc_space_ok]() { return disc_space_ok != nullptr ? *disc_space_ok : RsDiscSpace::checkForDiscSpace(RS_PGP_DIRECTORY) ; } ;
+
+    _probe_pubring_stat_ms = _probe_pubring_reload_ms = _probe_pubring_serialise_ms = 0 ;
+    auto t_probe = std::chrono::steady_clock::now() ;
+
     struct stat64 buf ;
 #ifdef WINDOWS_SYS
     std::wstring wfullname;
@@ -457,21 +744,61 @@ bool PGPHandler::locked_syncPublicKeyring()
     if(-1 == stat64(_pubring_path.c_str(), &buf))
 #endif
     {
-        RsErr() << "PGPHandler::syncPublicKeyring(): can't stat file " << _pubring_path << ". Can't sync public keyring." ;
+        // No file (a new profile writes none before it gets a friend's key):
+        // it is written below from the keys in memory, if there are any.
+        if(!_public_keyring_map.empty())
+        {
+            if(!_pubring_changed)
+                RsInfo() << "PGPHandler::syncPublicKeyring(): no file " << _pubring_path << ". Writing it." ;
+            _pubring_changed = true ;
+        }
         buf.st_mtime = 0;
     }
+    _probe_pubring_stat_ms = pgpSyncProbeMs(t_probe,std::chrono::steady_clock::now()) ;
 
     if(_pubring_last_update_time < buf.st_mtime)
     {
         RsErr() << "Detected change on disk of public keyring. Merging!" << std::endl ;
 
+        t_probe = std::chrono::steady_clock::now() ;
         locked_updateKeyringFromDisk(false,_pubring_path) ;
         _pubring_last_update_time = buf.st_mtime ;
+        _probe_pubring_reload_ms = pgpSyncProbeMs(t_probe,std::chrono::steady_clock::now()) ;
+    }
+    t_probe = std::chrono::steady_clock::now() ;
+
+    // Only new keys since the last save: the caller adds them at the end of the file, the keyring is not
+    // serialised whole. When this fails, the handler sets _pubring_changed and the keyring is saved below.
+
+    if(!_pubring_changed && deferred_keyring != nullptr && deferred_append != nullptr && discSpaceOk())
+    {
+        const bool new_keys = locked_serialiseNewKeys(*deferred_keyring) && !deferred_keyring->empty() ;
+        _probe_pubring_serialise_ms = pgpSyncProbeMs(t_probe,std::chrono::steady_clock::now()) ;
+
+        if(new_keys)
+        {
+            *deferred_append = true ;
+            return true ;
+        }
+        deferred_keyring->clear() ;
     }
 
     // Now check if the pubring was locally modified, which needs saving it again
-    if(_pubring_changed && RsDiscSpace::checkForDiscSpace(RS_PGP_DIRECTORY))
+    if(_pubring_changed && discSpaceOk())
     {
+        t_probe = std::chrono::steady_clock::now() ;
+        const bool whole = deferred_keyring != nullptr && locked_serialiseKeyring(false,*deferred_keyring) && !deferred_keyring->empty() ;
+        _probe_pubring_serialise_ms += pgpSyncProbeMs(t_probe,std::chrono::steady_clock::now()) ;
+
+        if(whole)
+        {
+            // The caller writes the file, and sets _pubring_last_update_time when it is done.
+            _pubring_changed = false ;
+            return true ;
+        }
+        if(deferred_keyring != nullptr)
+            deferred_keyring->clear() ;
+
         std::string tmp_keyring_file = _pubring_path + ".tmp" ;
 
 #ifdef DEBUG_PGPHANDLER
@@ -482,7 +809,7 @@ bool PGPHandler::locked_syncPublicKeyring()
             RsErr() << "Cannot write public keyring tmp file. Disk full? Disk quota exceeded?" ;
             return false ;
         }
-        if(!RsDirUtil::renameFile(tmp_keyring_file,_pubring_path))
+        if(!replaceFileKeepingBackup(tmp_keyring_file,_pubring_path))
         {
             RsErr() << "Cannot rename tmp pubring file " << tmp_keyring_file << " into actual pubring file " << _pubring_path << ". Check writing permissions?!?" ;
             return false ;
