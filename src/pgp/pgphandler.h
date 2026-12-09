@@ -22,6 +22,7 @@
 #pragma once
 
 #include <stdint.h>
+#include <atomic>
 #include <string>
 #include <list>
 #include <map>
@@ -204,12 +205,45 @@ public:
         virtual bool locked_updateKeyringFromDisk(bool secret,const std::string& path) =0;
         virtual bool locked_writeKeyringToDisk(bool secret,const std::string& path) =0;
 
+        // Serialises the keyring to memory, so that the file can be written without the mutex. A handler that
+        // cannot do it returns false, and the keyring is written by locked_writeKeyringToDisk() as before.
+        virtual bool locked_serialiseKeyring(bool /*secret*/,std::string& /*data*/) { return false; }
+
+        // Serialises only the public keys added to the keyring since it was last saved, when nothing else
+        // changed in it. The caller appends them to the keyring file: a keyring file is the plain sequence of
+        // its keys, and serialising the whole keyring (megabytes, more than a second under the mutex) for each
+        // new key made every reader of the keyring wait. Returns false when there is nothing to append, or
+        // when the handler cannot do it: the keyring is then saved whole, if it changed.
+        virtual bool locked_serialiseNewKeys(std::string& /*data*/) { return false; }
+
+        // True when locked_serialiseNewKeys() has keys to add to the keyring file.
+        virtual bool locked_hasNewKeys() const { return false; }
+
+        // True when syncDatabase() has something to read from disk or to write: a keyring or trust database
+        // changed in memory, new keys, or a file changed on disk (or that cannot be read) since it was last read.
+        bool locked_syncNeeded() const;
+
+        // Reads and parses a public keyring file changed on disk, without pgphandlerMtx, and keeps it for the
+        // next locked_updateKeyringFromDisk() of that file, which then imports only its new and changed keys.
+        // file_time is the modification time of the file, read before. A handler that cannot do it does
+        // nothing: the file is then read whole under the mutex.
+        virtual void preloadPublicKeyring(const std::string& /*path*/,rstime_t /*file_time*/) {}
+
+        // Modification time of a file. False when the file cannot be read.
+        static bool fileModificationTime(const std::string& path,rstime_t& time);
+
         void locked_updateOwnSignatureFlag(PGPCertificateInfo&, const RsPgpId&, PGPCertificateInfo&, const RsPgpId&) ;
 
-        bool locked_syncPublicKeyring();
+        // When deferred_keyring is given and the handler can serialise the keyring, a keyring that needs saving
+        // is not written: its data is returned, for the caller to write once pgphandlerMtx is released.
+        // disc_space_ok is the free space answer, asked by the caller before it took pgphandlerMtx; without it
+        // the free space is asked here, when there is something to write.
+        bool locked_syncPublicKeyring(std::string *deferred_keyring = nullptr,bool *deferred_append = nullptr,const bool *disc_space_ok = nullptr);
         void locked_readPrivateTrustDatabase() ;
 		bool locked_writePrivateTrustDatabase() ;
-        bool locked_syncTrustDatabase() ;
+		void locked_serialiseTrustDatabase(std::string& data) const ;
+		bool writeTrustDatabaseFile(const std::string& data) const ;	// no mutex needed: the caller holds the PGP directory lock
+        bool locked_syncTrustDatabase(std::string *deferred_trustdb = nullptr, bool *deferred_write = nullptr) ;
 
         static bool extract_name_and_comment(const char *uid,std::string& name,std::string& comment,std::string& email);
 
@@ -225,10 +259,10 @@ public:
 		const std::string _trustdb_path ;
 		const std::string _pgp_lock_filename ;
 
-		bool _pubring_changed ;
+		std::atomic<bool> _pubring_changed ;		// atomic: syncDatabase() sets it again without the mutex if the write fails
 		mutable bool _trustdb_changed ;
 
-		rstime_t _pubring_last_update_time ;
+		std::atomic<rstime_t> _pubring_last_update_time ;	// atomic: syncDatabase() sets it without the mutex after the write
 		rstime_t _secring_last_update_time ;
 		rstime_t _trustdb_last_update_time ;
 
