@@ -668,9 +668,12 @@ void p3MobileLink::setPlatformHooks( std::function<void(bool)> sleepAllowedChang
 	sWakeUp = std::move(wakeUp);
 }
 
-void p3MobileLink::noteIncoming(const RsPeerId& /*peer*/)
+void p3MobileLink::noteIncoming(uint16_t service, uint8_t subtype)
 {
 	if(!mSleepAllowed) return;
+
+	if(service == static_cast<uint16_t>(RsServiceType::MOBILE_LINK) &&
+	   subtype == RS_PKT_SUBTYPE_MOBILE_LINK_PONG) return;
 
 	rstime_t now = time(nullptr);
 	rstime_t last = mLastWakeUp;
