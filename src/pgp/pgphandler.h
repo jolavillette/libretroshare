@@ -263,6 +263,11 @@ public:
 		mutable bool _trustdb_changed ;
 
 		std::atomic<rstime_t> _pubring_last_update_time ;	// atomic: syncDatabase() sets it without the mutex after the write
+
+		// PGP-SYNC probe: how long the steps of the last locked_syncPublicKeyring() took (under the mutex).
+		long _probe_pubring_stat_ms = 0 ;
+		long _probe_pubring_reload_ms = 0 ;
+		long _probe_pubring_serialise_ms = 0 ;
 		rstime_t _secring_last_update_time ;
 		rstime_t _trustdb_last_update_time ;
 
