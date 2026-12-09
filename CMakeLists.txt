@@ -466,6 +466,11 @@ if(RS_GXSTHEWIRE)
 	target_compile_definitions(${PROJECT_NAME} PUBLIC RS_USE_WIRE)
 endif(RS_GXSTHEWIRE)
 
+# The combo branches are written for master, whose version macros
+# (RS_HUMAN_READABLE_VERSION, RS_SHARED_VERSION, RS_VERSION_AT_LEAST, ...) the
+# new rsversion.h only keeps under this switch.
+target_compile_definitions(${PROJECT_NAME} PUBLIC RS_DEPRECATED_VERSION_MACROS)
+
 if(RS_FORUM_CONTENT_SEARCH)
 	target_compile_definitions(${PROJECT_NAME} PUBLIC RS_FORUM_CONTENT_SEARCH)
 endif(RS_FORUM_CONTENT_SEARCH)
