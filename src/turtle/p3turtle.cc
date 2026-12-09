@@ -102,13 +102,9 @@ static const uint32_t MAX_ALLOWED_SR_IN_CACHE                  = 120 ; /// maxim
 static const uint32_t TURTLE_SEARCH_RESULT_MAX_HITS_FILES      =5000 ; /// maximum number of search results forwarded back to the source.
 static const uint32_t TURTLE_SEARCH_RESULT_MAX_HITS_DEFAULT    = 100 ; /// default maximum number of search results forwarded back source.
 
-static const float depth_peer_probability[7] = { 1.0f,0.99f,0.9f,0.7f,0.6f,0.5,0.4f } ;
-
-static const int TUNNEL_REQUEST_PACKET_SIZE            =  50 ;
-static const int MAX_TR_FORWARD_PER_SEC                =  20 ;
-static const int MAX_TR_FORWARD_PER_SEC_UPPER_LIMIT    = 100 ;
-static const int MAX_TR_FORWARD_PER_SEC_LOWER_LIMIT    =  10 ;
-static const int DISTANCE_SQUEEZING_POWER              =   8 ;
+static const int MAX_TR_FORWARD_PER_SEC                =   20 ; /// tunnel requests of other nodes relayed to each friend, per second.
+static const int MAX_TR_FORWARD_PER_SEC_UPPER_LIMIT    = 1000 ;
+static const int MAX_TR_FORWARD_PER_SEC_LOWER_LIMIT    =    1 ;
 static const rstime_t TURTLE_ROUTING_ANOMALY_REPORT_PERIOD =  60 ; /// period of the aggregated routing anomaly report
 
 #define HEX_PRINT(a) std::hex << a << std::dec
@@ -254,6 +250,13 @@ int p3turtle::tick()
 			//
 			_traffic_info = _traffic_info*0.9 + _traffic_info_buffer* (0.1 / (float)TIME_BETWEEN_TUNNEL_MANAGEMENT_CALLS) ;
 			_traffic_info_buffer.reset() ;
+
+			// Same smoothing for the tunnel requests of other nodes, per depth: the relay budget follows it.
+			for(int i=0;i<=TR_RELAY_MAX_DEPTH;++i)
+			{
+				_tr_received[i] = _tr_received[i]*0.9 + _tr_received_buffer[i] * (0.1 / (float)TIME_BETWEEN_TUNNEL_MANAGEMENT_CALLS) ;
+				_tr_received_buffer[i] = 0.0f ;
+			}
 		}
 	}
 
@@ -765,7 +768,7 @@ bool p3turtle::saveList(bool& cleanup, std::list<RsItem*>& lst)
 
 	RsConfigKeyValueSet *vitem = new RsConfigKeyValueSet ;
 	RsTlvKeyValue kv;
-	kv.key = "TURTLE_CONFIG_MAX_TR_RATE" ;
+	kv.key = "TURTLE_CONFIG_MAX_TR_RATE_PER_FRIEND" ;
 	rs_sprintf(kv.value, "%g", _max_tr_up_rate);
 	vitem->tlvkvs.pairs.push_back(kv) ;
 
@@ -801,7 +804,7 @@ bool p3turtle::loadList(std::list<RsItem*>& load)
 		if(vitem != NULL)
 			for(std::list<RsTlvKeyValue>::const_iterator kit = vitem->tlvkvs.pairs.begin(); kit != vitem->tlvkvs.pairs.end(); ++kit)
 			{
-				if(kit->key == "TURTLE_CONFIG_MAX_TR_RATE")
+				if(kit->key == "TURTLE_CONFIG_MAX_TR_RATE_PER_FRIEND")
 				{
 					int val ;
 					if (sscanf(kit->value.c_str(), "%d", &val) == 1)
@@ -1956,19 +1959,12 @@ void p3turtle::handleTunnelRequest(RsTurtleOpenTunnelItem *item)
 	std::cerr << " new=" << item->partial_tunnel_id << std::dec << std::endl;
 #endif
 
-	// TR forwarding. We must pay attention not to flood the network. The policy is to force a statistical behavior
-	// according to the followin grules:
-	// 	- below a number of tunnel request forwards per second MAX_TR_FORWARD_PER_SEC, we keep the traffic
-	// 	- if we get close to that limit, we drop long tunnels first with a probability that is larger for long tunnels
+	// TR forwarding. Our own requests go to every friend. The requests of other nodes are relayed within a budget:
+	// each friend gets at most _max_tr_up_rate of them per second, so the total we send grows with the number of
+	// friends. When more requests come in than the budget allows, the deepest ones are the first not to be relayed:
+	// see locked_tunnelRequestRelayProbability().
 	//
-	// Variables involved:
-	// 	distance_to_maximum	: in [0,inf] is the proportion of the current up TR speed with respect to the maximum allowed speed. This is estimated
-	// 				  as an average between the average number of TR over the 60 last seconds and the current TR up speed.
-	// 	corrected_distance 	: in [0,inf] is a squeezed version of distance: small values become very small and large values become very large.
-	// 	depth_peer_probability	: basic probability of forwarding when the speed limit is reached.
-	// 	forward_probability	: final probability of forwarding the packet, per peer.
-	//
-	// When the number of peers increases, the speed limit is reached faster, but the behavior per peer is the same.
+	// 	forward_probability	: probability of relaying the request, per peer.
 	//
 
 	float forward_probability ;
@@ -1977,11 +1973,19 @@ void p3turtle::handleTunnelRequest(RsTurtleOpenTunnelItem *item)
 	{
 		RsStackMutex stack(mTurtleMtx); /********** STACK LOCKED MTX ******/
 
-		float distance_to_maximum	= std::min(100.0f,_traffic_info.tr_up_Bps/(float)(TUNNEL_REQUEST_PACKET_SIZE*_max_tr_up_rate)) ;
-		float corrected_distance 	= pow(distance_to_maximum,DISTANCE_SQUEEZING_POWER) ;
-		forward_probability	= pow(depth_peer_probability[std::min((uint16_t)6,item->depth)],corrected_distance) ;
+		if(item->PeerId() == _own_id)
+			forward_probability = 1.0f ;
+		else
+		{
+			const uint16_t depth = std::min((uint16_t)TR_RELAY_MAX_DEPTH,item->depth) ;
+
+			if(item->depth < TURTLE_MAX_SEARCH_DEPTH || random_bypass)
+				_tr_received_buffer[depth] += 1.0f ;
+
+			forward_probability = locked_tunnelRequestRelayProbability(depth) ;
+		}
 #ifdef P3TURTLE_DEBUG
-		std::cerr << "Forwarding probability: depth=" << item->depth << ", distance to max speed=" << distance_to_maximum << ", corrected=" << corrected_distance << ", prob.=" << forward_probability << std::endl;
+		std::cerr << "Forwarding probability: depth=" << item->depth << ", prob.=" << forward_probability << std::endl;
 #endif
 	}
 
@@ -2002,20 +2006,6 @@ void p3turtle::handleTunnelRequest(RsTurtleOpenTunnelItem *item)
 //			}
 //			else
 //				++it ;
-
-		int nb_online_ids = onlineIds.size() ;
-
-		if(forward_probability * nb_online_ids < 1.0f && nb_online_ids > 0)
-		{
-			forward_probability = 1.0f / nb_online_ids ;
-
-			// Setting forward_probability to 1/nb_online_ids forces at most one TR up per TR dn. But if we are overflooded by
-			// TR dn, we still need to control them to avoid flooding the pqiHandler outqueue. So we additionally moderate the
-			// forward probability so as to reduct the output rate accordingly.
-			//
-			if(_traffic_info.tr_dn_Bps / (float)TUNNEL_REQUEST_PACKET_SIZE > _max_tr_up_rate)
-				forward_probability *= _max_tr_up_rate*TUNNEL_REQUEST_PACKET_SIZE / (float)_traffic_info.tr_dn_Bps ;
-		}
 
 #ifdef P3TURTLE_DEBUG
 		std::cerr << "  Forwarding tunnel request: Looking for online peers" << std::endl ;
@@ -2569,29 +2559,58 @@ void p3turtle::getTrafficStatistics(TurtleTrafficStatisticsInfo& info) const
 	RsStackMutex stack(mTurtleMtx); /********** STACK LOCKED MTX ******/
 	info = _traffic_info ;
 
-	float distance_to_maximum	= std::min(100.0f,info.tr_up_Bps/(float)(TUNNEL_REQUEST_PACKET_SIZE*_max_tr_up_rate)) ;
-	info.forward_probabilities.clear() ;
-
+	// Friends that get the tunnel requests we relay: the connected ones, slow links excepted.
 	std::set<RsPeerId> onlineIds ;
 	mServiceControl->getPeersConnected(_service_type, onlineIds);
 
-	int nb_online_ids = onlineIds.size() ;
+	uint32_t nb_relay_friends = 0 ;
 
-	for(int i=0;i<=6;++i)
+	for(std::set<RsPeerId>::const_iterator it(onlineIds.begin());it!=onlineIds.end();++it)
 	{
-		float corrected_distance 	= pow(distance_to_maximum,DISTANCE_SQUEEZING_POWER) ;
-		float forward_probability	= pow(depth_peer_probability[i],corrected_distance) ;
+		uint32_t linkType = mLinkMgr->getLinkType(*it);
 
-		if(forward_probability * nb_online_ids < 1.0f && nb_online_ids > 0)
-		{
-			forward_probability = 1.0f / nb_online_ids ;
+		if (!((linkType & RS_NET_CONN_SPEED_TRICKLE) || (linkType & RS_NET_CONN_SPEED_LOW)))
+			++nb_relay_friends ;
+	}
 
-			if(_traffic_info.tr_dn_Bps / (float)TUNNEL_REQUEST_PACKET_SIZE > _max_tr_up_rate)
-				forward_probability *= _max_tr_up_rate*TUNNEL_REQUEST_PACKET_SIZE / (float)_traffic_info.tr_dn_Bps ;
-		}
+	info.forward_probabilities.clear() ;
+
+	float received = 0.0f ;
+	float relayed = 0.0f ;
+
+	for(int i=0;i<=TR_RELAY_MAX_DEPTH;++i)
+	{
+		const float forward_probability = locked_tunnelRequestRelayProbability(i) ;
+
+		received += _tr_received[i] ;
+		relayed  += _tr_received[i] * forward_probability ;
 
 		info.forward_probabilities.push_back(forward_probability) ;
 	}
+
+	info.tr_relay_budget     = _max_tr_up_rate * nb_relay_friends ;
+	info.tr_received         = received ;
+	info.tr_relayed_fraction = (received > 0.0f)? (relayed/received) : 1.0f ;
+}
+
+/// Probability of relaying to a friend a tunnel request of another node, of the given depth (0 to TR_RELAY_MAX_DEPTH).
+/// Each friend may get _max_tr_up_rate relayed requests per second. The requests that come in are served from the
+/// shallowest depth on: a depth that fits in what is left of the budget is relayed in full, the first one that does
+/// not gets what is left, the deeper ones nothing.
+float p3turtle::locked_tunnelRequestRelayProbability(uint16_t depth) const
+{
+	float budget = _max_tr_up_rate ;
+
+	for(uint16_t i=0;i<depth;++i)
+		budget -= _tr_received[i] ;
+
+	if(budget <= 0.0f)
+		return 0.0f ;
+
+	if(_tr_received[depth] <= budget)
+		return 1.0f ;
+
+	return budget / _tr_received[depth] ;
 }
 
 std::string p3turtle::getPeerNameForVirtualPeerId(const RsPeerId& virtual_peer_id)
