@@ -145,6 +145,13 @@ RetroShareServiceAndroid::getAndroidContext(JNIEnv& env)
 	return static_cast<jni::jint>(rsMobileLink->getKeepAliveInterval());
 }
 
+/*static*/ void RetroShareServiceAndroid::mobileLinkSetKeepAliveInterval(
+        JNIEnv&, jni::Class<RetroShareServiceAndroid>&, jni::jint seconds )
+{
+	if(!rsMobileLink || seconds <= 0) return;
+	rsMobileLink->setKeepAliveInterval(static_cast<uint32_t>(seconds));
+}
+
 /*static*/ void RetroShareServiceAndroid::registerMobileLinkHooks()
 {
 	// Called on libretroshare's threads: each call attaches the thread to the
