@@ -104,8 +104,16 @@ option(
 	OFF )
 
 option(
-	RS_FORUM_DEEP_INDEX
-	"Xapian based full text index and search of GXS forums"
+	RS_VOIP
+	"Build the VOIP service: audio and video calls with friend nodes and \
+	distant chat correspondents. The front end does the capture and the codecs"
+	OFF )
+
+cmake_dependent_option(
+	RS_FORUM_CONTENT_SEARCH
+	"Full text search of the content of the forum posts (SQLite FTS4 index)"
+	ON
+	"NOT RS_ANDROID"
 	OFF )
 
 option(
@@ -220,6 +228,21 @@ option(
 	"Generate split debug symbols, useful for debugabble release builds"
 	OFF )
 
+# Auto-login stores the node password in the system keyring: libsecret on
+# Linux, the Keychain on macOS, DPAPI on Windows. None of them on mobile.
+if( NOT RS_ANDROID AND NOT IOS AND
+    ( CMAKE_SYSTEM_NAME STREQUAL "Linux" OR
+      CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR WIN32 ) )
+	set(RS_AUTOLOGIN_DEFAULT ON)
+else()
+	set(RS_AUTOLOGIN_DEFAULT OFF)
+endif()
+option(
+	RS_AUTOLOGIN
+	"Let the user store the node password in the system keyring to log in \
+	 without typing it (Remember Password). Needs libsecret-1 on Linux"
+	${RS_AUTOLOGIN_DEFAULT} )
+
 option(
 	RS_CPPTRACE_STACKTRACE
 	"Use Jeremy Rifkin Cpptrace library to print stacktrace instead of \
@@ -292,9 +315,22 @@ endif()
 if(DEFINED RS_VERSION_SUFFIX AND NOT (RS_VERSION_SUFFIX STREQUAL ""))
 	set(PROJECT_VERSION_FULL "${PROJECT_VERSION}-${RS_VERSION_SUFFIX}")
 else()
-	include(GetGitRevisionDescription)
-	git_describe_working_tree(PROJECT_VERSION_FULL --dirty --match "v*.*.*")
-	if(PROJECT_VERSION_FULL AND EXISTS ${PROJECT_SOURCE_DIR}/.git)
+	# A source tarball made from the RetroShare super-project carries the output
+	# of `git describe --tags --long --match v*.*.*` in a Source_Version file next
+	# to this CMakeLists.txt (master, libretroshare#385). When the file exists it
+	# is the truth: read it before asking git, because the tarball may be
+	# unpacked inside another git repository whose tags do not describe
+	# libretroshare (git-buildpackage).
+	set(rs_version_file "${PROJECT_SOURCE_DIR}/Source_Version")
+	if(EXISTS "${rs_version_file}")
+		file(READ "${rs_version_file}" PROJECT_VERSION_FULL)
+		string(STRIP "${PROJECT_VERSION_FULL}" PROJECT_VERSION_FULL)
+	else()
+		include(GetGitRevisionDescription)
+		git_describe_working_tree(PROJECT_VERSION_FULL --dirty --match "v*.*.*")
+	endif()
+	if(PROJECT_VERSION_FULL AND
+	   (EXISTS "${rs_version_file}" OR EXISTS ${PROJECT_SOURCE_DIR}/.git))
 		string(SUBSTRING ${PROJECT_VERSION_FULL} 1 -1 PROJECT_VERSION_FULL)
 		string(FIND ${PROJECT_VERSION_FULL}- ${PROJECT_VERSION}- pos)
 		if(NOT pos EQUAL 0)
@@ -306,7 +342,10 @@ else()
 			string(PREPEND PROJECT_VERSION_FULL *)
 		endif()
 	else()
-		set(PROJECT_VERSION_FULL "${PROJECT_VERSION}-unknown")
+		# Neither git nor Source_Version (an export by git archive, as the iOS
+		# and Android source exports are): the declared version, without a
+		# suffix, as combo's fix/version-honest-fallback reports it.
+		set(PROJECT_VERSION_FULL "${PROJECT_VERSION}")
 	endif()
 	if(VERSION_${BUILD_TYPE_UPPER})
 		string(APPEND PROJECT_VERSION_FULL "-${VERSION_${BUILD_TYPE_UPPER}}")
@@ -427,12 +466,15 @@ if(RS_GXSTHEWIRE)
 	target_compile_definitions(${PROJECT_NAME} PUBLIC RS_USE_WIRE)
 endif(RS_GXSTHEWIRE)
 
-if(RS_FORUM_DEEP_INDEX)
-	find_package(Xapian REQUIRED)
+if(RS_FORUM_CONTENT_SEARCH)
+	target_compile_definitions(${PROJECT_NAME} PUBLIC RS_FORUM_CONTENT_SEARCH)
+endif(RS_FORUM_CONTENT_SEARCH)
 
-	target_link_libraries(${PROJECT_NAME} PRIVATE ${XAPIAN_LIBRARIES})
-	target_compile_definitions(${PROJECT_NAME} PUBLIC RS_DEEP_FORUMS_INDEX)
-endif(RS_FORUM_DEEP_INDEX)
+# PUBLIC: front ends that link libretroshare see whether it carries the VOIP
+# service (rsVoip).
+if(RS_VOIP)
+	target_compile_definitions(${PROJECT_NAME} PUBLIC RS_VOIP)
+endif(RS_VOIP)
 
 if(RS_GXS_SEND_ALL)
 	target_compile_definitions(
@@ -585,6 +627,49 @@ if(RS_CPPTRACE_STACKTRACE)
 	target_link_libraries(${PROJECT_NAME} PRIVATE cpptrace::cpptrace)
 	target_compile_definitions(${PROJECT_NAME} PRIVATE RS_JEREMY_RIFKIN_CPPTRACE)
 endif(RS_CPPTRACE_STACKTRACE)
+
+################################################################################
+### OpenMP
+
+# The GXS message deserialisation in RsGenExchange::getMsgData() is an OpenMP
+# loop. Without the compiler flag the pragma is ignored and the loop runs
+# serially, so link OpenMP when the toolchain provides it. Not on Android: the
+# NDK's libomp would have to be shipped in the APK. RS_ANDROID, not ANDROID:
+# the Android toolchain script configures without the NDK toolchain file, so
+# CMake never sets ANDROID there.
+if(NOT RS_ANDROID)
+	find_package(OpenMP)
+	if(OpenMP_CXX_FOUND)
+		target_link_libraries(${PROJECT_NAME} PRIVATE OpenMP::OpenMP_CXX)
+	endif(OpenMP_CXX_FOUND)
+endif(NOT RS_ANDROID)
+
+################################################################################
+### Auto-login
+
+if(RS_AUTOLOGIN)
+	# PUBLIC: the GUI and the service show their auto-login options with it
+	target_compile_definitions(${PROJECT_NAME} PUBLIC RS_AUTOLOGIN)
+
+	if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+		find_package(PkgConfig REQUIRED)
+		pkg_check_modules(LIBSECRET IMPORTED_TARGET libsecret-1)
+		if(NOT LIBSECRET_FOUND)
+			message(FATAL_ERROR
+				"RS_AUTOLOGIN needs libsecret-1 (Debian/Ubuntu: libsecret-1-dev, "
+				"Fedora: libsecret-devel, Arch: libsecret). Install it, or "
+				"configure with -DRS_AUTOLOGIN=OFF to build without auto-login." )
+		endif()
+		target_link_libraries(${PROJECT_NAME} PRIVATE PkgConfig::LIBSECRET)
+		target_compile_definitions(${PROJECT_NAME} PRIVATE HAS_LIBSECRET)
+	elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+		target_link_libraries(
+			${PROJECT_NAME} PRIVATE
+			"-framework Security" "-framework CoreFoundation" )
+	elseif(WIN32)
+		target_link_libraries(${PROJECT_NAME} PRIVATE crypt32)
+	endif()
+endif(RS_AUTOLOGIN)
 
 ################################################################################
 ### Platforms
