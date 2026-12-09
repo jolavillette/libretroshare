@@ -24,6 +24,19 @@
 #include <sstream>
 #include <iostream>
 #include <iomanip>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#ifndef WINDOWS_SYS
+#include <pthread.h>
+#include <time.h>
+#include <sys/resource.h>
+#endif
+#if defined(__linux__)
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -902,8 +915,269 @@ bool RNPPGPHandler::exportGPGKeyPairToString( std::string& /* data */, const RsP
 #endif
 }
 
+// Probe (debug only): how long each step of reading the key out of a
+// certificate takes, logged when the whole takes CERT_PARSE_PROBE_MS or more.
+// A chat message with a certificate link waited 145 to 643 ms in it on the GUI
+// thread with a few ms of CPU. The object is declared first in
+// getGPGDetailsFromBinaryBlock(), so that its destructor runs once the RNP
+// objects are freed and the kept context is emptied and given back, and times
+// that cleanup too. The first step takes the context: the kept one (try-lock),
+// or one made for this read when another thread holds the kept one. Each step
+// gives the CPU time of the thread (on Windows in clock ticks of about 15.6 ms)
+// and, on Linux and macOS, the hard page faults (of the thread on Linux, of the
+// process on macOS), to tell a wait for the disk or for a processor from work.
+namespace {
+static const double CERT_PARSE_PROBE_MS = 50.0 ;
+
+class CertParsePgpProbe
+{
+public:
+	typedef std::chrono::steady_clock Clock ;
+
+	struct Sample
+	{
+		Clock::time_point t ;
+		double cpuMs = 0 ;
+		long hardFaults = -1 ;
+		bool taken = false ;
+	};
+
+	explicit CertParsePgpProbe(size_t bytes) : mBytes(bytes), mStart(sample()) {}
+
+	void contextReady(bool kept) { mContext = sample() ; mKept = kept ; }
+	void inputOpened()    { mInput = sample() ; }
+	void contextEmptied() { mEmptied = sample() ; }
+	void keysLoaded()     { mLoaded = sample() ; }
+	void detailsRead()    { mDetails = sample() ; }
+
+	~CertParsePgpProbe()
+	{
+		const Sample end = sample() ;
+
+		if(ms(mStart.t,end.t) < CERT_PARSE_PROBE_MS)
+			return ;
+
+		Sample last = mStart ;
+		std::ostringstream out ;
+		out << std::fixed << std::setprecision(2) ;
+		out << "CERT-PARSE pgp block: " << ms(mStart.t,end.t) << " ms" ;
+		costs(out,mStart,end) ;
+		out << " for a key of " << mBytes << " bytes" ;
+#if (defined(__linux__) && !defined(__ANDROID__)) || defined(__APPLE__)
+		char name[64] = "" ;
+		if(pthread_getname_np(pthread_self(),name,sizeof(name)) == 0 && name[0])
+			out << " on thread " << name ;
+#endif
+		out << ": " ;
+		step(out,mKept ? "kept context" : "own context",mContext,last) ;
+		step(out,", input",mInput,last) ;
+		step(out,", context emptied",mEmptied,last) ;
+		step(out,", load keys",mLoaded,last) ;
+		step(out,", key id, uid and signatures",mDetails,last) ;
+		out << ", cleanup " << ms(last.t,end.t) << " ms" ;
+		costs(out,last,end) ;
+		RsWarn() << out.str() ;
+	}
+
+private:
+	static Sample sample()
+	{
+		Sample s ;
+		s.t = Clock::now() ;
+		s.taken = true ;
+#ifdef WINDOWS_SYS
+		FILETIME creation, exitTime, kernel, user ;
+		if(GetThreadTimes(GetCurrentThread(),&creation,&exitTime,&kernel,&user))
+		{
+			ULARGE_INTEGER k, u ;
+			k.LowPart = kernel.dwLowDateTime ; k.HighPart = kernel.dwHighDateTime ;
+			u.LowPart = user.dwLowDateTime ;   u.HighPart = user.dwHighDateTime ;
+			s.cpuMs = (k.QuadPart + u.QuadPart) / 1e4 ;
+		}
+#else
+		struct timespec ts ;
+		if(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&ts) == 0)
+			s.cpuMs = ts.tv_sec * 1e3 + ts.tv_nsec / 1e6 ;
+
+		struct rusage ru ;
+#ifdef RUSAGE_THREAD
+		if(getrusage(RUSAGE_THREAD,&ru) == 0)
+#else
+		if(getrusage(RUSAGE_SELF,&ru) == 0)
+#endif
+			s.hardFaults = ru.ru_majflt ;
+#endif
+		return s ;
+	}
+	static double ms(Clock::time_point from,Clock::time_point to)
+	{
+		return std::chrono::duration<double,std::milli>(to - from).count() ;
+	}
+	static void costs(std::ostringstream& out,const Sample& from,const Sample& to)
+	{
+		out << " (cpu " << to.cpuMs - from.cpuMs ;
+		if(from.hardFaults >= 0 && to.hardFaults >= 0)
+			out << ", hard faults " << to.hardFaults - from.hardFaults ;
+		out << ")" ;
+	}
+	static void step(std::ostringstream& out,const char *name,const Sample& s,Sample& last)
+	{
+		if(!s.taken)
+		{
+			out << name << " not reached" ;
+			return ;
+		}
+		out << name << " " << ms(last.t,s.t) << " ms" ;
+		costs(out,last,s) ;
+		last = s ;
+	}
+
+	size_t mBytes ;
+	bool mKept = false ;
+	Sample mStart, mContext, mInput, mEmptied, mLoaded, mDetails ;
+};
+
+/* Probe (debug only): the step of a key read open now, for the stall watchdog
+ * of the GUI, which takes the stack of the main thread while it waits in it
+ * (rs_gui_region_current() and rs_gui_region_wait() below). One slot: the
+ * first thread to enter holds it until it leaves, a region entered meanwhile
+ * by another thread is not shown. Only the holder writes; the slot is a
+ * seqlock, its sequence number is odd while it is written, and changes at each
+ * enter and leave. */
+struct GuiRegionSlot
+{
+	std::atomic<uint64_t> thread {0};          ///< native id of the holder, 0: free
+	std::atomic<uint64_t> seq {0};
+	std::atomic<const char*> name {nullptr};   ///< a string literal
+	std::atomic<int64_t> startNs {0};          ///< steady clock; 0: no region open
+
+	std::mutex wakeMtx;
+	std::condition_variable wake;
+	uint64_t enters = 0;                       ///< under wakeMtx
+};
+
+GuiRegionSlot& guiRegionSlot()
+{
+	static GuiRegionSlot slot ;
+	return slot ;
+}
+
+int64_t guiRegionNowNs()
+{
+	return std::chrono::duration_cast<std::chrono::nanoseconds>(
+	            std::chrono::steady_clock::now().time_since_epoch() ).count() ;
+}
+
+uint64_t guiRegionThreadId()
+{
+#ifdef WINDOWS_SYS
+	return GetCurrentThreadId() ;
+#elif defined(__linux__)
+	return static_cast<uint64_t>(syscall(SYS_gettid)) ;
+#elif defined(__APPLE__)
+	uint64_t id = 0 ;
+	pthread_threadid_np(nullptr,&id) ;
+	return id ;
+#else
+	return (uint64_t)(uintptr_t) pthread_self() ;
+#endif
+}
+
+class GuiRegion
+{
+public:
+	explicit GuiRegion(const char *name) : mSlot(guiRegionSlot())
+	{
+		uint64_t none = 0 ;
+		mHeld = mSlot.thread.compare_exchange_strong(none,guiRegionThreadId()) ;
+		if(!mHeld)
+			return ;
+
+		write(name,guiRegionNowNs()) ;
+		{
+			std::lock_guard<std::mutex> lock(mSlot.wakeMtx) ;
+			++mSlot.enters ;
+		}
+		mSlot.wake.notify_all() ;
+	}
+
+	~GuiRegion()
+	{
+		if(!mHeld)
+			return ;
+
+		write(nullptr,0) ;
+		mSlot.thread.store(0,std::memory_order_release) ;
+	}
+
+private:
+	void write(const char *name,int64_t startNs)
+	{
+		const uint64_t seq = mSlot.seq.load(std::memory_order_relaxed) ;
+		mSlot.seq.store(seq + 1,std::memory_order_relaxed) ;
+		std::atomic_thread_fence(std::memory_order_release) ;
+		mSlot.name.store(name,std::memory_order_relaxed) ;
+		mSlot.startNs.store(startNs,std::memory_order_relaxed) ;
+		mSlot.seq.store(seq + 2,std::memory_order_release) ;
+	}
+
+	GuiRegionSlot& mSlot ;
+	bool mHeld = false ;
+};
+}
+
+/** For the stall watchdog of the GUI, a probe, not an API: the step of a key
+ * read open now. Returns 1 and fills @p name (a string literal), @p thread
+ * (Windows thread id, Linux tid, macOS thread id), @p ageNs and @p seq (the
+ * same for the whole region, another one for the next) when one is open, else
+ * 0. Plain C, so that a caller can look it up at run time and do without it in
+ * a build that lacks it. */
+extern "C"
+#if defined(__GNUC__) && !defined(_WIN32)
+__attribute__((visibility("default")))
+#endif
+int rs_gui_region_current(const char **name, uint64_t *thread, int64_t *ageNs, uint64_t *seq)
+{
+	GuiRegionSlot& slot(guiRegionSlot()) ;
+
+	const uint64_t s = slot.seq.load(std::memory_order_acquire) ;
+	if(s & 1)
+		return 0 ; // being written
+	const uint64_t holder = slot.thread.load(std::memory_order_relaxed) ;
+	const char *n = slot.name.load(std::memory_order_relaxed) ;
+	const int64_t start = slot.startNs.load(std::memory_order_relaxed) ;
+	std::atomic_thread_fence(std::memory_order_acquire) ;
+	if(slot.seq.load(std::memory_order_relaxed) != s || !start || !n || !holder)
+		return 0 ;
+
+	*name = n ;
+	*thread = holder ;
+	*ageNs = guiRegionNowNs() - start ;
+	*seq = s ;
+	return 1 ;
+}
+
+/** For the stall watchdog of the GUI, a probe, not an API: waits until a
+ * region is entered or @p timeoutMs ms have passed. Returns 1 when a region
+ * was entered, else 0. An entry just before the call is not seen: the caller
+ * looks with rs_gui_region_current() as well. */
+extern "C"
+#if defined(__GNUC__) && !defined(_WIN32)
+__attribute__((visibility("default")))
+#endif
+int rs_gui_region_wait(int timeoutMs)
+{
+	GuiRegionSlot& slot(guiRegionSlot()) ;
+	std::unique_lock<std::mutex> lock(slot.wakeMtx) ;
+	const uint64_t enters = slot.enters ;
+	return slot.wake.wait_for(lock,std::chrono::milliseconds(timeoutMs),
+	                          [&slot,enters]() { return slot.enters != enters ; }) ? 1 : 0 ;
+}
+
 bool RNPPGPHandler::getGPGDetailsFromBinaryBlock(const unsigned char *mem_block,size_t mem_size,RsPgpId& key_id, std::string& name, std::list<RsPgpId>& signers) const
 {
+    CertParsePgpProbe probe(mem_size);	// first, so that it is destroyed last
+
     // The kept context, unless another thread reads a key with it: then a context made for this read, so
     // that no thread waits for another one (the GUI thread for the keys of friends at start, for instance).
     std::unique_lock<std::mutex> lock(mParseFfi.mtx, std::try_to_lock);
@@ -920,6 +1194,7 @@ bool RNPPGPHandler::getGPGDetailsFromBinaryBlock(const unsigned char *mem_block,
         FFI_CREATE(own_ffi);
     }
     const rnp_ffi_t read_ffi = kept ? mParseFfi.ffi : own_ffi;
+    probe.contextReady(kept);
 
     if(read_ffi == nullptr)
     {
@@ -940,6 +1215,7 @@ bool RNPPGPHandler::getGPGDetailsFromBinaryBlock(const unsigned char *mem_block,
         RNP_INPUT_STRUCT(input); // do_copy=false still allocates the source and its 32 KB read buffer
         if(rnp_input_from_memory(&input,(uint8_t*)mem_block,mem_size,false) != RNP_SUCCESS)
             throw std::runtime_error("Cannot open supplied memory block. Memory access error.") ;
+        probe.inputOpened();
 
         rnp_ffi_t tmp_ffi = read_ffi;
         size_t left = 0;
@@ -947,9 +1223,16 @@ bool RNPPGPHandler::getGPGDetailsFromBinaryBlock(const unsigned char *mem_block,
         if(rnp_unload_keys(tmp_ffi, RNP_KEY_UNLOAD_PUBLIC | RNP_KEY_UNLOAD_SECRET) != RNP_SUCCESS
                 || rnp_get_public_key_count(tmp_ffi,&left) != RNP_SUCCESS || left != 0)
             throw std::runtime_error("Cannot empty the RNP context used to read keys.") ;
+        probe.contextEmptied();
 
-        if(rnp_load_keys(tmp_ffi, RNP_KEYSTORE_GPG, input, RNP_LOAD_SAVE_PUBLIC_KEYS) != RNP_SUCCESS)
+        rnp_result_t loaded;
+        {
+            GuiRegion region("rnp load keys");	// the GUI stall watchdog takes the stack of the main thread in it
+            loaded = rnp_load_keys(tmp_ffi, RNP_KEYSTORE_GPG, input, RNP_LOAD_SAVE_PUBLIC_KEYS);
+        }
+        if(loaded != RNP_SUCCESS)
             throw std::runtime_error("Cannot interpret supplied memory block as public key.") ;
+        probe.keysLoaded();
 
         size_t pub_count;
         rnp_get_public_key_count(tmp_ffi,&pub_count);
@@ -1002,6 +1285,7 @@ bool RNPPGPHandler::getGPGDetailsFromBinaryBlock(const unsigned char *mem_block,
 
             signers.push_back(RsPgpId(suid));
         }
+        probe.detailsRead();
         return true;
     }
     catch(std::exception& e)
