@@ -61,7 +61,7 @@ p3GxsForums::p3GxsForums( RsGeneralDataService *gds,
     mKnownForumsMutex("GXS forums known forums timestamp cache")
 #ifdef RS_FORUM_CONTENT_SEARCH
     , mContentIndex(ForumContentIndex::dbDefaultPath(), gds->getEncryptionKey()),
-    mReindexRunning(false), mReindexNotBefore(time(nullptr) + 30)
+    mReindexRunning(false), mReindexNotBefore(time(nullptr) + 300)
 #endif
 {
 	// Test Data disabled in Repo.
@@ -476,8 +476,10 @@ void	p3GxsForums::service_tick()
 #ifdef RS_FORUM_CONTENT_SEARCH
 	/* A new or upgraded index is filled once from the GXS database. Off this
 	 * thread: the blocking forum API used to read the posts waits for it.
-	 * Not right at startup, to stay out of the way of the initial loading,
-	 * and not more than every 10 minutes if it fails. */
+	 * Not before 5 minutes after this service was made, to stay out of the
+	 * way of the initial loading: a slow node is still starting minutes later,
+	 * and a re-index on its disk then held the GXS databases for a minute.
+	 * Not more than every 10 minutes if it fails. */
 	const rstime_t now = time(nullptr);
 	if(now >= mReindexNotBefore && mContentIndex.needsFullReindex())
 	{

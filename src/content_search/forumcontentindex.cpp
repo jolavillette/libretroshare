@@ -171,15 +171,18 @@ bool ForumContentIndex::exec(const char* sql)
 
 std::error_condition ForumContentIndex::openDatabase()
 {
-	mDb = std::make_unique<RetroDb>(
-	            mDbPath, RetroDb::OPEN_READWRITE_CREATE, mDbKey );
-	if(!mDb->isOpen())
+	auto open = [this]()
 	{
+		mDb = std::make_unique<RetroDb>(
+		            mDbPath, RetroDb::OPEN_READWRITE_CREATE, mDbKey );
+		if(mDb->isOpen()) return true;
+
 		RsErr() << "ForumContentIndex: cannot open " << mDbPath
 		        << ", forum content search disabled";
 		mDb.reset();
-		return std::errc::io_error;
-	}
+		return false;
+	};
+	if(!open()) return std::errc::io_error;
 
 	int version = -1;
 	{
@@ -194,6 +197,22 @@ std::error_condition ForumContentIndex::openDatabase()
 	{
 		RsInfo() << "ForumContentIndex: creating the forum index (schema "
 		         << version << " -> " << FORUM_INDEX_SCHEMA_VERSION << ")";
+
+		/* The index is filled again from the GXS database anyway, so a new
+		 * file replaces the old one. Dropping the old tables instead rewrites
+		 * the encrypted file page by page, and this runs on the startup path:
+		 * 66 s for 15000 posts. The DROPs below are left for a file that could
+		 * not be removed. */
+		mDb.reset();
+		namespace fs = std::filesystem;
+		std::error_code ec;
+		fs::remove(fs::u8path(mDbPath), ec);
+		if(ec)
+			RsWarn() << "ForumContentIndex: cannot remove " << mDbPath << ": "
+			         << ec.message() << ", the old index is dropped instead";
+		else for(const char* suffix : { "-journal", "-wal", "-shm" })
+			fs::remove(fs::u8path(mDbPath + suffix), ec);
+		if(!open()) return std::errc::io_error;
 
 		if( !exec("DROP TABLE IF EXISTS forum_index;") ||
 		        !exec("DROP TABLE IF EXISTS forum_index_docs;") ||
