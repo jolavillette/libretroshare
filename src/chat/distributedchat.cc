@@ -1161,8 +1161,10 @@ bool DistributedChatService::locked_holdForQuietPhone(const RsPeerId& phone, RsC
 		if(direct)
 			last = now ;
 
-		// A line that mentions the phone goes at once too.
-		if(direct && (wakes || locked_mentionsPhone(phone, *line)))
+		// A line that mentions the phone goes at once too, and every line
+		// when the phone's user asked for them all.
+		if(direct && (wakes || locked_mentionsPhone(phone, *line) ||
+		              mMobileLink->wantsAllLobbyLines(phone)))
 			return false ;
 
 		held.lines.push_back(dynamic_cast<RsChatLobbyMsgItem*>(line->duplicate())) ;

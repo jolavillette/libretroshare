@@ -239,6 +239,29 @@ bool p3MobileLink::getGxsPushInBackground()
 	return mGxsPushInBackground;
 }
 
+void p3MobileLink::setLobbyLinesInBackground(bool on)
+{
+	std::vector<RsPeerId> homes;
+	{
+		std::lock_guard<std::mutex> lock(mMtx);
+		if(mLobbyLinesInBackground == on) return;
+
+		mLobbyLinesInBackground = on;
+		for(const auto& home: mHomes) homes.push_back(home.first);
+	}
+	RsInfo() << "MobileLink: lobby lines in background "
+	         << (on ? "all reach the phone" : "wait for the app");
+
+	// The homes learn it with the state.
+	for(const RsPeerId& home: homes) sendState(home);
+}
+
+bool p3MobileLink::getLobbyLinesInBackground()
+{
+	std::lock_guard<std::mutex> lock(mMtx);
+	return mLobbyLinesInBackground;
+}
+
 void p3MobileLink::setKeepAliveInterval(uint32_t seconds)
 {
 	std::vector<RsPeerId> homes;
@@ -888,11 +911,12 @@ void p3MobileLink::sendState(const RsPeerId& home)
 {
 	auto state = new RsMobileLinkStateItem();
 	state->PeerId(home);
-	bool onScreen, phone, pushInBackground;
+	bool onScreen, phone, pushInBackground, lobbyLinesInBackground;
 	{
 		std::lock_guard<std::mutex> lock(mMtx);
 		phone = mPhoneMode;
 		pushInBackground = mGxsPushInBackground;
+		lobbyLinesInBackground = mLobbyLinesInBackground;
 		state->mPhone = mPhoneMode;
 		state->mQuiet = mQuiet;
 		state->mKeepAliveInterval = mKeepAliveInterval;
@@ -908,6 +932,11 @@ void p3MobileLink::sendState(const RsPeerId& home)
 		pushQuiet->PeerId(home);
 		pushQuiet->mOn = pushInBackground;
 		sendItem(pushQuiet);
+
+		auto linesQuiet = new RsMobileLinkLobbyLinesQuietItem();
+		linesQuiet->PeerId(home);
+		linesQuiet->mOn = lobbyLinesInBackground;
+		sendItem(linesQuiet);
 	}
 
 	// On screen, or in background when the user wants it, the phone asks its
@@ -970,6 +999,10 @@ bool p3MobileLink::recvItem(RsItem* item)
 		if(auto push = dynamic_cast<RsMobileLinkGxsPushQuietItem*>(item))
 			handleGxsPushQuiet(*push);
 		break;
+	case RS_PKT_SUBTYPE_MOBILE_LINK_LOBBY_LINES_QUIET:
+		if(auto lines = dynamic_cast<RsMobileLinkLobbyLinesQuietItem*>(item))
+			handleLobbyLinesQuiet(*lines);
+		break;
 	default:
 		break;
 	}
@@ -1004,6 +1037,7 @@ void p3MobileLink::handleHello(const RsMobileLinkHelloItem& item)
 			phone.mAcksHeld = false;	// said again after each HELLO
 			phone.mGxsPush = false;	// idem
 			phone.mGxsPushQuiet = false;	// idem
+			phone.mLobbyLinesQuiet = false;	// idem
 		}
 	}
 
@@ -1042,6 +1076,23 @@ void p3MobileLink::handleGxsPushQuiet(const RsMobileLinkGxsPushQuietItem& item)
 	auto phone = mPhones.find(item.PeerId());
 	if(mServePhones && phone != mPhones.end())
 		phone->second.mGxsPushQuiet = item.mOn;
+}
+
+void p3MobileLink::handleLobbyLinesQuiet(const RsMobileLinkLobbyLinesQuietItem& item)
+{
+	std::lock_guard<std::mutex> lock(mMtx);
+
+	auto phone = mPhones.find(item.PeerId());
+	if(mServePhones && phone != mPhones.end())
+		phone->second.mLobbyLinesQuiet = item.mOn;
+}
+
+bool p3MobileLink::wantsAllLobbyLines(const RsPeerId& phone)
+{
+	std::lock_guard<std::mutex> lock(mMtx);
+
+	auto it = mPhones.find(phone);
+	return mServePhones && it != mPhones.end() && it->second.mLobbyLinesQuiet;
 }
 
 void p3MobileLink::handleGxsPush(const RsMobileLinkGxsPushItem& item)
