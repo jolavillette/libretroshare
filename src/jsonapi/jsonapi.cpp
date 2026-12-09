@@ -981,6 +981,11 @@ void JsonApiServer::run()
     RsDbg() << __PRETTY_FUNCTION__ << " finished!" << std::endl;
 }
 
+/*static*/ void RsJsonApi::setAppVersion(const std::string& appVersion)
+{
+	RsInit::setAppVersion(appVersion);
+}
+
 /*static*/ void RsJsonApi::version(
         uint32_t& major, uint32_t& minor, uint32_t& mini, std::string& extra,
         std::string& human )

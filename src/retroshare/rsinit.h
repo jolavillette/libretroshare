@@ -149,6 +149,11 @@ struct RsConfigOptions
 
     bool        enableWebUI;		/* enable web interface */
     std::string webUIPasswd;        /* passwd to start the webui with */
+
+	/* Name and version of the program that runs libretroshare, for example
+	 * "RetroShare 0.6.7-3489-gb960be638". Empty: friends are told the plain
+	 * version only. @see RsInit::setAppVersion() */
+	std::string appVersion;
 };
 
 
@@ -248,6 +253,28 @@ public:
 
     static std::string executablePath() ;
 	static const char* libRetroShareVersion();
+
+	/**
+	 * @brief Say which program runs libretroshare. Discovery then tells direct
+	 *  friends that text followed by the libretroshare version, so they see
+	 *  which build runs here. To be called before the login; RsInit::InitRetroShare()
+	 *  does it with RsConfigOptions::appVersion, and a program that only talks
+	 *  to the JSON API has RsJsonApi::setAppVersion().
+	 * @param[in] appVersion name and version of the program, for example
+	 *  "RetroShare mobile 350-g03a0acbcb"; printable ASCII, 64 characters at
+	 *  most, the rest is dropped; empty to announce the plain version again
+	 */
+	static void setAppVersion(const std::string& appVersion);
+
+	/**
+	 * @brief The version string that discovery sends to direct friends. Without
+	 *  a program version it is RS_SHARED_VERSION, less precise than the
+	 *  human-readable version to mitigate node correlation. With one it is that
+	 *  text, " lib " and the libretroshare version without its "0.6.7-" start,
+	 *  for example "RetroShare mobile 350-g03a0acbcb lib 1186-g438fa207b".
+	 *  Nothing parses it: the pages that show a friend's version print it.
+	 */
+	static std::string sharedVersion();
 
 private:
 	/** @brief Lock profile directory
