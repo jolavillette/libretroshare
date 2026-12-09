@@ -342,7 +342,10 @@ else()
 			string(PREPEND PROJECT_VERSION_FULL *)
 		endif()
 	else()
-		set(PROJECT_VERSION_FULL "${PROJECT_VERSION}-unknown")
+		# Neither git nor Source_Version (an export by git archive, as the iOS
+		# and Android source exports are): the declared version, without a
+		# suffix, as combo's fix/version-honest-fallback reports it.
+		set(PROJECT_VERSION_FULL "${PROJECT_VERSION}")
 	endif()
 	if(VERSION_${BUILD_TYPE_UPPER})
 		string(APPEND PROJECT_VERSION_FULL "-${VERSION_${BUILD_TYPE_UPPER}}")
