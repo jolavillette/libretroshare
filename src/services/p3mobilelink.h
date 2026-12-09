@@ -152,6 +152,11 @@ public:
 	/// its friends every few minutes, on every address they ever had.
 	bool wantsDial(const RsPeerId& peer);
 
+	/// Phone side: whether peer is one of the homes this phone knows. They
+	/// are saved with the configuration, so they are known from start-up on,
+	/// before the first connection.
+	bool isKnownHome(const RsPeerId& peer);
+
 	/// The chat service, which signs a phone's lobby keep-alives in advance
 	/// and sends them for it on its home. Set once at start-up.
 	void setChatService(DistributedChatService* chat) { mChat = chat; }
