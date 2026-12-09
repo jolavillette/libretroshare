@@ -297,6 +297,7 @@ int	p3ChatService::tick()
 	if(receivedItems()) receiveChatQueue();
 
 	DistributedChatService::flush();
+	DistantChatService::pauseIdleDistantChats();
 
 	return 0;
 }
@@ -548,6 +549,10 @@ bool p3ChatService::getDistantChatStatus(const DistantChatPeerId& pid,DistantCha
 bool p3ChatService::closeDistantChatConnexion(const DistantChatPeerId &pid)
 {
     return DistantChatService::closeDistantChatConnexion(pid) ;
+}
+void p3ChatService::setDistantChatIdlePause(uint32_t seconds)
+{
+    DistantChatService::setDistantChatIdlePause(seconds) ;
 }
 ChatLobbyId p3ChatService::createChatLobby(const std::string& lobby_name,const RsGxsId& lobby_identity,const std::string& lobby_topic,const std::set<RsPeerId>& invited_friends,ChatLobbyFlags privacy_type)
 {
