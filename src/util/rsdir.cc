@@ -899,7 +899,12 @@ FILE *RsDirUtil::rs_fopen(const char* filename, const char* mode)
 
 	FILE *f = _wfopen(wfilename.c_str(), wmode.c_str());
 
-	if(f)
+	/* Only a file opened for writing can be marked sparse: on a file opened
+	 * read only FSCTL_SET_SPARSE fails with ERROR_ACCESS_DENIED. */
+	const bool forWriting =
+	        std::string(mode).find_first_of("wa+") != std::string::npos;
+
+	if(f && forWriting)
 	{
 		// Attempt to set sparse flag
 		int fd = _fileno(f);
