@@ -25,15 +25,18 @@
 #include "util/rsdebug.h"
 #include "util/rsurl.h"
 
+#include <algorithm>
+#include <chrono>
 #include <filesystem>
 
 namespace
 {
-/* Bump when the table definition changes: the table is then dropped,
+/* Bump when the table definitions change: the tables are then dropped,
  * re-created and filled again from the GXS database.
  * 1: FTS4, unicode61 tokenizer, newest first.
- * 2: whole posts extracted from their HTML, whatever their number of tags. */
-constexpr int FORUM_INDEX_SCHEMA_VERSION = 2;
+ * 2: whole posts extracted from their HTML, whatever their number of tags.
+ * 3: forum_index_docs, the forum of every row. */
+constexpr int FORUM_INDEX_SCHEMA_VERSION = 3;
 
 /* Columns, in this order:
  *  0 group_id   forum id
@@ -49,6 +52,22 @@ const char* const CREATE_TABLE_SQL =
         "group_id, msg_id, title, content, publish_ts, "
         "notindexed=group_id, notindexed=msg_id, notindexed=publish_ts, "
         "tokenize=unicode61 \"remove_diacritics=1\", prefix=\"2,3\");";
+
+/* The forum of every row of forum_index, by docid. FTS does not index
+ * group_id, and a WHERE on it reads every row of the index with its content:
+ * removing one forum took about a minute on a big profile, with the index
+ * mutex held. This table finds the rows of a forum through its index. */
+const char* const CREATE_DOCS_TABLE_SQL =
+        "CREATE TABLE forum_index_docs("
+        "docid INTEGER PRIMARY KEY, group_id TEXT NOT NULL);";
+const char* const CREATE_DOCS_INDEX_SQL =
+        "CREATE INDEX forum_index_docs_group ON forum_index_docs(group_id);";
+
+/* Rows removed per step when a forum leaves the index, the mutex released
+ * between two steps: removing a row from FTS reads and tokenizes its content
+ * again, so a big forum takes seconds and a search must not wait for all of
+ * it. */
+constexpr size_t FORUM_REMOVAL_BATCH = 200;
 
 /* User input is reduced to plain words before reaching the FTS query parser,
  * so FTS operators and syntax errors can not come from it, not even from the
@@ -97,6 +116,9 @@ struct Statement
 		return t ? std::string(t) : std::string();
 	}
 	int64_t columnInt64(int i) { return sqlite3_column_int64(mStmt, i); }
+
+	/// Ready to run again, the bindings are kept until bound again
+	void reset() { sqlite3_reset(mStmt); }
 
 private:
 	sqlite3* mDb;
@@ -174,7 +196,9 @@ std::error_condition ForumContentIndex::openDatabase()
 		         << version << " -> " << FORUM_INDEX_SCHEMA_VERSION << ")";
 
 		if( !exec("DROP TABLE IF EXISTS forum_index;") ||
-		        !exec(CREATE_TABLE_SQL) )
+		        !exec("DROP TABLE IF EXISTS forum_index_docs;") ||
+		        !exec(CREATE_TABLE_SQL) || !exec(CREATE_DOCS_TABLE_SQL) ||
+		        !exec(CREATE_DOCS_INDEX_SQL) )
 		{
 			RsErr() << "ForumContentIndex: the SQLite library has no usable "
 			        << "FTS4 support, forum content search disabled";
@@ -322,6 +346,14 @@ std::error_condition ForumContentIndex::indexDocument(
 	ins.bindInt64(6, static_cast<int64_t>(publishTs));
 	if(ins.step() != SQLITE_DONE) return std::errc::io_error;
 
+	Statement doc(mDb->getSqlHandle(),
+	              "INSERT OR REPLACE INTO forum_index_docs(docid, group_id) "
+	              "VALUES(?1, ?2);");
+	if(!doc.ok()) return std::errc::io_error;
+	doc.bindInt64(1, id);
+	doc.bindText(2, grpId.toStdString());
+	if(doc.step() != SQLITE_DONE) return std::errc::io_error;
+
 	return std::error_condition();
 }
 
@@ -352,14 +384,62 @@ std::error_condition ForumContentIndex::removeForumFromIndex(
 {
 	if(grpId.isNull()) return std::errc::invalid_argument;
 
-	RS_STACK_MUTEX(mIndexMtx);
-	if(!mUsable) return std::errc::function_not_supported;
+	const auto start = std::chrono::steady_clock::now();
+	std::vector<int64_t> docIds;
+	{
+		RS_STACK_MUTEX(mIndexMtx);
+		if(!mUsable) return std::errc::function_not_supported;
 
-	Statement st(mDb->getSqlHandle(),
-	             "DELETE FROM forum_index WHERE group_id = ?1;");
-	if(!st.ok()) return std::errc::io_error;
-	st.bindText(1, grpId.toStdString());
-	if(st.step() != SQLITE_DONE) return std::errc::io_error;
+		Statement st(mDb->getSqlHandle(),
+		             "SELECT docid FROM forum_index_docs WHERE group_id = ?1;");
+		if(!st.ok()) return std::errc::io_error;
+		st.bindText(1, grpId.toStdString());
+
+		int rc;
+		while((rc = st.step()) == SQLITE_ROW) docIds.push_back(st.columnInt64(0));
+		if(rc != SQLITE_DONE) return std::errc::io_error;
+	}
+
+	/* A savepoint, not BEGIN: a full re-index may hold the transaction of the
+	 * connection, and a savepoint nests in it. */
+	for(size_t first = 0; first < docIds.size(); first += FORUM_REMOVAL_BATCH)
+	{
+		RS_STACK_MUTEX(mIndexMtx);
+		if(!mUsable) return std::errc::function_not_supported;
+
+		if(!exec("SAVEPOINT forum_removal;")) return std::errc::io_error;
+		auto undo = [this]()
+		{
+			exec("ROLLBACK TO forum_removal;");
+			exec("RELEASE forum_removal;");
+			return std::errc::io_error;
+		};
+
+		Statement delRow(mDb->getSqlHandle(),
+		                 "DELETE FROM forum_index WHERE docid = ?1;");
+		Statement delDoc(mDb->getSqlHandle(),
+		                 "DELETE FROM forum_index_docs WHERE docid = ?1;");
+		if(!delRow.ok() || !delDoc.ok()) return undo();
+
+		const size_t end = std::min(first + FORUM_REMOVAL_BATCH, docIds.size());
+		for(size_t i = first; i < end; ++i)
+		{
+			delRow.bindInt64(1, docIds[i]);
+			delDoc.bindInt64(1, docIds[i]);
+			if(delRow.step() != SQLITE_DONE || delDoc.step() != SQLITE_DONE)
+				return undo();
+			delRow.reset();
+			delDoc.reset();
+		}
+
+		if(!exec("RELEASE forum_removal;")) return undo();
+	}
+
+	const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+	            std::chrono::steady_clock::now() - start ).count();
+	if(ms >= 1000)
+		RsInfo() << "ForumContentIndex: forum " << grpId << " removed, "
+		         << docIds.size() << " rows in " << ms << " ms";
 
 	return std::error_condition();
 }
@@ -372,11 +452,15 @@ std::error_condition ForumContentIndex::removeForumPostFromIndex(
 	RS_STACK_MUTEX(mIndexMtx);
 	if(!mUsable) return std::errc::function_not_supported;
 
-	Statement st(mDb->getSqlHandle(),
-	             "DELETE FROM forum_index WHERE docid = ?1;");
-	if(!st.ok()) return std::errc::io_error;
-	st.bindInt64(1, docId(grpId, msgId));
-	if(st.step() != SQLITE_DONE) return std::errc::io_error;
+	const int64_t id = docId(grpId, msgId);
+	for(const char* sql : { "DELETE FROM forum_index WHERE docid = ?1;",
+	                        "DELETE FROM forum_index_docs WHERE docid = ?1;" })
+	{
+		Statement st(mDb->getSqlHandle(), sql);
+		if(!st.ok()) return std::errc::io_error;
+		st.bindInt64(1, id);
+		if(st.step() != SQLITE_DONE) return std::errc::io_error;
+	}
 
 	return std::error_condition();
 }
@@ -392,7 +476,8 @@ std::error_condition ForumContentIndex::beginFullReindex()
 	 * ages on a big profile. The pages freed by the DELETE are reused by the
 	 * refill, no VACUUM needed. */
 	if(!exec("BEGIN;")) return std::errc::io_error;
-	if(!exec("PRAGMA user_version = 0;") || !exec("DELETE FROM forum_index;"))
+	if( !exec("PRAGMA user_version = 0;") || !exec("DELETE FROM forum_index;") ||
+	        !exec("DELETE FROM forum_index_docs;") )
 	{
 		exec("ROLLBACK;");
 		return std::errc::io_error;

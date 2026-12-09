@@ -347,7 +347,12 @@ void p3GxsForums::notifyChanges(std::vector<RsGxsNotify*>& changes)
 		case RsGxsNotify::TYPE_GROUP_DELETED:
 		{
 #ifdef RS_FORUM_CONTENT_SEARCH
-			mContentIndex.removeForumFromIndex(gxsChange->mGroupId);
+			/* Off this thread: removing a big forum from the index takes
+			 * seconds, and the forums service waits for its tick. */
+			RsThread::async([this, grpId = gxsChange->mGroupId]()
+			{
+				mContentIndex.removeForumFromIndex(grpId);
+			});
 #endif
 			auto ev = std::make_shared<RsGxsForumEvent>();
 			ev->mForumGroupId = gxsChange->mGroupId;
