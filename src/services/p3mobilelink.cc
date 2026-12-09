@@ -215,6 +215,30 @@ bool p3MobileLink::getQuiet()
 	return mQuiet;
 }
 
+void p3MobileLink::setGxsPushInBackground(bool on)
+{
+	std::vector<RsPeerId> homes;
+	{
+		std::lock_guard<std::mutex> lock(mMtx);
+		if(mGxsPushInBackground == on) return;
+
+		mGxsPushInBackground = on;
+		for(const auto& home: mHomes) homes.push_back(home.first);
+	}
+	RsInfo() << "MobileLink: new GXS messages "
+	         << (on ? "wake the phone up" : "wait for the app")
+	         << " in background";
+
+	// The homes learn it with the state.
+	for(const RsPeerId& home: homes) sendState(home);
+}
+
+bool p3MobileLink::getGxsPushInBackground()
+{
+	std::lock_guard<std::mutex> lock(mMtx);
+	return mGxsPushInBackground;
+}
+
 void p3MobileLink::setKeepAliveInterval(uint32_t seconds)
 {
 	std::vector<RsPeerId> homes;
@@ -465,7 +489,7 @@ bool p3MobileLink::wantsGxsPush(const RsPeerId& peer)
 
 	auto it = mPhones.find(peer);
 	return mServePhones && it != mPhones.end() && it->second.mGxsPush &&
-	        !it->second.mQuiet;
+	        (!it->second.mQuiet || it->second.mGxsPushQuiet);
 }
 
 rstime_t p3MobileLink::gxsPushSince(const RsPeerId& peer)
@@ -864,9 +888,11 @@ void p3MobileLink::sendState(const RsPeerId& home)
 {
 	auto state = new RsMobileLinkStateItem();
 	state->PeerId(home);
-	bool onScreen;
+	bool onScreen, phone, pushInBackground;
 	{
 		std::lock_guard<std::mutex> lock(mMtx);
+		phone = mPhoneMode;
+		pushInBackground = mGxsPushInBackground;
 		state->mPhone = mPhoneMode;
 		state->mQuiet = mQuiet;
 		state->mKeepAliveInterval = mKeepAliveInterval;
@@ -874,10 +900,21 @@ void p3MobileLink::sendState(const RsPeerId& home)
 	}
 	sendItem(state);
 
-	// On screen, the phone asks its home to wake it up for new GXS messages.
-	// The home handles this item after the STATE, so it answers once it
-	// knows the phone is back: the phone then asks it for its updates.
-	if(onScreen)
+	// The phone says first whether the pushes go on in background: the home
+	// then knows it when it handles the request that follows.
+	if(phone)
+	{
+		auto pushQuiet = new RsMobileLinkGxsPushQuietItem();
+		pushQuiet->PeerId(home);
+		pushQuiet->mOn = pushInBackground;
+		sendItem(pushQuiet);
+	}
+
+	// On screen, or in background when the user wants it, the phone asks its
+	// home to wake it up for new GXS messages. The home handles this item
+	// after the STATE, so it answers once it knows where the phone is: the
+	// phone then asks it for its updates.
+	if(onScreen || (phone && pushInBackground))
 	{
 		auto push = new RsMobileLinkGxsPushItem();
 		push->PeerId(home);
@@ -929,6 +966,10 @@ bool p3MobileLink::recvItem(RsItem* item)
 		if(auto push = dynamic_cast<RsMobileLinkGxsPushItem*>(item))
 			handleGxsPush(*push);
 		break;
+	case RS_PKT_SUBTYPE_MOBILE_LINK_GXS_PUSH_QUIET:
+		if(auto push = dynamic_cast<RsMobileLinkGxsPushQuietItem*>(item))
+			handleGxsPushQuiet(*push);
+		break;
 	default:
 		break;
 	}
@@ -962,6 +1003,7 @@ void p3MobileLink::handleHello(const RsMobileLinkHelloItem& item)
 			phone.mLastHello = time(nullptr);
 			phone.mAcksHeld = false;	// said again after each HELLO
 			phone.mGxsPush = false;	// idem
+			phone.mGxsPushQuiet = false;	// idem
 		}
 	}
 
@@ -991,6 +1033,15 @@ void p3MobileLink::handleHome(const RsMobileLinkHomeItem& item)
 	}
 	if(knownHomesChanged) IndicateConfigChanged();
 	updateSleepAllowed();
+}
+
+void p3MobileLink::handleGxsPushQuiet(const RsMobileLinkGxsPushQuietItem& item)
+{
+	std::lock_guard<std::mutex> lock(mMtx);
+
+	auto phone = mPhones.find(item.PeerId());
+	if(mServePhones && phone != mPhones.end())
+		phone->second.mGxsPushQuiet = item.mOn;
 }
 
 void p3MobileLink::handleGxsPush(const RsMobileLinkGxsPushItem& item)
