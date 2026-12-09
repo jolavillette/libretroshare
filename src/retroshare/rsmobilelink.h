@@ -153,6 +153,25 @@ public:
 	virtual bool getGxsPushInBackground() = 0;
 
 	/**
+	 * @brief Set whether every line of the phone's chat lobbies reaches it at
+	 *  once while it is in background. Off by default: the homes then let
+	 *  through only the first line of a lobby after five minutes of silence
+	 *  and the lines that mention the phone, and keep the others until the
+	 *  app is opened again. Not saved: the app sets it at each login.
+	 * @jsonapi{development}
+	 * @param[in] on true for every line
+	 */
+	virtual void setLobbyLinesInBackground(bool on) = 0;
+
+	/**
+	 * @brief Whether every lobby line reaches the phone at once while it is
+	 *  in background
+	 * @jsonapi{development}
+	 * @return true when it does
+	 */
+	virtual bool getLobbyLinesInBackground() = 0;
+
+	/**
 	 * @brief Set how often the phone sends a keep-alive while in background,
 	 *  so that the network address translators on the way keep its connection
 	 *  open. The phone's alarm calls keepAliveNow() at that interval. Saved.
