@@ -431,6 +431,17 @@ bool p3Peers::getPeerDetails(const RsPeerId& id, RsPeerDetails &d)
 	std::cerr << "p3Peers::getPeerDetails() got a SSL id and is returning SSL and GPG details for id : " << id << std::endl;
 #endif
 
+	/* A link not shown to the user yet (see peerConnectState::linkShown) is
+	 * reported as a connection attempt to its address. */
+	if ((pcs.state & RS_PEER_S_CONNECTED) && !pcs.linkShown)
+	{
+		pcs.state &= ~RS_PEER_S_CONNECTED;
+		pcs.inConnAttempt = true;
+		pcs.currentConnAddrAttempt.type =
+		        pcs.connecttype ? pcs.connecttype : RS_NET_CONN_TCP_ALL;
+		pcs.currentConnAddrAttempt.addr = pcs.connectaddr;
+	}
+
 	if (pcs.state & RS_PEER_S_CONNECTED)
 	{
 		sockaddr_storage_ipv6_to_ipv4(pcs.connectaddr);
