@@ -327,7 +327,7 @@ else()
 		string(STRIP "${PROJECT_VERSION_FULL}" PROJECT_VERSION_FULL)
 	else()
 		include(GetGitRevisionDescription)
-		git_describe_working_tree(PROJECT_VERSION_FULL --dirty --match "v*.*.*")
+		git_describe_working_tree(PROJECT_VERSION_FULL --tags --long --dirty --match "v*.*.*")
 	endif()
 	if(PROJECT_VERSION_FULL AND
 	   (EXISTS "${rs_version_file}" OR EXISTS ${PROJECT_SOURCE_DIR}/.git))
