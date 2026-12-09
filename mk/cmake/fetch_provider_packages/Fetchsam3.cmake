@@ -53,7 +53,7 @@ else()
 	set(rs_sam3_dir "${sam3_SOURCE_DIR}")
 endif()
 
-# libsam3 is two C files, compiled into libretroshare itself with the flags of
+# libsam3 is a C file, compiled into libretroshare itself with the flags of
 # its toolchain (sysroot, architecture, deployment target, Android target), as
 # master's CMake does. Built by libsam3's own Makefile they only got the host's
 # compiler: on iOS the library came out for macOS and the app did not link.
@@ -70,9 +70,11 @@ if(NOT TARGET sam3::libsam3)
 		set_property(TARGET sam3::libsam3 APPEND PROPERTY
 			INTERFACE_LINK_LIBRARIES ws2_32)
 	endif()
+	# libsam3.c only: RetroShare does not use the asynchronous libsam3a, and both
+	# files define TickCount() on macOS, which an archive hid and a link of the
+	# two objects into one library refuses.
 	set(rs_sam3_sources
 		"${rs_sam3_dir}/src/libsam3/libsam3.c"
-		"${rs_sam3_dir}/src/libsam3a/libsam3a.c"
 	)
 	target_sources(retroshare PRIVATE ${rs_sam3_sources})
 	# libsam3's Makefile builds with -std=gnu99
