@@ -2178,6 +2178,13 @@ bool p3GxsChannels::createComment(RsGxsComment& comment) // deprecated
 	return true;
 }
 
+std::error_condition p3GxsChannels::requestSynchronization()
+{
+	auto errc = RsGenExchange::netService()->checkUpdatesNow();
+	if(errc) return errc;
+	return RsGenExchange::netService()->requestPull();
+}
+
 bool p3GxsChannels::subscribeToChannel( const RsGxsGroupId& groupId, bool subscribe )
 {
 	uint32_t token;

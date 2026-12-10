@@ -476,6 +476,15 @@ public:
 	virtual bool subscribeToChannel( const RsGxsGroupId& channelId,
 	                                 bool subscribe ) = 0;
 
+	/**
+	 * @brief Ask the friends online for their new channels and posts now, as
+	 *  when the user refreshes a channel. Synchronization happens by itself
+	 *  otherwise: call it only on a request of the user.
+	 * @jsonapi{development}
+	 * @return success or error details
+	 */
+	virtual std::error_condition requestSynchronization() = 0;
+
     /**
      * \brief Retrieve statistics about the channel service
 	 * @jsonapi{development}

@@ -1678,7 +1678,7 @@ std::error_condition p3GxsForums::setPostKeepForever(
 
 std::error_condition p3GxsForums::requestSynchronization()
 {
-	auto errc = RsGenExchange::netService()->checkUpdatesFromPeers();
+	auto errc = RsGenExchange::netService()->checkUpdatesNow();
 	if(errc) return errc;
 	return RsGenExchange::netService()->requestPull();
 }

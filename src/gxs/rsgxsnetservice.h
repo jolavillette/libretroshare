@@ -279,6 +279,9 @@ public:
 	std::error_condition requestPull(
 	        std::set<RsPeerId> peers = std::set<RsPeerId>() ) override;
 
+	/// @see RsNetworkExchangeService
+	std::error_condition checkUpdatesNow() override;
+
 private:
 
     /*!

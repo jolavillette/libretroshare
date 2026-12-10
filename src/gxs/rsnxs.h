@@ -335,6 +335,16 @@ public:
 	        std::set<RsPeerId> peers = std::set<RsPeerId>() ) = 0;
 
 	/**
+	 * @brief Ask every friend online for this service for its updates now,
+	 *  because the user asked for it (a refresh). Unlike the periodic round,
+	 *  it also asks the homes of a phone (MobileLink) that did not wake it
+	 *  up, and leaves the phones in background alone.
+	 * @return success or error details
+	 */
+	virtual std::error_condition checkUpdatesNow()
+	{ return checkUpdatesFromPeers(); }
+
+	/**
 	 * @brief request online peers to pull updates from our node ASAP
 	 * @param peers peers to which request pull from, if empty all available
 	 * peers are requested to pull
