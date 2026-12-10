@@ -42,6 +42,10 @@ class RsGxsChannels;
  * Pointer to global instance of RsGxsChannels service implementation
  * @jsonapi{development}
  */
+/// Defined when RsGxsChannels::requestSynchronization() exists, for the code
+/// that builds against several versions of the library.
+#define RS_GXS_CHANNELS_REQUEST_SYNCHRONIZATION 1
+
 extern RsGxsChannels* rsGxsChannels;
 
 struct RsGxsChannelStatistics: RsSerializable
