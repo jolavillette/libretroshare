@@ -454,6 +454,8 @@ void p3GxsTunnelService::handleRecvTunnelDataItem(const RsGxsTunnelId& tunnel_id
 
     if(service->acceptDataFromPeer(peer_from,tunnel_id,is_client_side))
 	    service->receiveData(tunnel_id,item->data,item->data_size) ;
+    else
+	    free(item->data) ;	// refused: nobody else will free it
     
     item->data = NULL ;		// avoids deletion, since the client has the memory now
     item->data_size = 0 ;
