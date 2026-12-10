@@ -33,14 +33,14 @@
 
 class RsMobileLink;
 
-/**
- * Pointer to global instance of RsMobileLink service implementation
- * @jsonapi{development}
- */
 /// Defined when RsMobileLink::getKnownPhones() exists, for the code that
 /// builds against several versions of the library.
 #define RS_MOBILE_LINK_KNOWN_PHONES 1
 
+/**
+ * Pointer to global instance of RsMobileLink service implementation
+ * @jsonapi{development}
+ */
 extern RsMobileLink* rsMobileLink;
 
 /// What a home knows of a phone among its friends.
