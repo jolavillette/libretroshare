@@ -117,6 +117,10 @@ public:
 	int fullstopthreads();
 	int receiveHeartbeat();
 
+	/// The friend dialed us while the link we dialed to it is still fresh:
+	/// both sides dialed at once. True when that link is the one to keep.
+	bool keepsOwnDialedLink();
+
 	// add in connection method.
 	int addChildInterface(uint32_t type, pqiconnect *pqi);
 
@@ -172,6 +176,10 @@ private:
 	std::map<uint32_t, pqiconnect *> kids;
 	bool active;
 	pqiconnect *activepqi;
+	/* When the active link is a TCP or proxy link we dialed (TLS client), the
+	 * time it came up, else 0. Read by keepsOwnDialedLink() in the listener
+	 * thread, without mPersonMtx, hence atomic. */
+	std::atomic<rstime_t> mDialedLinkUpTS{0};
 	bool inConnectAttempt;
 	//int waittimes;
 	rstime_t lastHeartbeatReceived; // use to track connection failure
