@@ -343,35 +343,65 @@ std::error_condition ForumContentIndex::indexDocument(
 	RS_STACK_MUTEX(mIndexMtx);
 	if(!mUsable) return std::errc::function_not_supported;
 
+	const auto start = std::chrono::steady_clock::now();
+
 	/* FTS tables have no unique constraint: replace by docid, derived from
 	 * the ids, so indexing the same forum or post twice keeps a single row. */
 	const int64_t id = docId(grpId, msgId);
 
-	Statement del(mDb->getSqlHandle(),
-	              "DELETE FROM forum_index WHERE docid = ?1;");
-	if(!del.ok()) return std::errc::io_error;
-	del.bindInt64(1, id);
-	if(del.step() != SQLITE_DONE) return std::errc::io_error;
+	/* The three statements share one savepoint: alone, each one was a
+	 * transaction of its own, so every post indexed cost three commits and
+	 * their writes to the disk (5.4 s under this mutex, in the forums service
+	 * tick, on a busy hard disk). A savepoint, not BEGIN: a full re-index
+	 * holds the transaction of the connection, and a savepoint nests in it. */
+	if(!exec("SAVEPOINT forum_index_document;")) return std::errc::io_error;
+	auto undo = [this]()
+	{
+		exec("ROLLBACK TO forum_index_document;");
+		exec("RELEASE forum_index_document;");
+		return std::errc::io_error;
+	};
 
-	Statement ins(mDb->getSqlHandle(),
-	              "INSERT INTO forum_index(docid, group_id, msg_id, title, "
-	              "content, publish_ts) VALUES(?1, ?2, ?3, ?4, ?5, ?6);");
-	if(!ins.ok()) return std::errc::io_error;
-	ins.bindInt64(1, id);
-	ins.bindText(2, grpId.toStdString());
-	ins.bindText(3, msgId.isNull() ? std::string() : msgId.toStdString());
-	ins.bindText(4, title);
-	ins.bindText(5, content);
-	ins.bindInt64(6, static_cast<int64_t>(publishTs));
-	if(ins.step() != SQLITE_DONE) return std::errc::io_error;
+	{
+		Statement del(mDb->getSqlHandle(),
+		              "DELETE FROM forum_index WHERE docid = ?1;");
+		if(!del.ok()) return undo();
+		del.bindInt64(1, id);
+		if(del.step() != SQLITE_DONE) return undo();
 
-	Statement doc(mDb->getSqlHandle(),
-	              "INSERT OR REPLACE INTO forum_index_docs(docid, group_id) "
-	              "VALUES(?1, ?2);");
-	if(!doc.ok()) return std::errc::io_error;
-	doc.bindInt64(1, id);
-	doc.bindText(2, grpId.toStdString());
-	if(doc.step() != SQLITE_DONE) return std::errc::io_error;
+		Statement ins(mDb->getSqlHandle(),
+		              "INSERT INTO forum_index(docid, group_id, msg_id, title, "
+		              "content, publish_ts) VALUES(?1, ?2, ?3, ?4, ?5, ?6);");
+		if(!ins.ok()) return undo();
+		ins.bindInt64(1, id);
+		ins.bindText(2, grpId.toStdString());
+		ins.bindText(3, msgId.isNull() ? std::string() : msgId.toStdString());
+		ins.bindText(4, title);
+		ins.bindText(5, content);
+		ins.bindInt64(6, static_cast<int64_t>(publishTs));
+		if(ins.step() != SQLITE_DONE) return undo();
+
+		Statement doc(mDb->getSqlHandle(),
+		              "INSERT OR REPLACE INTO forum_index_docs(docid, group_id) "
+		              "VALUES(?1, ?2);");
+		if(!doc.ok()) return undo();
+		doc.bindInt64(1, id);
+		doc.bindText(2, grpId.toStdString());
+		if(doc.step() != SQLITE_DONE) return undo();
+	}
+
+	const auto written = std::chrono::steady_clock::now();
+	if(!exec("RELEASE forum_index_document;")) return undo();
+
+	const auto end = std::chrono::steady_clock::now();
+	const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+	            end - start ).count();
+	if(ms >= 1000)
+		RsInfo() << "ForumContentIndex: document of " << grpId << " indexed in "
+		         << ms << " ms, of which "
+		         << std::chrono::duration_cast<std::chrono::milliseconds>(
+		                end - written ).count()
+		         << " ms to commit";
 
 	return std::error_condition();
 }
