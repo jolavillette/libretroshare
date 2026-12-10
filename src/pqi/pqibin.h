@@ -110,6 +110,14 @@ public:
 	int	readdata(void *data, int len);
 
 	/*!
+	 * reads the whole file and decrypts it, once: readdata() calls it at its
+	 * first call. It can be called beforehand, from another thread, so that
+	 * the data is ready when it is needed.
+	 * @return false if the file cannot be read or decrypted
+	 */
+	bool	decryptAll();
+
+	/*!
 	 * this releases resources held by an instance
 	 */
 	int	close();
