@@ -332,6 +332,8 @@ int RsInit::InitRetroShare(const RsConfigOptions& conf)
     rsInitConfig->jsonApiBindAddress = conf.jsonApiBindAddress;
     rsInitConfig->mainExecutablePath = conf.main_executable_path;
 
+	if(!conf.appVersion.empty()) setAppVersion(conf.appVersion);
+
 #ifdef PTW32_STATIC_LIB
 	// for static PThreads under windows... we need to init the library...
 	pthread_win32_process_attach_np();
@@ -2638,4 +2640,43 @@ bool RsLoginHelper::clearPgpPassphrase()
 bool RsLoginHelper::cachePgpPassphrase(const std::string& passwd)
 {
     return RsLoginHandler::cachePgpPassphrase(passwd);
+}
+
+#include <mutex>
+
+namespace
+{
+/* Written by RsInit::setAppVersion() (the program's thread or a JSON API one),
+ * read by RsInit::sharedVersion() on the discovery thread */
+std::mutex sAppVersionMtx;
+std::string sAppVersion;
+}
+
+/*static*/ void RsInit::setAppVersion(const std::string& appVersion)
+{
+	/* Friends get the text as it is */
+	std::string clean;
+	for(const char c: appVersion)
+		if(c >= 0x20 && c < 0x7f && clean.size() < 64) clean += c;
+
+	std::lock_guard<std::mutex> lock(sAppVersionMtx);
+	sAppVersion = clean;
+}
+
+/*static*/ std::string RsInit::sharedVersion()
+{
+	std::string app;
+	{
+		std::lock_guard<std::mutex> lock(sAppVersionMtx);
+		app = sAppVersion;
+	}
+	if(app.empty()) return RS_SHARED_VERSION;
+
+	/* "0.6.7-1186-g438fa207b" gives "1186-g438fa207b"; a build that does not
+	 * know its commit keeps "0.6.7" */
+	std::string lib = RS_HUMAN_READABLE_VERSION;
+	const std::string start = std::string(RS_SHARED_VERSION) + "-";
+	if(lib.compare(0, start.size(), start) == 0) lib.erase(0, start.size());
+
+	return app + " lib " + lib;
 }
