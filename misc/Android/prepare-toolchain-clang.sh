@@ -593,6 +593,14 @@ build_restbed()
 	git_source_get "$S_dir" "$RESTBED_SOURCE_REPO" "${RESTBED_SOURCE_VERSION}" \
 		"dependency/asio" "dependency/catch" || return $?
 
+	# With a worker limit (RS_JSONAPI_SERVICE_THREADS), Service::start() waits
+	# for the workers by polling them every 5 ms as long as the service runs,
+	# 200 wake-ups per second. The wait ends as soon as the worker does,
+	# whatever the period: make it a long one.
+	restbedService="${S_dir}/source/corvusoft/restbed/service.cpp"
+	sed -i 's/milliseconds(5)/milliseconds(60000)/' "$restbedService" || return $?
+	grep -q 'milliseconds(60000)' "$restbedService" || return $?
+
 	rm -rf "$B_dir"; mkdir "$B_dir"
 	pushd "$B_dir"
 
