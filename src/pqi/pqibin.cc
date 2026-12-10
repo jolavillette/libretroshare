@@ -25,6 +25,9 @@
 #include "util/rsdir.h"
 #include "util/rsmemory.h"
 
+#include <limits>
+#include <vector>
+
 // #define DEBUG_PQIBIN
 
 BinFileInterface::BinFileInterface(const char *fname, int flags)
@@ -214,79 +217,54 @@ int BinEncryptedFileInterface::senddata(void* data, int len)
 }
 
 
+bool BinEncryptedFileInterface::decryptAll()
+{
+	if(haveData) // already done, and not closed since
+		return true;
+
+	uint64_t encrypDataLen64 = BinFileInterface::getFileSize();
+
+	if(encrypDataLen64 > uint64_t(std::numeric_limits<int>::max()))
+	{
+		std::cerr << __PRETTY_FUNCTION__ << ": cannot decrypt files of size > " << std::numeric_limits<int>::max() << std::endl;
+		return false;
+	}
+	int encrypDataLen = (int)encrypDataLen64;
+
+	if(encrypDataLen <= 0)
+		return false;
+
+	std::vector<char> encryptedData(encrypDataLen);
+
+	if(-1 == BinFileInterface::readdata(encryptedData.data(), encrypDataLen))
+		return false;
+
+	int sizeDataInt = 0;
+
+	if(!AuthSSL::instance().decrypt((void*&)(this->data), sizeDataInt, encryptedData.data(), encrypDataLen))
+		return false;
+
+	sizeData = sizeDataInt;
+	haveData = true;
+	return true;
+}
+
 int BinEncryptedFileInterface::readdata(void* data, int len)
 {
 	// to respect the inherited behavior of BinInterface
-	// the whole file is read and decryped and store to be read by subsequent calls
-	char* encryptedData = NULL;
-	int encrypDataLen = 0;
+	// the whole file is read and decrypted at the first call, and stored to be
+	// read by subsequent calls
+	if(!decryptAll())
+		return -1;
 
-
-	if(!haveData) // read whole data for first call, or first call after close()
+	if(len < 0 || cpyCount + (uint64_t)len > sizeData)
 	{
-
-                uint64_t encrypDataLen64 = BinFileInterface::getFileSize();
-                
-                if(encrypDataLen64 > uint64_t(~(int)0))
-                {
-                    std::cerr << __PRETTY_FUNCTION__ << ": cannot decrypt files of size > " << ~(int)0 << std::endl;
-                    return -1 ;
-                }
-		encrypDataLen = (int)encrypDataLen64 ;
-		encryptedData = new char[encrypDataLen];
-
-		// make sure assign was successful
-		if(encryptedData == NULL)
-			return -1;
-
-
-		if(-1 == BinFileInterface::readdata(encryptedData, encrypDataLen))
-		{
-			delete[] encryptedData;
-			return -1;
-		}
-
-		if((encrypDataLen > 0) && (encryptedData != NULL))
-		{
-            			int sizeDataInt = 0 ;
-                        
-				if(!AuthSSL::getAuthSSL()->decrypt((void*&)(this->data), sizeDataInt, encryptedData, encrypDataLen))
-				{
-					delete[] encryptedData;
-					return -1;
-				}
-                
-                		sizeData = sizeDataInt ;
-				haveData = true;
-				delete[] encryptedData;
-		}
-
-
-		if((uint64_t)len <= sizeData)
-		{
-			memcpy(data, this->data, len);
-			cpyCount += len;
-		}
-		else
-		{
-			std::cerr << "BinEncryptedFileInterface::readData(): Error, Asking for more data than present" << std::endl;
-			return -1;
-		}
+		std::cerr << "BinEncryptedFileInterface::readData(): Error, Asking for more data than present" << std::endl;
+		return -1;
 	}
-	else
-	{
 
-		if((cpyCount + len) <= (uint64_t)sizeData)
-		{
-			memcpy(data, (void *) ((this->data) + cpyCount), len);
-			cpyCount += len;
-		}
-		else
-		{
-			std::cerr << "BinEncryptedFileInterface::readData(): Error, Asking for more data than present" << std::endl;
-			return -1;
-		}
-	}
+	memcpy(data, this->data + cpyCount, len);
+	cpyCount += len;
 
 	return len;
 }
