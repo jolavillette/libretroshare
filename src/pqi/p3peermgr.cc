@@ -898,9 +898,9 @@ uint32_t p3PeerMgrIMPL::getConnectionType(const RsPeerId &/*sslId*/)
 int p3PeerMgrIMPL::getFriendCount(bool ssl, bool online)
 {
 	if (online) {
-		// count only online id's
+		// count only online id's, as the user is shown them (p3Peers only)
 		std::list<RsPeerId> onlineIds;
-		mLinkMgr->getOnlineList(onlineIds);
+		mLinkMgr->getShownOnlineList(onlineIds);
 
 		RsStackMutex stack(mPeerMtx); /****** STACK LOCK MUTEX *******/
 
