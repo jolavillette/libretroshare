@@ -2885,6 +2885,16 @@ bool p3IdService::cache_request_load(const RsGxsId &id, const std::list<RsPeerId
 
 	{
 		RS_STACK_MUTEX(mIdMtx);
+
+		// An id whose load is under way is not queued again: the next load would read it a second
+		// time. A list of thousands of identities asks for each of them several times while the first
+		// read of all of them takes seconds, which made every identity be read twice in a row.
+		if(mPendingCache.find(id) != mPendingCache.end())
+		{
+			mergeIds(mPendingCache, id, peers);
+			return true;
+		}
+
 		// merge, even if peers is empty
 		mergeIds(mCacheLoad_ToCache, id, peers);
 	}
@@ -3020,6 +3030,10 @@ bool p3IdService::cache_load_for_token(uint32_t token)
 	{
 		std::cerr << "p3IdService::cache_load_for_token() ERROR no data";
 		std::cerr << std::endl;
+
+		// the ids of that load can be asked again
+		RS_STACK_MUTEX(mIdMtx);
+		mPendingCache.clear();
 
 		return false;
 	}
@@ -4783,6 +4797,12 @@ void p3IdService::handleResponse(uint32_t token, uint32_t req_type
 		break;
 	case GXSIDREQ_CACHELOAD:
 		if (status == RsTokenService::COMPLETE) cache_load_for_token(token);
+		else if (status == RsTokenService::FAILED || status == RsTokenService::CANCELLED)
+		{
+			// the ids of that load can be asked again
+			RS_STACK_MUTEX(mIdMtx);
+			mPendingCache.clear();
+		}
 		break;
 	case GXSIDREQ_PGPHASH:
 		if (status == RsTokenService::COMPLETE) pgphash_handlerequest(token);
