@@ -2178,6 +2178,11 @@ bool p3GxsChannels::createComment(RsGxsComment& comment) // deprecated
 	return true;
 }
 
+std::error_condition p3GxsChannels::resetSynchronization()
+{
+	return RsGenExchange::netService()->resetSyncWithFriends();
+}
+
 std::error_condition p3GxsChannels::requestSynchronization()
 {
 	auto errc = RsGenExchange::netService()->checkUpdatesNow();

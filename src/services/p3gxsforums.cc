@@ -1676,6 +1676,11 @@ std::error_condition p3GxsForums::setPostKeepForever(
 	}
 }
 
+std::error_condition p3GxsForums::resetSynchronization()
+{
+	return RsGenExchange::netService()->resetSyncWithFriends();
+}
+
 std::error_condition p3GxsForums::requestSynchronization()
 {
 	auto errc = RsGenExchange::netService()->checkUpdatesNow();

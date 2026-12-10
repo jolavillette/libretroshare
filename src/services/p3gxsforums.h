@@ -190,6 +190,9 @@ public:
 
 	std::error_condition requestSynchronization() override;
 
+	/// @see RsGxsForums
+	std::error_condition resetSynchronization() override;
+
     /// implementation of rsGxsGorums
     ///
 	bool getGroupData(const uint32_t &token, std::vector<RsGxsForumGroup> &groups) override;

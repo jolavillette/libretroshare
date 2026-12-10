@@ -46,6 +46,10 @@ class RsGxsChannels;
 /// that builds against several versions of the library.
 #define RS_GXS_CHANNELS_REQUEST_SYNCHRONIZATION 1
 
+/// Defined when RsGxsChannels::resetSynchronization() and
+/// RsGxsForums::resetSynchronization() exist.
+#define RS_GXS_RESET_SYNCHRONIZATION 1
+
 extern RsGxsChannels* rsGxsChannels;
 
 struct RsGxsChannelStatistics: RsSerializable
@@ -488,6 +492,16 @@ public:
 	 * @return success or error details
 	 */
 	virtual std::error_condition requestSynchronization() = 0;
+
+	/**
+	 * @brief Forget when each friend last sent channel news, and ask the
+	 *  friends online again at once: they send their whole lists, and what
+	 *  this node lacks comes. It costs data: call it only on a request of the
+	 *  user.
+	 * @jsonapi{development}
+	 * @return success or error details
+	 */
+	virtual std::error_condition resetSynchronization() = 0;
 
     /**
      * \brief Retrieve statistics about the channel service

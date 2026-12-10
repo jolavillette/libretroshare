@@ -345,6 +345,17 @@ public:
 	{ return checkUpdatesFromPeers(); }
 
 	/**
+	 * @brief Forget when each friend last sent news (the times of the group
+	 *  and message sync kept per friend), then ask the friends online at
+	 *  once: each one sends its whole lists again, and the groups and
+	 *  messages this node lacks come. The choices made per group (sync and
+	 *  storage periods) stay.
+	 * @return success or error details
+	 */
+	virtual std::error_condition resetSyncWithFriends()
+	{ return std::errc::function_not_supported; }
+
+	/**
 	 * @brief request online peers to pull updates from our node ASAP
 	 * @param peers peers to which request pull from, if empty all available
 	 * peers are requested to pull

@@ -282,6 +282,9 @@ public:
 	/// @see RsNetworkExchangeService
 	std::error_condition checkUpdatesNow() override;
 
+	/// @see RsNetworkExchangeService
+	std::error_condition resetSyncWithFriends() override;
+
 private:
 
     /*!
