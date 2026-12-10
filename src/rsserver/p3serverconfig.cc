@@ -287,13 +287,24 @@ bool p3ServerConfig::getTotalCumulativeTraffic(RsCumulativeTrafficStats& stats)
     return true;
 }
 
+/// Debug probe, util/rssocketcensus.cc.
+bool rsSocketCensusOn();
+
 int 	p3ServerConfig::getTotalBandwidthRates(RsConfigDataRates &rates)
 {
+	int ret = 0;
 	if (rsBandwidthControl)
-	{
-		return rsBandwidthControl->getTotalBandwidthRates(rates);
-	}
-	return 0;
+		ret = rsBandwidthControl->getTotalBandwidthRates(rates);
+
+	// Debug probe (bugs.md #1): what each caller, the app's Statistics page
+	// included, is given.
+	if(rsSocketCensusOn())
+		RsInfo() << "Socket census: getTotalBandwidthRates ret " << ret
+		         << (rsBandwidthControl ? "" : " (no bandwidth control)")
+		         << " in " << rates.mTotalIn << " B out " << rates.mTotalOut
+		         << " B, rate in " << rates.mRateIn << " out " << rates.mRateOut
+		         << " kB/s";
+	return ret;
 }
 
 int 	p3ServerConfig::getAllBandwidthRates(std::map<RsPeerId, RsConfigDataRates> &ratemap)
