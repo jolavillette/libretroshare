@@ -169,9 +169,11 @@ public:
 	static void setPlatformHooks( std::function<void(bool)> sleepAllowedChanged,
 	                              std::function<void()> wakeUp );
 
-	/// Called for every item received from peer (pqiperson). Cheap unless
-	/// this phone may sleep.
-	void noteIncoming(const RsPeerId& peer);
+	/// Called for every item received (pqiperson). Cheap unless this phone
+	/// may sleep. The answer to a keep-alive does not wake the phone up:
+	/// nothing follows it, and the alarm that waits for it holds its own wake
+	/// lock.
+	void noteIncoming(uint16_t service, uint8_t subtype);
 
 	/// Called for every item sent to or received from peer (pqiperson). The
 	/// items of the quiet links are counted per service, and tick() logs the
