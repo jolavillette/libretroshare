@@ -23,6 +23,7 @@
 
 #include <cstdint>
 #include <map>
+#include <set>
 #include <vector>
 
 #include "retroshare/rsids.h"
@@ -36,6 +37,10 @@ class RsMobileLink;
  * Pointer to global instance of RsMobileLink service implementation
  * @jsonapi{development}
  */
+/// Defined when RsMobileLink::getKnownPhones() exists, for the code that
+/// builds against several versions of the library.
+#define RS_MOBILE_LINK_KNOWN_PHONES 1
+
 extern RsMobileLink* rsMobileLink;
 
 /// What a home knows of a phone among its friends.
@@ -224,4 +229,15 @@ public:
 	 * @param[out] phones one entry per phone
 	 */
 	virtual void getPhones(std::vector<RsMobileLinkPhoneInfo>& phones) = 0;
+
+	/**
+	 * @brief The friends' nodes known as phones: each one that said so to
+	 *  this node, whether or not this node serves phones. They are saved
+	 *  with the configuration and kept until the node says it is no longer a
+	 *  phone or stops being a friend, so that the user sees which friends are
+	 *  phones even while they are offline.
+	 * @jsonapi{development}
+	 * @param[out] phones the nodes of the friends that are phones
+	 */
+	virtual void getKnownPhones(std::set<RsPeerId>& phones) = 0;
 };
