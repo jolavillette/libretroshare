@@ -41,6 +41,9 @@
 
 #include <iostream>
 #include <fstream>
+#include <chrono>
+#include <iomanip>
+#include <sstream>
 
 //static const int MAX_TIME_KEEP_LOCATION_WITHOUT_CONTACT = 30*24*3600 ; // 30 days.
 
@@ -1602,18 +1605,76 @@ bool p3Peers::loadPgpKeyFromBinaryData( const unsigned char *bin_key_data,uint32
 	return res;
 }
 
+// Probe (debug only): how long reading a certificate takes, logged when it
+// takes CERT_PEER_PROBE_MS or more. The steps of the PGP block are on the
+// "CERT-PARSE pgp block" line logged just before, when they reach that time too.
+namespace {
+static const double CERT_PEER_PROBE_MS = 50.0 ;
+
+class CertParseProbe
+{
+public:
+	typedef std::chrono::steady_clock Clock ;
+
+	explicit CertParseProbe(size_t length) : mLength(length), mStart(Clock::now()) {}
+
+	void decoded() { mDecoded = Clock::now() ; }
+	void pgpRead() { mPgpRead = Clock::now() ; }
+
+	~CertParseProbe()
+	{
+		const Clock::time_point end = Clock::now() ;
+
+		if(ms(mStart,end) < CERT_PEER_PROBE_MS)
+			return ;
+
+		Clock::time_point last = mStart ;
+		std::ostringstream out ;
+		out << std::fixed << std::setprecision(2) ;
+		out << "CERT-PARSE: " << ms(mStart,end) << " ms for a certificate of " << mLength << " characters: " ;
+		step(out,"decode",mDecoded,last) ;
+		step(out,", pgp block",mPgpRead,last) ;
+		out << ", rest " << ms(last,end) << " ms" ;
+		RsWarn() << out.str() ;
+	}
+
+private:
+	static double ms(Clock::time_point from,Clock::time_point to)
+	{
+		return std::chrono::duration<double,std::milli>(to - from).count() ;
+	}
+	static void step(std::ostringstream& out,const char *name,Clock::time_point t,Clock::time_point& last)
+	{
+		if(t == Clock::time_point())
+		{
+			out << name << " not reached" ;
+			return ;
+		}
+		out << name << " " << ms(last,t) << " ms" ;
+		last = t ;
+	}
+
+	size_t mLength ;
+	Clock::time_point mStart, mDecoded, mPgpRead ;
+};
+}
+
 bool p3Peers::loadDetailsFromStringCert( const std::string &certstr,
                                          RsPeerDetails &pd,
                                          uint32_t& error_code )
 {
 	Dbg3() << __PRETTY_FUNCTION__ << std::endl;
+	CertParseProbe probe(certstr.size());
 
 	auto certPtr = RsCertificate::fromString(certstr, error_code);
+	probe.decoded();
 	if(!certPtr) return false;
 
 	RsCertificate& cert = *certPtr;
 
-    if(!AuthPGP::getPgpDetailsFromBinaryBlock( cert.pgp_key(), cert.pgp_key_size(), pd.gpg_id, pd.name, pd.gpgSigners ))
+	const bool pgpRead = AuthPGP::getPgpDetailsFromBinaryBlock( cert.pgp_key(), cert.pgp_key_size(), pd.gpg_id, pd.name, pd.gpgSigners );
+	probe.pgpRead();
+	if(!pgpRead)
 		return false;
 
 	Dbg4() << __PRETTY_FUNCTION__ << " Parsing cert for sslid, location, ext "
