@@ -126,6 +126,15 @@ class peerConnectState
         rstime_t deniedTS;
 	bool deniedInConnAttempt; /* is below valid */
 	peerConnectAddress deniedConnectionAttempt;
+
+	/* What the user is shown. A link is up for the services as soon as
+	 * RS_PEER_S_CONNECTED is set, but the GUI is told only once the peer has
+	 * sent its first item, or after PEER_LINK_SHOWN_DELAY: in TLS 1.3 a
+	 * friend that has not accepted us refuses us one round trip after our
+	 * handshake succeeded, and such a link is never shown. */
+	bool linkShown;        /* NODE_CONNECTED posted for the current link */
+	rstime_t linkUpTS;     /* when the current link came up, 0 when down */
+	uint32_t shownActions; /* RS_PEER_CONNECTED / RS_PEER_DISCONNECTED to post */
 };
 
 class p3tunnel; 
@@ -172,6 +181,8 @@ virtual bool	connectAttempt(const RsPeerId &id, struct sockaddr_storage &raddr,
 	
 virtual bool 	connectResult(const RsPeerId &id, bool success, bool isIncomingConnection, uint32_t flags, const struct sockaddr_storage &remote_peer_address) = 0;
 virtual bool	retryConnect(const RsPeerId &id) = 0;
+	/* The peer sent its first item over the current link. */
+virtual void	firstItemReceived(const RsPeerId & /*id*/) {}
 
 	/* Network Addresses */
 virtual bool 	setLocalAddress(const struct sockaddr_storage &addr) = 0;
@@ -229,6 +240,7 @@ virtual bool	connectAttempt(const RsPeerId &id, struct sockaddr_storage &raddr,
 	
 virtual bool 	connectResult(const RsPeerId &id, bool success, bool isIncomingConnection, uint32_t flags, const struct sockaddr_storage &remote_peer_address);
 virtual bool	retryConnect(const RsPeerId &id);
+virtual void	firstItemReceived(const RsPeerId &id);
 
 	/* Network Addresses */
 virtual bool 	setLocalAddress(const struct sockaddr_storage &addr);
@@ -267,6 +279,9 @@ int 	removeFriend(const RsPeerId &ssl_id);
 
 void 	printPeerLists(std::ostream &out);
 
+	/* Connected peers whose link is shown to the user (see linkShown). */
+void	getShownOnlineList(std::list<RsPeerId> &ssl_peers);
+
     virtual bool checkPotentialAddr(const sockaddr_storage& addr);
 
 	/// A phone in background dials only its homes (MobileLink). Set once at
@@ -284,6 +299,7 @@ protected:
 
 	/* Internal Functions */
 void 	statusTick();
+void	locked_showLink(peerConnectState &peer);
 
 	/* monitor control */
 void 	tickMonitors();
@@ -324,6 +340,7 @@ private:
         uint32_t mRetryPeriod;
 
 	bool     mStatusChanged;
+	bool     mShownChanged; /* some shownActions to post */
 
 	struct sockaddr_storage mLocalAddress;
 
