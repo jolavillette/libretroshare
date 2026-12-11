@@ -243,16 +243,18 @@ RsSerialiser* p3HistoryMgr::setupSerialiser()
 
 bool p3HistoryMgr::saveList(bool& cleanup, std::list<RsItem*>& saveData)
 {
-	cleanup = false;
+	// Copies: the file is written on a thread of its own (see
+	// saveInBackground()) while messages keep coming in.
+	cleanup = true;
 
-	mHistoryMtx.lock(); /********** STACK LOCKED MTX ******/
+	RsStackMutex stack(mHistoryMtx); /********** STACK LOCKED MTX ******/
 
 	std::map<RsPeerId, std::map<uint32_t, RsHistoryMsgItem*> >::iterator mit;
 	std::map<uint32_t, RsHistoryMsgItem*>::iterator lit;
 	for (mit = mMessages.begin(); mit != mMessages.end(); ++mit) {
 		for (lit = mit->second.begin(); lit != mit->second.end(); ++lit) {
 			if (lit->second->saveToDisc) {
-				saveData.push_back(lit->second);
+				saveData.push_back(new RsHistoryMsgItem(*lit->second));
 			}
 		}
 	}
@@ -297,23 +299,8 @@ bool p3HistoryMgr::saveList(bool& cleanup, std::list<RsItem*>& saveData)
 	vitem->tlvkvs.pairs.push_back(kv);
 
 	saveData.push_back(vitem);
-	saveCleanupList.push_back(vitem);
 
 	return true;
-}
-
-void p3HistoryMgr::saveDone()
-{
-	/* clean up the save List */
-	std::list<RsItem*>::iterator it;
-	for (it = saveCleanupList.begin(); it != saveCleanupList.end(); ++it) {
-		delete (*it);
-	}
-
-	saveCleanupList.clear();
-
-	/* unlock mutex */
-	mHistoryMtx.unlock(); /****** MUTEX UNLOCKED *******/
 }
 
 bool p3HistoryMgr::loadList(std::list<RsItem*>& load)

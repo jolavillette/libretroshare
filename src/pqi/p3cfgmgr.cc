@@ -26,6 +26,10 @@
 #include "pqi/pqibin.h"
 #include "pqi/pqistore.h"
 #include <errno.h>
+#include <chrono>
+#if defined(__linux__) || defined(__APPLE__)
+#include <pthread.h>
+#endif
 #include <condition_variable>
 #include <deque>
 #include <mutex>
@@ -74,14 +78,31 @@ void p3ConfigMgr::saveConfiguration()
     saveConfig(CheckPriority::SAVE_WHEN_CLOSING);
 }
 
+static bool configFileBusy(const std::string& cfg);
+
 void p3ConfigMgr::saveConfig(CheckPriority t)
 {
 	bool ok= true;
 
 	RsStackMutex stack(cfgMtx);  /***** LOCK STACK MUTEX ****/
 
+	// completeConfiguration() made the last saves: a save started now could
+	// still be running when the services are deleted
+	if(!mConfigSaveActive)
+		return;
+
+	const bool periodic = (t != CheckPriority::SAVE_WHEN_CLOSING);
+
 	std::list<pqiConfig *>::iterator it;
 	for(it = mConfigs.begin(); it != mConfigs.end(); ++it)
+	{
+		const bool background = periodic && (*it)->saveInBackground();
+
+		// The previous save of this file is still being written or put in
+		// place: the config keeps its change flags for a later check.
+		if(background && configFileBusy((*it)->Filename()))
+			continue;
+
         if ((*it)->HasConfigChanged(t))
 		{
 #ifdef CONFIG_DEBUG
@@ -89,8 +110,10 @@ void p3ConfigMgr::saveConfig(CheckPriority t)
 			std::cerr << *it;
 			std::cerr << std::endl;
 #endif
-			ok &= (*it)->saveConfiguration();
+			ok &= background ? (*it)->saveConfigurationInBackground(t)
+			                 : (*it)->saveConfiguration();
 		}
+	}
 }
 
 
@@ -231,6 +254,29 @@ public:
 		mCond.notify_all();
 	}
 
+	// Marks this config file as pending while it is written on another
+	// thread: waitIdle() and drainAndStop() wait for it too. The entry ends
+	// with the commit pushed for it, or with release().
+	// Returns false if the file is already pending.
+	bool tryReserve(const std::string& cfg)
+	{
+		std::lock_guard<std::mutex> lock(mMtx);
+		return mPending.insert(cfg).second;
+	}
+
+	void release(const std::string& cfg)
+	{
+		std::lock_guard<std::mutex> lock(mMtx);
+		mPending.erase(cfg);
+		mCond.notify_all();
+	}
+
+	bool isPending(const std::string& cfg)
+	{
+		std::lock_guard<std::mutex> lock(mMtx);
+		return mPending.count(cfg) > 0;
+	}
+
 	// Returns once every pending commit is done, and ends the thread.
 	void drainAndStop()
 	{
@@ -311,6 +357,52 @@ private:
 	std::thread mThread;
 	bool mStop = false;
 };
+
+ConfigFileCommitter::Commit configCommit(const std::string& cfgFname)
+{
+	return { cfgFname + "_new", cfgFname + ".sgn" + "_new",
+	         cfgFname, cfgFname + ".sgn" };
+}
+
+// Writes the items, encrypted, to the "_new" file of cfgFname and returns its
+// hash. The stream takes the serialiser, and the items unless cleanup is false.
+// The file is closed on return, before the renames (needed on Windows).
+RsFileHash writeConfigItems( RsSerialiser* rss, const std::string& cfgFname,
+                             const std::list<RsItem *>& items, bool cleanup )
+{
+	const std::string newCfgFname = configCommit(cfgFname).newCfg;
+
+	BinEncryptedFileInterface *cfg_bio = new BinEncryptedFileInterface(
+	            newCfgFname.c_str(), BIN_FLAGS_HASH_DATA | BIN_FLAGS_WRITEABLE );
+
+	pqiSSLstore stream( rss, RsPeerId(), cfg_bio,
+	                    BIN_FLAGS_WRITEABLE | (cleanup ? 0 : BIN_FLAGS_NO_DELETE) );
+
+	if(!stream.encryptedSendItems(items))
+		throw std::runtime_error("(EE) Error while writing config file " + cfgFname + ": file dropped!!");
+
+	return cfg_bio->gethash();
+}
+
+// Signs the hash of the config file into its ".sgn_new" file.
+void writeConfigSignature(const std::string& cfgFname, const RsFileHash& strHash)
+{
+	std::string signature;
+
+	if(!AuthSSL::getAuthSSL()->SignData(strHash.toByteArray(),strHash.SIZE_IN_BYTES, signature))
+		throw std::runtime_error("(EE) Error while signing config file " + cfgFname + ": file dropped!!");
+
+	const std::string newSignFname = configCommit(cfgFname).newSign;
+	BinMemInterface signbio(signature.c_str(), signature.length(), BIN_FLAGS_READABLE);
+
+	if(!signbio.writetofile(newSignFname.c_str()))
+		throw std::runtime_error("(EE) Error while writing to signature file " + newSignFname + ": file dropped!!");
+}
+}
+
+static bool configFileBusy(const std::string& cfg)
+{
+	return ConfigFileCommitter::instance().isPending(cfg);
 }
 
 p3Config::p3Config()
@@ -466,65 +558,33 @@ static void finishConfigFileCommits()
 
 bool p3Config::saveConfig()
 {
-	// The previous save of this file can still be on its way to the disk: its
-	// "_new" files are not written again before it is in place.
-	ConfigFileCommitter::instance().waitIdle(Filename());
+	const std::string cfgFname = Filename();
+
+	// The previous save of this file can still be written in the background
+	// or on its way to the disk: its "_new" files are not written again
+	// before it is in place.
+	ConfigFileCommitter::instance().waitIdle(cfgFname);
 
 	bool cleanup = true;
 	std::list<RsItem *> toSave;
 	saveList(cleanup, toSave); // a service can keep its data locked until saveDone()
 	bool done = false;
 
-	// temporarily append new to files as these will replace current configuration
-	std::string newCfgFname = Filename() + "_new";
-	std::string newSignFname = Filename() + ".sgn" + "_new";
-
-	std::string cfgFname = Filename();
-	std::string signFname = Filename() + ".sgn";
-
     std::cerr << "(II) Saving configuration file " << cfgFname << std::endl;
     bool ok = false;
 
     try
     {
-        RsFileHash strHash;
-
-        // Write within a scope to auto-delete stream (and close the file while deleting cfg_bio) when finished, which should be done before
-        // trying to rename the files on windows.
-        {
-            uint32_t bioflags = BIN_FLAGS_HASH_DATA | BIN_FLAGS_WRITEABLE;
-
-            BinEncryptedFileInterface *cfg_bio = new BinEncryptedFileInterface(newCfgFname.c_str(), bioflags);
-
-            uint32_t stream_flags = BIN_FLAGS_WRITEABLE | (cleanup?0:BIN_FLAGS_NO_DELETE);
-
-            pqiSSLstore stream(setupSerialiser(), RsPeerId(), cfg_bio, stream_flags);
-
-            if(!stream.encryptedSendItems(toSave))
-                throw std::runtime_error("(EE) Error while writing config file " + Filename() + ": file dropped!!");
-
-            /* store the hash */
-            strHash = cfg_bio->gethash();
-        }
+        const RsFileHash strHash = writeConfigItems(setupSerialiser(), cfgFname, toSave, cleanup);
 
         // The items are written: the service's data can be unlocked.
         saveDone();
         done = true;
 
-        /* sign data */
-        std::string signature;
-
-        if(!AuthSSL::getAuthSSL()->SignData(strHash.toByteArray(),strHash.SIZE_IN_BYTES, signature))
-            throw std::runtime_error("(EE) Error while signing config file " + Filename() + ": file dropped!!");
-
-        /* write signature to configuration */
-        BinMemInterface signbio(signature.c_str(), signature.length(), BIN_FLAGS_READABLE);
-
-        if(!signbio.writetofile(newSignFname.c_str()))
-            throw std::runtime_error("(EE) Error while writing to signature file " + newSignFname + ": file dropped!!");
+        writeConfigSignature(cfgFname, strHash);
 
         // The flush to the disk and the renames are done by ConfigFileCommitter
-        ConfigFileCommitter::instance().push({newCfgFname, newSignFname, cfgFname, signFname});
+        ConfigFileCommitter::instance().push(configCommit(cfgFname));
 
         setHash(strHash);
         ok = true;
@@ -538,6 +598,93 @@ bool p3Config::saveConfig()
     if(!done)
         saveDone(); // callback to inherited class to unlock any Mutexes protecting saveList() data
     return ok;
+}
+
+bool p3Config::saveConfigurationInBackground(RsConfigMgr::CheckPriority t)
+{
+	const std::string cfgFname = Filename();
+
+	// p3ConfigMgr skips a busy file, this is not expected: the save waits for
+	// the next check
+	if(!ConfigFileCommitter::instance().tryReserve(cfgFname))
+	{
+		pqiConfig::IndicateConfigChanged(t);
+		return true;
+	}
+
+	const auto t0 = std::chrono::steady_clock::now();
+
+	bool cleanup = true;
+	std::list<RsItem *> toSave;
+	saveList(cleanup, toSave);
+
+	if(!cleanup)
+	{
+		// the service's own items, not copies: written here, before saveDone()
+		RsWarn() << cfgFname << ": saveList() gave no copies, saved on the calling thread";
+		const bool ok = writeReservedFiles(setupSerialiser(), cfgFname, toSave, false, -1);
+		saveDone();
+		return ok;
+	}
+
+	saveDone();
+	RsSerialiser* rss = setupSerialiser();
+	const double coreMs = std::chrono::duration<double, std::milli>(
+	            std::chrono::steady_clock::now() - t0 ).count();
+
+	try
+	{
+		std::thread([this, rss, cfgFname, toSave, coreMs]()
+		{
+#if defined(__linux__)
+			pthread_setname_np(pthread_self(), "config save");
+#elif defined(__APPLE__)
+			pthread_setname_np("config save");
+#endif
+			writeReservedFiles(rss, cfgFname, toSave, true, coreMs);
+		}).detach();
+	}
+	catch(const std::system_error& e)
+	{
+		RsWarn() << cfgFname << ": no thread to save it (" << e.what() << "), saved on the calling thread";
+		return writeReservedFiles(rss, cfgFname, toSave, true, coreMs);
+	}
+
+	return true;
+}
+
+bool p3Config::writeReservedFiles( RsSerialiser* rss, const std::string& cfgFname,
+                                   const std::list<RsItem *>& items, bool cleanup,
+                                   double coreMs )
+{
+	const auto t0 = std::chrono::steady_clock::now();
+
+	try
+	{
+		const RsFileHash strHash = writeConfigItems(rss, cfgFname, items, cleanup);
+		writeConfigSignature(cfgFname, strHash);
+
+		// before the push: once the commit is done, completeConfiguration()
+		// can return and the service be deleted
+		setHash(strHash);
+
+		ConfigFileCommitter::instance().push(configCommit(cfgFname));
+	}
+	catch (std::runtime_error& e)
+	{
+		RsErr() << e.what();
+		ConfigFileCommitter::instance().release(cfgFname);
+		return false;
+	}
+
+	if(coreMs >= 0)
+		RsInfo() << "Saved configuration file " << cfgFname << " in the background: "
+		         << items.size() << " items, "
+		         << static_cast<long>(coreMs) << " ms on the calling thread, "
+		         << static_cast<long>(std::chrono::duration<double, std::milli>(
+		                std::chrono::steady_clock::now() - t0 ).count())
+		         << " ms to write";
+	return true;
 }
 
 
