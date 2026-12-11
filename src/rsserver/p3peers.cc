@@ -864,6 +864,18 @@ bool 	p3Peers::connectAttempt(const RsPeerId &id)
 	return mLinkMgr->retryConnect(id);
 }
 
+bool p3Peers::addToNoDialList(const RsPeerId& sslId)
+{ return mPeerMgr->addToNoDialList(sslId); }
+
+bool p3Peers::removeFromNoDialList(const RsPeerId& sslId)
+{ return mPeerMgr->removeFromNoDialList(sslId); }
+
+bool p3Peers::isInNoDialList(const RsPeerId& sslId)
+{ return mPeerMgr->isInNoDialList(sslId); }
+
+void p3Peers::getNoDialList(std::set<RsPeerId>& sslIds)
+{ mPeerMgr->getNoDialList(sslIds); }
+
 void p3Peers::getIPServersList(std::list<std::string>& ip_servers) 
 {
 	mNetMgr->getIPServersList(ip_servers) ;
