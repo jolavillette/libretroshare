@@ -120,15 +120,6 @@ enum class RsConfigUserLvl : uint8_t
 #define RS_CONFIG_ADVANCED		0x0101
 
 
-enum class RsOpMode : uint8_t
-{
-	FULL	= 1,
-	NOTURTLE= 2,
-	GAMING	= 3,
-	MINIMAL	= 4
-};
-
-
 class RsConfigStartup
 {
 	public:
@@ -481,29 +472,6 @@ public:
     virtual bool getConfigurationOption(uint32_t key, std::string &opt) = 0;
     virtual bool setConfigurationOption(uint32_t key, const std::string &opt) = 0;
 
-
-    /* Operating Mode */
-	/**
-	 * @brief getOperatingMode get current operating mode
-	 * @jsonapi{development}
-	 * @return return the current operating mode
-	 */
-	virtual RsOpMode getOperatingMode() = 0;
-
-	/**
-	 * @brief setOperatingMode set the current oprating mode
-	 * @jsonapi{development}
-	 * @param[in] opMode new opearting mode
-	 * @return
-	 */
-	virtual bool setOperatingMode(RsOpMode opMode) = 0;
-
-	/**
-	 * @brief setOperatingMode set the current operating mode from string
-	 * @param[in] opModeStr new operating mode as string
-	 * @return
-	 */
-	virtual bool setOperatingMode(const std::string &opModeStr) = 0;
 
 	/* Data Rate Control */
 	/**
