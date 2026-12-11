@@ -40,6 +40,13 @@ else()
   get_target_property(HEADERS_FOR_JSONAPI ${PROJECT_NAME} SOURCES)
 endif()
 
+# Doxygen reads the whole source tree: the header of a service that is not
+# built is left out, or its JSON API wrappers would reference a missing instance.
+set(JSON_API_EXCLUDED_HEADERS "")
+if(NOT RS_VOIP)
+  set(JSON_API_EXCLUDED_HEADERS "${PROJECT_SOURCE_DIR}/src/retroshare/rsvoip.h")
+endif()
+
 configure_file(
   "jsonapi-generator-doxygen.conf.in"
   "jsonapi-generator-doxygen.conf"
