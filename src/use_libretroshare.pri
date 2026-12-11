@@ -117,6 +117,8 @@ rs_jsonapi {
 
 linux-* {
     mLibs += dl
+    # OpenMP runtime needed for parallel deserialization in rsgenexchange.cc
+    LIBS += -fopenmp
 }
 
 rs_broadcast_discovery {
