@@ -111,6 +111,13 @@ protected:
      */
     virtual void	IndicateConfigChanged(RsConfigMgr::CheckPriority t = RsConfigMgr::CheckPriority::SAVE_WHEN_CLOSING);
 
+    /**
+     * true: the saves asked by the core loop's periodic checks are written on
+     * a thread of their own, see p3Config::saveConfigurationInBackground().
+     * The saves at shutdown stay synchronous.
+     */
+    virtual bool saveInBackground() const { return false; }
+
     void	setHash(const RsFileHash& h);
 
     RsMutex cfgMtx;
@@ -125,6 +132,13 @@ private:
      * @param an index for the Confind which contains list of configuarations that can be tracked
      */
     bool    HasConfigChanged(RsConfigMgr::CheckPriority t);
+
+    /**
+     * Periodic save of a config whose saveInBackground() is true, asked by
+     * the check of priority t.
+     */
+    virtual bool saveConfigurationInBackground(RsConfigMgr::CheckPriority /*t*/)
+    { return saveConfiguration(); }
 
     Indicator ConfInd;
 
@@ -253,6 +267,22 @@ protected:
 	virtual void saveDone() {}
 
 private:
+
+	/**
+	 * Calls saveList() and saveDone() on the calling thread, then writes the
+	 * items on a thread of its own. saveList() must give copies (cleanup =
+	 * true): the service's data can change while they are written.
+	 */
+	virtual bool saveConfigurationInBackground(RsConfigMgr::CheckPriority t);
+
+	/**
+	 * Writes the items to the "_new" files of cfgFname, signs them and hands
+	 * them to the committer, whose entry for this file was reserved by the
+	 * caller and is released on failure.
+	 */
+	bool writeReservedFiles( RsSerialiser* rss, const std::string& cfgFname,
+	                         const std::list<RsItem *>& items, bool cleanup,
+	                         double coreMs );
 
 	bool loadConfig();
 	bool saveConfig();
