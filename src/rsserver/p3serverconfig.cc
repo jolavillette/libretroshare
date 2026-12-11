@@ -19,7 +19,6 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.       *
  *                                                                             *
  *******************************************************************************/
-#include <retroshare/rsturtle.h>
 #include "rsserver/p3serverconfig.h"
 #include "services/p3bwctrl.h"
 #include "rsitems/rstrafficstatsitems.h"
@@ -45,7 +44,7 @@ p3ServerConfig::p3ServerConfig(p3PeerMgr *peerMgr, p3LinkMgr *linkMgr, p3NetMgr 
     , mUserLevel(RsConfigUserLvl::NEW) // START LEVEL
     , mRateDownload(DEFAULT_DOWNLOAD_KB_RATE), mRateUpload(DEFAULT_UPLOAD_KB_RATE)
     , mRateDownloadWhenIdle(DEFAULT_DOWNLOAD_KB_RATE), mRateUploadWhenIdle(DEFAULT_UPLOAD_KB_RATE)
-    , mIsIdle(false), mOpMode(RsOpMode::FULL)
+    , mIsIdle(false)
 {
 }
 
@@ -81,9 +80,7 @@ void p3ServerConfig::load_config()
 		mRateUpload = DEFAULT_UPLOAD_KB_RATE;
 	}
 
-	/* enable operating mode */
-	RsOpMode opMode = getOperatingMode();
-	switchToOperatingMode(opMode);
+	applyMaxDataRates();
 }
 
 
@@ -448,101 +445,10 @@ RsConnectModes p3ServerConfig::getConnectModes()
 	return mNetMgr->getConnectModes();
 }
 
-        /* Operating Mode */
-#define RS_CONFIG_OPERATING_STRING 	"OperatingMode"
-
-RsOpMode p3ServerConfig::getOperatingMode()
-{
-#ifdef SAVE_OPERATING_MODE
-	std::string modestr = mGeneralConfig->getSetting(RS_CONFIG_OPERATING_STRING);
-	uint32_t mode = RsOpMode::FULL;
-
-	if (modestr == "FULL")
-	{
-		mode = RsOpMode::FULL;
-	}
-	else if (modestr == "NOTURTLE")
-	{
-		mode = RsOpMode::NOTURTLE;
-	}
-	else if (modestr == "GAMING")
-	{
-		mode = RsOpMode::GAMING;
-	}
-	else if (modestr == "MINIMAL")
-	{
-		mode = RsOpMode::MINIMAL;
-	}
-	return mode;
-#else
-	RsStackMutex stack(configMtx); /******* LOCKED MUTEX *****/
-	return mOpMode;
-#endif
-}
-
-
-bool p3ServerConfig::setOperatingMode(RsOpMode opMode)
-{
-#ifdef SAVE_OPERATING_MODE
-	std::string modestr = "FULL";
-	switch(opMode)
-	{
-	    case RsOpMode::FULL:
-			modestr = "FULL";
-		break;
-	    case RsOpMode::NOTURTLE:
-			modestr = "NOTURTLE";
-
-		break;
-	    case RsOpMode::GAMING:
-			modestr = "GAMING";
-
-		break;
-	    case RsOpMode::MINIMAL:
-			modestr = "MINIMAL";
-		break;
-	}
-	mGeneralConfig->setSetting(RS_CONFIG_OPERATING_STRING, modestr);
-#else
-	{
-		RsStackMutex stack(configMtx); /******* LOCKED MUTEX *****/
-		mOpMode = opMode;
-	}
-#endif
-	return switchToOperatingMode(opMode);
-}
-
-bool p3ServerConfig::setOperatingMode(const std::string &opModeStr)
-{
-	RsOpMode opMode = RsOpMode::FULL;
-	std::string upper;
-	stringToUpperCase(opModeStr, upper);
-
-	if (upper == "NOTURTLE")
-	{
-		opMode = RsOpMode::NOTURTLE;
-	}
-	else if (upper == "GAMING")
-	{
-		opMode = RsOpMode::GAMING;
-	}
-	else if (upper == "MINIMAL")
-	{
-		opMode = RsOpMode::MINIMAL;
-	}
-	else	// "FULL" by default
-	{
-		opMode = RsOpMode::FULL;
-	}
-
-	return setOperatingMode(opMode);
-}
-
-bool p3ServerConfig::switchToOperatingMode(RsOpMode opMode)
+void p3ServerConfig::applyMaxDataRates()
 {
 	float dl_rate = 0;
 	float ul_rate = 0;
-	bool turtle_enabled = true;
 
 	{
 		RS_STACK_MUTEX(configMtx); /******* LOCKED MUTEX *****/
@@ -553,45 +459,6 @@ bool p3ServerConfig::switchToOperatingMode(RsOpMode opMode)
 			dl_rate = mRateDownload;
 			ul_rate = mRateUpload;
 		}
-	}
-
-	RS_INFO("Switch to:", static_cast<int>(opMode));
-
-	switch (opMode)
-	{
-		default:
-		case RsOpMode::FULL:
-			/* switch on all transfers */
-			/* 100% bandwidth */
-			/* switch on popups, enable hashing */
-			turtle_enabled = true;
-		break;
-		case RsOpMode::NOTURTLE:
-			/* switch on all transfers - except turtle, enable hashing */
-			/* 100% bandwidth */
-			/* switch on popups, enable hashing */
-			turtle_enabled = false;
-
-		break;
-		case RsOpMode::GAMING:
-			/* switch on all transfers */
-			/* reduce bandwidth to 25% */
-			/* switch off popups, enable hashing */
-			turtle_enabled = true;
-
-			dl_rate *= 0.25;
-			ul_rate *= 0.25;
-		break;
-		case RsOpMode::MINIMAL:
-			/* switch off all transfers */
-			/* reduce bandwidth to 10%, but make sure there is enough for VoIP */
-			/* switch on popups, enable hashing */
-
-			turtle_enabled = false;
-
-			dl_rate *= 0.10;
-			ul_rate *= 0.10;
-		break;
 	}
 
 	if (dl_rate < MIN_MINIMAL_RATE)
@@ -605,11 +472,6 @@ bool p3ServerConfig::switchToOperatingMode(RsOpMode opMode)
 		mPqiHandler -> setMaxRate(false, ul_rate);
 		RS_INFO("D/L: ", dl_rate, " U/L: ", ul_rate);
 	}
-
-	rsTurtle->setSessionEnabled(turtle_enabled);
-	RS_INFO("Turtle Mode: ", turtle_enabled);
-
-	return true;
 }
 
 /* handle data rates.
