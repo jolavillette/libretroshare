@@ -90,6 +90,12 @@ struct RetroShareServiceAndroid
 	static jni::jint mobileLinkKeepAliveInterval(
 	        JNIEnv& env, jni::Class<RetroShareServiceAndroid>& );
 
+	/// MobileLink, called from Java: sets the keep-alive interval, in
+	/// seconds. Does nothing before login.
+	static void mobileLinkSetKeepAliveInterval(
+	        JNIEnv& env, jni::Class<RetroShareServiceAndroid>&,
+	        jni::jint seconds );
+
 	/// MobileLink: makes libretroshare tell the Java service when the phone
 	/// may sleep, and when something arrives while it may. Called once, at
 	/// load time.
