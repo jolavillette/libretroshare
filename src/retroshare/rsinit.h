@@ -283,6 +283,10 @@ public:
 	static int getSslPwdLen();
 	static bool getAutoLogin();
 	static void setAutoLogin(bool autoLogin);
+
+	/// True when auto-login has been turned off with setAutoLogin(false): the
+	/// saved password is then erased when RetroShare closes.
+	static bool autoLoginForgetRequested();
 	static bool RsClearAutoLogin() ;
 
     static std::string executablePath() ;
