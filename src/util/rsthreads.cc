@@ -408,6 +408,11 @@ void RsQueueThread::threadTick()
 void RsMutex::unlock()
 {
 	_thread_id = 0;
+#ifdef RS_MUTEX_DEBUG
+	_holder_function = nullptr;
+	_holder_file = nullptr;
+	_holder_line = 0;
+#endif
 	pthread_mutex_unlock(&realMutex);
 }
 
@@ -434,6 +439,24 @@ void RsMutex::lock()
 }
 
 #ifdef RS_MUTEX_DEBUG
+void RsStackMutex::logWait(double waited, pthread_t owner, const char* holderFunction, const char* holderFile,
+                           int holderLine) const
+{
+	// The holder named is the one seen when the wait began; others may have held the lock after it.
+	RsWarn() << "Mutex " << static_cast<const void*>(&mMtx) << " \"" << mMtx.name() << "\" waited for " << waited
+	         << " seconds in thread " << pthread_self() << " in " << _function_name << " in file " << _file_name
+	         << ":" << _lineno << "; held when the wait began by thread " << owner << " in "
+	         << (holderFunction ? holderFunction : "[no site recorded]") << " in file "
+	         << (holderFile ? holderFile : "") << ":" << holderLine;
+}
+
+void RsStackMutex::logHold(double held) const
+{
+	RsWarn() << "Mutex " << static_cast<const void*>(&mMtx) << " \"" << mMtx.name() << "\" locked for " << held
+	         << " seconds in thread " << pthread_self() << " in " << _function_name << " in file " << _file_name
+	         << ":" << _lineno;
+}
+
 double RsStackMutex::getCurrentTS()
 {
 
