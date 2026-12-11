@@ -270,11 +270,11 @@ protected:
 private:
 
 	/**
-	 * Reserves the file and starts a thread of its own that calls saveList()
-	 * and saveDone() and writes the items (saveReserved()). saveList() and
-	 * saveDone() must then be safe on another thread, and saveList() should
-	 * give copies (cleanup = true), so that the service's data is not locked
-	 * while the file is written.
+	 * Reserves the file and hands the save to the background save thread,
+	 * which calls saveList() and saveDone() and writes the items
+	 * (saveReserved()). saveList() and saveDone() must then be safe on another
+	 * thread, and saveList() should give copies (cleanup = true), so that the
+	 * service's data is not locked while the file is written.
 	 */
 	virtual bool saveConfigurationInBackground(RsConfigMgr::CheckPriority t);
 

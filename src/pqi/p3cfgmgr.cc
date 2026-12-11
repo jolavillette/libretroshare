@@ -27,6 +27,7 @@
 #include "pqi/pqistore.h"
 #include <errno.h>
 #include <chrono>
+#include <functional>
 #if defined(__linux__) || defined(__APPLE__)
 #include <pthread.h>
 #endif
@@ -358,6 +359,65 @@ private:
 	bool mStop = false;
 };
 
+// Runs the background saves (p3Config::saveConfigurationInBackground()) one
+// after the other on a thread of its own, started at the first one and kept:
+// creating a thread for each save, on the core loop, can take over 100 ms on
+// a busy Windows machine. The flushes and renames stay on ConfigFileCommitter's
+// thread, so that they never wait for a save. Never destroyed, and its thread
+// never ends: it waits for the next save until the process exits; the
+// reservations in ConfigFileCommitter make completeConfiguration() wait for
+// the saves under way.
+class BackgroundSaver
+{
+public:
+	static BackgroundSaver& instance()
+	{
+		static BackgroundSaver* saver = new BackgroundSaver;
+		return *saver;
+	}
+
+	// Throws std::system_error if its thread cannot be started; the task is
+	// then not queued.
+	void run(std::function<void()> task)
+	{
+		std::lock_guard<std::mutex> lock(mMtx);
+
+		if(!mThread.joinable())
+			mThread = std::thread(&BackgroundSaver::loop, this);
+
+		mTasks.push_back(std::move(task));
+		mCond.notify_one();
+	}
+
+private:
+	void loop()
+	{
+#if defined(__linux__)
+		pthread_setname_np(pthread_self(), "config save");
+#elif defined(__APPLE__)
+		pthread_setname_np("config save");
+#endif
+		std::unique_lock<std::mutex> lock(mMtx);
+
+		for(;;)
+		{
+			mCond.wait(lock, [&]() { return !mTasks.empty(); });
+
+			std::function<void()> task = std::move(mTasks.front());
+			mTasks.pop_front();
+
+			lock.unlock();
+			task();
+			lock.lock();
+		}
+	}
+
+	std::mutex mMtx;
+	std::condition_variable mCond;
+	std::deque<std::function<void()>> mTasks;
+	std::thread mThread;
+};
+
 ConfigFileCommitter::Commit configCommit(const std::string& cfgFname)
 {
 	return { cfgFname + "_new", cfgFname + ".sgn" + "_new",
@@ -618,19 +678,11 @@ bool p3Config::saveConfigurationInBackground(RsConfigMgr::CheckPriority t)
 	}
 
 	const double reserveMs = msSince(tStart);
-	const auto tThread = Clock::now();
+	const auto tHandOver = Clock::now();
 
 	try
 	{
-		std::thread([this, cfgFname]()
-		{
-#if defined(__linux__)
-			pthread_setname_np(pthread_self(), "config save");
-#elif defined(__APPLE__)
-			pthread_setname_np("config save");
-#endif
-			saveReserved(cfgFname);
-		}).detach();
+		BackgroundSaver::instance().run([this, cfgFname]() { saveReserved(cfgFname); });
 	}
 	catch(const std::system_error& e)
 	{
@@ -643,7 +695,7 @@ bool p3Config::saveConfigurationInBackground(RsConfigMgr::CheckPriority t)
 	if(totalMs >= 100)
 		RsWarn() << "Self-monitor: configuration file " << cfgFname << ": "
 		         << static_cast<long>(totalMs) << " ms on the calling thread to start its background save (reserve "
-		         << static_cast<long>(reserveMs) << " ms, thread start " << static_cast<long>(msSince(tThread)) << " ms)";
+		         << static_cast<long>(reserveMs) << " ms, hand-over to the save thread " << static_cast<long>(msSince(tHandOver)) << " ms)";
 
 	return true;
 }
