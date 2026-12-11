@@ -618,42 +618,24 @@ bool p3Config::saveConfigurationInBackground(RsConfigMgr::CheckPriority t)
 	}
 
 	const double reserveMs = msSince(tStart);
-	const auto t0 = Clock::now();
-
-	bool cleanup = true;
-	std::list<RsItem *> toSave;
-	saveList(cleanup, toSave);
-
-	if(!cleanup)
-	{
-		// the service's own items, not copies: written here, before saveDone()
-		RsWarn() << cfgFname << ": saveList() gave no copies, saved on the calling thread";
-		const bool ok = writeReservedFiles(setupSerialiser(), cfgFname, toSave, false, -1);
-		saveDone();
-		return ok;
-	}
-
-	saveDone();
-	RsSerialiser* rss = setupSerialiser();
-	const double coreMs = msSince(t0);
 	const auto tThread = Clock::now();
 
 	try
 	{
-		std::thread([this, rss, cfgFname, toSave, coreMs]()
+		std::thread([this, cfgFname]()
 		{
 #if defined(__linux__)
 			pthread_setname_np(pthread_self(), "config save");
 #elif defined(__APPLE__)
 			pthread_setname_np("config save");
 #endif
-			writeReservedFiles(rss, cfgFname, toSave, true, coreMs);
+			saveReserved(cfgFname);
 		}).detach();
 	}
 	catch(const std::system_error& e)
 	{
 		RsWarn() << cfgFname << ": no thread to save it (" << e.what() << "), saved on the calling thread";
-		return writeReservedFiles(rss, cfgFname, toSave, true, coreMs);
+		return saveReserved(cfgFname);
 	}
 
 	// the whole part of the calling thread, logged when it is long
@@ -661,15 +643,38 @@ bool p3Config::saveConfigurationInBackground(RsConfigMgr::CheckPriority t)
 	if(totalMs >= 100)
 		RsWarn() << "Self-monitor: configuration file " << cfgFname << ": "
 		         << static_cast<long>(totalMs) << " ms on the calling thread to start its background save (reserve "
-		         << static_cast<long>(reserveMs) << " ms, copy " << static_cast<long>(coreMs)
-		         << " ms, thread start " << static_cast<long>(msSince(tThread)) << " ms)";
+		         << static_cast<long>(reserveMs) << " ms, thread start " << static_cast<long>(msSince(tThread)) << " ms)";
 
 	return true;
 }
 
+bool p3Config::saveReserved(const std::string& cfgFname)
+{
+	const auto t0 = std::chrono::steady_clock::now();
+
+	bool cleanup = true;
+	std::list<RsItem *> toSave;
+	saveList(cleanup, toSave);
+
+	if(!cleanup)
+	{
+		// the service's own items, not copies: written before saveDone()
+		// unlocks them, so the service waits for the whole write
+		RsWarn() << cfgFname << ": saveList() gave no copies, its data stays locked while the file is written";
+		const bool ok = writeReservedFiles(setupSerialiser(), cfgFname, toSave, false, -1);
+		saveDone();
+		return ok;
+	}
+
+	saveDone();
+	return writeReservedFiles( setupSerialiser(), cfgFname, toSave, true,
+	                           std::chrono::duration<double, std::milli>(
+	                               std::chrono::steady_clock::now() - t0 ).count() );
+}
+
 bool p3Config::writeReservedFiles( RsSerialiser* rss, const std::string& cfgFname,
                                    const std::list<RsItem *>& items, bool cleanup,
-                                   double coreMs )
+                                   double copyMs )
 {
 	const auto t0 = std::chrono::steady_clock::now();
 
@@ -691,10 +696,10 @@ bool p3Config::writeReservedFiles( RsSerialiser* rss, const std::string& cfgFnam
 		return false;
 	}
 
-	if(coreMs >= 0)
+	if(copyMs >= 0)
 		RsInfo() << "Saved configuration file " << cfgFname << " in the background: "
 		         << items.size() << " items, "
-		         << static_cast<long>(coreMs) << " ms on the calling thread, "
+		         << static_cast<long>(copyMs) << " ms to copy them, "
 		         << static_cast<long>(std::chrono::duration<double, std::milli>(
 		                std::chrono::steady_clock::now() - t0 ).count())
 		         << " ms to write";
