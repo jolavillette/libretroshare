@@ -111,6 +111,14 @@ protected:
      */
     virtual void	IndicateConfigChanged(RsConfigMgr::CheckPriority t = RsConfigMgr::CheckPriority::SAVE_WHEN_CLOSING);
 
+    /**
+     * true: the saves asked by the core loop's periodic checks are made on a
+     * thread of their own, saveList() and saveDone() included, see
+     * p3Config::saveConfigurationInBackground(). The saves at shutdown stay
+     * synchronous.
+     */
+    virtual bool saveInBackground() const { return false; }
+
     void	setHash(const RsFileHash& h);
 
     RsMutex cfgMtx;
@@ -125,6 +133,13 @@ private:
      * @param an index for the Confind which contains list of configuarations that can be tracked
      */
     bool    HasConfigChanged(RsConfigMgr::CheckPriority t);
+
+    /**
+     * Periodic save of a config whose saveInBackground() is true, asked by
+     * the check of priority t.
+     */
+    virtual bool saveConfigurationInBackground(RsConfigMgr::CheckPriority /*t*/)
+    { return saveConfiguration(); }
 
     Indicator ConfInd;
 
@@ -253,6 +268,27 @@ protected:
 	virtual void saveDone() {}
 
 private:
+
+	/**
+	 * Reserves the file and starts a thread of its own that calls saveList()
+	 * and saveDone() and writes the items (saveReserved()). saveList() and
+	 * saveDone() must then be safe on another thread, and saveList() should
+	 * give copies (cleanup = true), so that the service's data is not locked
+	 * while the file is written.
+	 */
+	virtual bool saveConfigurationInBackground(RsConfigMgr::CheckPriority t);
+
+	/** saveList(), saveDone() and writeReservedFiles() for a reserved file */
+	bool saveReserved(const std::string& cfgFname);
+
+	/**
+	 * Writes the items to the "_new" files of cfgFname, signs them and hands
+	 * them to the committer, whose entry for this file was reserved by the
+	 * caller and is released on failure.
+	 */
+	bool writeReservedFiles( RsSerialiser* rss, const std::string& cfgFname,
+	                         const std::list<RsItem *>& items, bool cleanup,
+	                         double copyMs );
 
 	bool loadConfig();
 	bool saveConfig();
