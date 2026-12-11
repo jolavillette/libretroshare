@@ -357,6 +357,7 @@ list(APPEND RS_SOURCES
 	pqi/p3linkmgr.cc
 	pqi/pqihandler.cc
 	pqi/pqistreamer.cc
+	pqi/pqiechoprobe.cc
 	pqi/p3netmgr.cc
 	pqi/p3peermgr.cc
 	pqi/pqinetwork.cc
@@ -402,6 +403,7 @@ list(APPEND RS_IMPLEMENTATION_HEADERS
 	pqi/pqissl.h
 	pqi/pqistore.h
 	pqi/pqistreamer.h
+	pqi/pqiechoprobe.h
 	pqi/pqithreadstreamer.h
 	pqi/sslfns.h
 )
