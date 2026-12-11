@@ -552,6 +552,15 @@ public:
 	 */
 	virtual std::error_condition requestSynchronization() = 0;
 
+	/**
+	 * @brief Forget when each friend last sent forum news, and ask the friends
+	 *  online again at once: they send their whole lists, and what this node
+	 *  lacks comes. It costs data: call it only on a request of the user.
+	 * @jsonapi{development}
+	 * @return success or error details
+	 */
+	virtual std::error_condition resetSynchronization() = 0;
+
     /**
      * @brief updateReputationLevel
      * Updates the reputation level in the passed ForumPostEntry. This is normally
