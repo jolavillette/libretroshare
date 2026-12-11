@@ -768,6 +768,40 @@ public:
 	 */
 	virtual bool connectAttempt(const RsPeerId& sslId) = 0;
 
+	/**
+	 * @brief Stop calling a friend node: no more connection attempts and no
+	 *	DHT search for it from our side. The node stays a friend, so discovery
+	 *	does not add it again. Its own connections are still accepted, and the
+	 *	first one takes it out of the list. Meant for a node that refuses us.
+	 * @jsonapi{development}
+	 * @param[in] sslId SSL id of a friend node
+	 * @return false if the node is not a friend
+	 */
+	virtual bool addToNoDialList(const RsPeerId& sslId) = 0;
+
+	/**
+	 * @brief Call a node of the no-dial list again; an attempt starts at once
+	 * @jsonapi{development}
+	 * @param[in] sslId SSL id of the node
+	 * @return false if the node was not in the list
+	 */
+	virtual bool removeFromNoDialList(const RsPeerId& sslId) = 0;
+
+	/**
+	 * @brief Tell whether we stopped calling a node
+	 * @jsonapi{development}
+	 * @param[in] sslId SSL id of the node
+	 * @return true if the node is in the no-dial list
+	 */
+	virtual bool isInNoDialList(const RsPeerId& sslId) = 0;
+
+	/**
+	 * @brief Get the nodes we stopped calling, friends or not any more
+	 * @jsonapi{development}
+	 * @param[out] sslIds SSL ids of the nodes
+	 */
+	virtual void getNoDialList(std::set<RsPeerId>& sslIds) = 0;
+
 	virtual bool setLocation(const RsPeerId &ssl_id, const std::string &location) = 0; // location is shown in the gui to differentiate ssl certs
 
 	virtual bool setHiddenNode(const RsPeerId &id, const std::string &hidden_node_address) = 0;
