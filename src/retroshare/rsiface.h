@@ -74,7 +74,9 @@ public:
 	virtual void ConfigFinalSave() = 0;
 
 	/**
-	 * @brief Turn off RetroShare
+	 * @brief Turn off RetroShare. Over the JSON API the call goes through
+	 *	requestShutdown(): a front end that set a shutdown request handler, such
+	 *	as the Qt GUI, quits through its own shutdown path.
 	 * @jsonapi{development,manualwrapper}
 	 */
 	virtual void rsGlobalShutDown() = 0;
@@ -95,6 +97,22 @@ public:
 	 * @param callback function to call when shutdown is almost complete
 	 */
 	virtual void setShutdownCallback(const std::function<void(int)>& callback) = 0;
+
+	/**
+	 * @brief Set the handler requestShutdown() hands the request to. A front
+	 *	end whose main loop must be left before the core stops, such as
+	 *	QCoreApplication, sets it and calls rsGlobalShutDown() itself once that
+	 *	loop is left.
+	 * @param handler function asking the front end to quit, called from a
+	 *	thread of the library; an empty function removes it
+	 */
+	virtual void setShutdownRequestHandler(const std::function<void()>& handler) = 0;
+
+	/**
+	 * @brief Ask RetroShare to quit: call the handler set with
+	 *	setShutdownRequestHandler(), or rsGlobalShutDown() when none is set.
+	 */
+	virtual void requestShutdown() = 0;
 
 protected:
 	virtual ~RsControl() {}	// should not be used, hence it's private.
