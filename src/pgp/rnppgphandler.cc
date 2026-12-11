@@ -1954,6 +1954,16 @@ bool RNPPGPHandler::getKeyFingerprint(const RsPgpId& id, RsPgpFingerprint& fp) c
 {
 	RS_STACK_MUTEX(pgphandlerMtx);
 
+    // The certificate info of a keyring key keeps its fingerprint. RNP finds a key by its id by walking the
+    // whole keyring, and p3IdService asks for the fingerprint of every key in a row: thousands of walks while
+    // the mutex is taken and released in a tight loop, which kept the GUI waiting for it close to a second.
+    auto it = _public_keyring_map.find(id);
+    if(it != _public_keyring_map.end() && !it->second._fpr.isNull())
+    {
+        fp = it->second._fpr;
+        return true;
+    }
+
     RNP_KEY_HANDLE_STRUCT(key);
 
     if(rnp_locate_key(mRnpFfi,"keyid",id.toStdString().c_str(),&key)!=RNP_SUCCESS)
