@@ -158,6 +158,12 @@ public:
     CircleEntryCacheStatus mStatus;         // Overall state of the cache entry
     bool mAllIdsHere ;                      // True when all ids are knwon and available.
 
+    // Reloads of the missing member keys (CIRCLE_EVENT_RELOADIDS), see
+    // p3GxsCircles::locked_scheduleReloadIds()
+    uint32_t mMissingKeys;                  // member keys missing at the last check
+    uint32_t mReloadIdsDelay;               // seconds before the next reload
+    bool mReloadIdsScheduled;               // a reload event is pending
+
     // GxsCircle related data
 
 	RsGxsCircleId mCircleId;
@@ -354,6 +360,7 @@ protected:
 	bool locked_checkCircleCacheForAutoSubscribe(RsGxsCircleCache &cache);
     bool locked_processMembershipMessages(RsGxsCircleCache& cache,const std::vector<RsGxsMsgItem*>& items, GxsMsgReq& messages_to_delete,const std::set<RsGxsId>& own_ids);
     bool locked_processLoadingCacheEntry(RsGxsCircleCache &cache);
+    void locked_scheduleReloadIds(RsGxsCircleCache &cache, bool progress);
 	bool locked_checkCircleCacheForMembershipUpdate(RsGxsCircleCache &cache);
     bool locked_setGroupUnprocessedStatus(RsGxsCircleCache& cache,bool unprocessed);
     bool locked_subscribeToCircle(const RsGxsCircleId &grpId, bool subscribe);
