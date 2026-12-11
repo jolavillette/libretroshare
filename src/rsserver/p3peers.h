@@ -145,6 +145,10 @@ public:
     virtual void allowServerIPDetermination(bool) override;
     virtual bool getAllowServerIPDetermination() override;
     virtual bool resetOwnExternalAddressList() override;
+    virtual int cleanAddressHistory(const RsPeerId& sslId) override;
+    virtual int cleanAllAddressHistories() override;
+    virtual bool removeAddressFromHistory( const RsPeerId& sslId,
+                                           const std::string& address ) override;
 
 	/* Auth Stuff */
 	// Get the invitation (GPG cert + local/ext address + SSL id for the given peer)
