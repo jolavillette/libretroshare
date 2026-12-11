@@ -24,6 +24,7 @@
  *****/
 
 #include "util/rstime.h"
+#include "util/rsrandom.h"
 
 #include "retroshare/rsturtle.h"
 #include "fttransfermodule.h"
@@ -726,7 +727,7 @@ bool ftTransferModule::locked_tickPeerTransfer(peerInfo &info)
 			 * will mean variations in which peer
 			 * starts first. hopefully stop deadlocks.
 			 */
-			if (rand() % 12 != 0)
+			if (RsRandom::random_u32() % 12 != 0)
 				return false;
 		}
 
