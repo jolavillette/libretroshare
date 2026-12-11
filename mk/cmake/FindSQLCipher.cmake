@@ -32,10 +32,41 @@ if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.19)
 	set(HANDLE_VERSION_RANGE HANDLE_VERSION_RANGE)
 endif()
 
-find_package(PkgConfig)
-if(PkgConfig_FOUND)
-  # GLOBAL so the ALIAS below is legal before 3.18.
-  pkg_check_modules(SQLCipher IMPORTED_TARGET GLOBAL sqlcipher)
+# The Android and iOS toolchains build SQLCipher themselves and install
+# libsqlcipher.a with sqlcipher/sqlite3.h, without a sqlcipher.pc (the way
+# master's CMake looks for it): look for the library and the header directly.
+macro(rs_find_sqlcipher_files)
+  find_library(SQLCipher_LIBRARY sqlcipher)
+  find_path(SQLCipher_INCLUDE_DIR "sqlcipher/sqlite3.h"
+    PATH_SUFFIXES "include" "includes")
+  if(SQLCipher_LIBRARY AND SQLCipher_INCLUDE_DIR)
+    set(SQLCipher_FOUND TRUE)
+    if(NOT TARGET SQLCipher::SQLCipher)
+      add_library(SQLCipher::SQLCipher UNKNOWN IMPORTED GLOBAL)
+      set_target_properties(SQLCipher::SQLCipher PROPERTIES
+        IMPORTED_LOCATION "${SQLCipher_LIBRARY}"
+        INTERFACE_INCLUDE_DIRECTORIES "${SQLCipher_INCLUDE_DIR}/sqlcipher")
+    endif()
+  endif()
+endmacro()
+
+# Cross-compiling, the files of the target's root path come first: pkg-config
+# could hand over the build machine's sqlcipher.pc (Homebrew's on a Mac building
+# for iOS), whose headers belong to the host.
+if(CMAKE_CROSSCOMPILING)
+  rs_find_sqlcipher_files()
+endif()
+
+if(NOT SQLCipher_FOUND)
+  find_package(PkgConfig)
+  if(PkgConfig_FOUND)
+    # GLOBAL so the ALIAS below is legal before 3.18.
+    pkg_check_modules(SQLCipher IMPORTED_TARGET GLOBAL sqlcipher)
+  endif()
+endif()
+
+if(NOT SQLCipher_FOUND)
+  rs_find_sqlcipher_files()
 endif()
 
 include(FindPackageHandleStandardArgs)
