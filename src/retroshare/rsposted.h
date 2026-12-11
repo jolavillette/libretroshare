@@ -35,6 +35,10 @@
 
 class RsPosted;
 
+/// Defined when RsPosted::resetSynchronization() exists, for the code that
+/// builds against several versions of the library.
+#define RS_POSTED_RESET_SYNCHRONIZATION 1
+
 /**
  * Pointer to global instance of RsPosted service implementation
  * @jsonapi{development}
@@ -200,6 +204,16 @@ public:
      * @return false on error, true otherwise
      */
     virtual bool subscribeToBoard( const RsGxsGroupId& boardId, bool subscribe ) = 0;
+
+	/**
+	 * @brief Forget when each friend last sent board news, and ask the
+	 *  friends online again at once: they send their whole lists, and what
+	 *  this node lacks comes. It costs data: call it only on a request of the
+	 *  user.
+	 * @jsonapi{development}
+	 * @return success or error details
+	 */
+	virtual std::error_condition resetSynchronization() = 0;
 
 	/**
 	 * @brief Get all board messages, comments and votes in a given board
