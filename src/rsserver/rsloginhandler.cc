@@ -725,6 +725,8 @@ bool RsLoginHandler::enableAutoLogin(const RsPeerId& ssl_id,const std::string& s
 	/******************************** WINDOWS/UNIX SPECIFIC PART ******************/
 
 #endif
+	/* platforms with no place to store the password */
+	return false;
 }
 
 bool RsLoginHandler::clearAutoLogin(const RsPeerId& ssl_id)
