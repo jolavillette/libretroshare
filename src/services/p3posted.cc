@@ -63,6 +63,11 @@ RsServiceInfo p3Posted::getServiceInfo()
                 GXS_POSTED_MIN_MINOR_VERSION);
 }
 
+std::error_condition p3Posted::resetSynchronization()
+{
+	return RsGenExchange::netService()->resetSyncWithFriends();
+}
+
 bool p3Posted::groupShareKeys(const RsGxsGroupId& groupId,const std::set<RsPeerId>& peers)
 {
         RsGenExchange::shareGroupPublishKey(groupId,peers) ;
