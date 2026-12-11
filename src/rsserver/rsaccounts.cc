@@ -38,6 +38,7 @@
 #include <openssl/ssl.h>
 
 #include "retroshare/rsinit.h"
+#include "retroshare/rsevents.h"
 #include "rsaccounts.h"
 #include "util/rsdebug.h"
 #include "util/rsdir.h"
@@ -1428,12 +1429,16 @@ bool RsAccounts::init(const std::string& opt_base_dir,int& error_code)
         RsInfo() << "No secret keyring compatible with RNP lib was found, but an old keyring found for OpenPGP-SDK." ;
 #endif
 
+    RsSystemEvent::sendStartupStep(RsStartupStep::LOADING_KEYRING);
+
     AuthPGP::init(	pubring_pgp_file,
                     secring_pgp_file,
                     trustdb_pgp_file,
 	                pgp_dir + "/lock");
 
 	// load Accounts.
+	RsSystemEvent::sendStartupStep(RsStartupStep::READING_ACCOUNTS);
+
 	if (!rsAccountsDetails->loadAccounts())
     {
 		error_code = RS_INIT_NO_KEYRING ;
