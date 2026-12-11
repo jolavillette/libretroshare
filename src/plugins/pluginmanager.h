@@ -114,6 +114,13 @@ class RsPluginManager: public RsPluginHandler, public p3Config
 		//
 		void loadPlugins(const std::vector<std::string>& plugin_directories) ;
 
+		// Reads the file plugins.sha1 in each of the given directories, if present. The
+		// build writes it next to the executable: one line per plugin built with it, in
+		// the format of sha1sum. A plugin whose hash is listed there is loaded without
+		// asking the user, unless the user disabled it. Call before loadPlugins().
+		//
+		void loadPluginManifests(const std::vector<std::string>& directories) ;
+
 		// Explicit function to load a plugin programatically. 
 		// No hash-checking is performed (there's no DSO file to hash!)
 		// Mostly convenient for insering plugins in development.
@@ -143,6 +150,7 @@ class RsPluginManager: public RsPluginHandler, public p3Config
 		//
         std::set<RsFileHash> _accepted_hashes ; // accepted hash values for reference executable hash.
         std::set<RsFileHash> _rejected_hashes ; // rejected hash values for reference executable hash.
+		std::set<RsFileHash> _manifest_hashes ; // hashes listed in the plugins.sha1 files, see loadPluginManifests().
         RsFileHash _current_executable_hash ;		// At all times, the list of accepted plugins should be related to the current hash of the executable.
 		bool _allow_all_plugins ;
 		bool _reference_hash_loaded ; // a plugins.cfg with a reference executable hash was read: not the first run.
