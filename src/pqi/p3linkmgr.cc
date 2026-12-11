@@ -1813,8 +1813,12 @@ void  p3LinkMgrIMPL::locked_ConnectAttempt_CurrentAddresses(peerConnectState *pe
 	std::cerr << "p3LinkMgrIMPL::locked_ConnectAttempt_CurrentAddresses()";
 	std::cerr << std::endl;
 #endif
-	// Just push all the addresses onto the stack.
-	/* try "current addresses" first */
+	/* The current addresses (the one the friend was last reached at, or
+	 * the one it announced) go first, also when an earlier request left
+	 * addresses queued: behind them, a friend that is back would wait for
+	 * every dead address of its history to fail first, and a new request,
+	 * from the user or a periodic retry, would change nothing. */
+	std::list<peerConnectAddress> current;
 	if (locked_CheckPotentialAddr(localAddr))
 	{
 #ifdef LINKMGR_DEBUG
@@ -1833,7 +1837,7 @@ void  p3LinkMgrIMPL::locked_ConnectAttempt_CurrentAddresses(peerConnectState *pe
 		sockaddr_storage_clear(pca.srcaddr);
 		pca.bandwidth = 0;
 		
-		addAddressIfUnique(peer->connAddrs, pca, false);
+		addAddressIfUnique(current, pca, false);
 	}
 
 	if (locked_CheckPotentialAddr(serverAddr))
@@ -1854,8 +1858,16 @@ void  p3LinkMgrIMPL::locked_ConnectAttempt_CurrentAddresses(peerConnectState *pe
 		sockaddr_storage_clear(pca.srcaddr);
 		pca.bandwidth = 0;
 		
-		addAddressIfUnique(peer->connAddrs, pca, false);
+		addAddressIfUnique(current, pca, false);
 	}
+
+	for(const peerConnectAddress& first: current)
+		peer->connAddrs.remove_if([&first](const peerConnectAddress& queued)
+		{
+			return queued.type == first.type &&
+			        sockaddr_storage_same(queued.addr, first.addr);
+		});
+	peer->connAddrs.splice(peer->connAddrs.begin(), current);
 }
 
 
