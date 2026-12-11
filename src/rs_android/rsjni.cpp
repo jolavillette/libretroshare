@@ -57,7 +57,11 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad_retroshare(JavaVM* vm, void*)
 	            jni::MakeNativeMethod<
 	                decltype(&RetroShareServiceAndroid::mobileLinkKeepAliveInterval),
 	                &RetroShareServiceAndroid::mobileLinkKeepAliveInterval >(
-	                    "nativeMobileLinkKeepAliveInterval" )
+	                    "nativeMobileLinkKeepAliveInterval" ),
+	            jni::MakeNativeMethod<
+	                decltype(&RetroShareServiceAndroid::mobileLinkSetKeepAliveInterval),
+	                &RetroShareServiceAndroid::mobileLinkSetKeepAliveInterval >(
+	                    "nativeMobileLinkSetKeepAliveInterval" )
 	            );
 
 	RetroShareServiceAndroid::registerMobileLinkHooks();
