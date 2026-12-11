@@ -602,6 +602,11 @@ bool p3Config::saveConfig()
 
 bool p3Config::saveConfigurationInBackground(RsConfigMgr::CheckPriority t)
 {
+	using Clock = std::chrono::steady_clock;
+	auto msSince = [](Clock::time_point from)
+	{ return std::chrono::duration<double, std::milli>(Clock::now() - from).count(); };
+
+	const auto tStart = Clock::now();
 	const std::string cfgFname = Filename();
 
 	// p3ConfigMgr skips a busy file, this is not expected: the save waits for
@@ -612,7 +617,8 @@ bool p3Config::saveConfigurationInBackground(RsConfigMgr::CheckPriority t)
 		return true;
 	}
 
-	const auto t0 = std::chrono::steady_clock::now();
+	const double reserveMs = msSince(tStart);
+	const auto t0 = Clock::now();
 
 	bool cleanup = true;
 	std::list<RsItem *> toSave;
@@ -629,8 +635,8 @@ bool p3Config::saveConfigurationInBackground(RsConfigMgr::CheckPriority t)
 
 	saveDone();
 	RsSerialiser* rss = setupSerialiser();
-	const double coreMs = std::chrono::duration<double, std::milli>(
-	            std::chrono::steady_clock::now() - t0 ).count();
+	const double coreMs = msSince(t0);
+	const auto tThread = Clock::now();
 
 	try
 	{
@@ -649,6 +655,14 @@ bool p3Config::saveConfigurationInBackground(RsConfigMgr::CheckPriority t)
 		RsWarn() << cfgFname << ": no thread to save it (" << e.what() << "), saved on the calling thread";
 		return writeReservedFiles(rss, cfgFname, toSave, true, coreMs);
 	}
+
+	// the whole part of the calling thread, logged when it is long
+	const double totalMs = msSince(tStart);
+	if(totalMs >= 100)
+		RsWarn() << "Self-monitor: configuration file " << cfgFname << ": "
+		         << static_cast<long>(totalMs) << " ms on the calling thread to start its background save (reserve "
+		         << static_cast<long>(reserveMs) << " ms, copy " << static_cast<long>(coreMs)
+		         << " ms, thread start " << static_cast<long>(msSince(tThread)) << " ms)";
 
 	return true;
 }
