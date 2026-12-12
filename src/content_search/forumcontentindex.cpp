@@ -132,7 +132,12 @@ ForumContentIndex::ForumContentIndex(
     mUsable(false), mNeedsFullReindex(false)
 {
 	RS_STACK_MUTEX(mIndexMtx);
+	const auto start = std::chrono::steady_clock::now();
 	removeOldIndexes();
+	const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+	            std::chrono::steady_clock::now() - start ).count();
+	if(ms >= 500)
+		RsInfo() << "ForumContentIndex: old indexes checked in " << ms << " ms";
 	openDatabase();
 }
 
@@ -195,13 +200,34 @@ void ForumContentIndex::useWriteAheadLog()
 
 std::error_condition ForumContentIndex::openDatabase()
 {
-	auto open = [this]()
+	/* The steps of the opening are logged when it takes 500 ms or more: it
+	 * runs on the startup path, under mIndexMtx. */
+	using Clock = std::chrono::steady_clock;
+	const auto start = Clock::now();
+	auto last = start;
+	std::string steps;
+	auto lap = [&last, &steps](const char* name)
+	{
+		const auto now = Clock::now();
+		steps += std::string(steps.empty() ? "" : ", ") + name + " " +
+		        std::to_string( std::chrono::duration_cast<
+		                        std::chrono::milliseconds>(now - last).count() )
+		        + " ms";
+		last = now;
+	};
+	std::error_code walError;
+	const auto walSize = std::filesystem::file_size(
+	            std::filesystem::u8path(mDbPath + "-wal"), walError );
+
+	auto open = [this, &lap]()
 	{
 		mDb = std::make_unique<RetroDb>(
 		            mDbPath, RetroDb::OPEN_READWRITE_CREATE, mDbKey );
+		lap("SQLCipher open");
 		if(mDb->isOpen())
 		{
 			useWriteAheadLog();
+			lap("journal mode");
 			return true;
 		}
 
@@ -218,6 +244,7 @@ std::error_condition ForumContentIndex::openDatabase()
 		if(st.ok() && st.step() == SQLITE_ROW)
 			version = static_cast<int>(st.columnInt64(0));
 	}
+	lap("user_version");
 
 	/* The version is written only once a full re-index has completed, so an
 	 * interrupted re-index is started again from scratch at next startup. */
@@ -252,7 +279,16 @@ std::error_condition ForumContentIndex::openDatabase()
 			return std::errc::function_not_supported;
 		}
 		mNeedsFullReindex = true;
+		lap("new index");
 	}
+
+	const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+	            Clock::now() - start ).count();
+	if(ms >= 500)
+		RsInfo() << "ForumContentIndex: index opened in " << ms << " ms ("
+		         << steps << "), -wal file found at start: "
+		         << (walError ? std::string("none")
+		                      : std::to_string(walSize) + " bytes");
 
 	mUsable = true;
 	return std::error_condition();
