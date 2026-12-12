@@ -1530,6 +1530,9 @@ bool p3NetMgrIMPL::netAssistFriend(const RsPeerId &id, bool on)
 {
 	std::map<uint32_t, pqiNetAssistConnect *>::iterator it;
 
+	if (on && mPeerMgr && mPeerMgr->isInNoDialList(id))
+		on = false;
+
 #ifdef NETMGR_DEBUG
 	std::cerr << "p3NetMgrIMPL::netAssistFriend(" << id << ", " << on << ")";
 	std::cerr << std::endl;
