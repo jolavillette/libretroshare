@@ -32,15 +32,24 @@
 #include "util/rssteptimer.h"
 
 #include "rsitems/rsconfigitems.h"
+#include "util/rsdebug.h"
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <cstdlib>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <system_error>
 #include <thread>
 #include <vector>
+
+#ifdef WINDOWS_SYS
+#include <windows.h>
+#else
+#include <time.h>
+#endif
 
 /*
 #define CONFIG_DEBUG 1
@@ -55,36 +64,101 @@ static std::mutex sDecryptedFilesMtx;
 static std::map<std::string, std::unique_ptr<BinEncryptedFileInterface>>
         sDecryptedFiles;
 
+/* RS_CONFIG_DECRYPT_PROBE=1 logs one CONFIG-DECRYPT line per file (thread,
+ * size, start and wall time of the read and decryption), one per thread
+ * (files, start, wall and CPU time) and a summary.
+ * RS_CONFIG_DECRYPT_THREADS=<n> sets the number of threads, to compare. */
+static double threadCpuMs()
+{
+#ifdef WINDOWS_SYS
+	FILETIME c, e, k, u;
+	if(!GetThreadTimes(GetCurrentThread(), &c, &e, &k, &u))
+		return -1;
+	auto ms = [](const FILETIME& f)
+	{ return double(uint64_t(f.dwHighDateTime) << 32 | f.dwLowDateTime) / 1e4; };
+	return ms(k) + ms(u);
+#else
+	timespec ts;
+	if(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0)
+		return -1;
+	return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
+#endif
+}
+
+static double msSince(std::chrono::steady_clock::time_point t0)
+{
+	return std::chrono::duration<double, std::milli>(
+	            std::chrono::steady_clock::now() - t0 ).count();
+}
+
+static std::string baseName(const std::string& path)
+{
+	size_t p = path.find_last_of("/\\");
+	return p == std::string::npos ? path : path.substr(p + 1);
+}
+
 static void decryptFilesAhead(const std::vector<std::string>& files)
 {
+	static const bool probe = getenv("RS_CONFIG_DECRYPT_PROBE") != nullptr;
+	const auto t0 = std::chrono::steady_clock::now();
+
 	std::vector<std::unique_ptr<BinEncryptedFileInterface>> bios(files.size());
 	std::atomic<size_t> next(0);
 
-	auto worker = [&]()
+	auto worker = [&](size_t thread)
 	{
+		const auto w0 = std::chrono::steady_clock::now();
+		const double cpu0 = probe ? threadCpuMs() : 0;
+		size_t done = 0;
+
 		for(size_t i = next++; i < files.size(); i = next++)
 		{
+			const auto f0 = std::chrono::steady_clock::now();
 			std::unique_ptr<BinEncryptedFileInterface> bio(
 			            new BinEncryptedFileInterface(
 			                files[i].c_str(),
 			                BIN_FLAGS_HASH_DATA | BIN_FLAGS_READABLE ));
-			if(bio->decryptAll())
+			const bool ok = bio->decryptAll();
+			if(probe)
+				RsInfo() << "CONFIG-DECRYPT file " << baseName(files[i])
+				         << " thread " << thread
+				         << " bytes " << bio->getFileSize()
+				         << " ms " << msSince(f0)
+				         << " start_ms " << std::chrono::duration<double, std::milli>(f0 - t0).count()
+				         << (ok ? "" : " FAILED");
+			if(ok)
 				bios[i] = std::move(bio);
+			++done;
 		}
+
+		if(probe)
+			RsInfo() << "CONFIG-DECRYPT thread " << thread << " files " << done
+			         << " start_ms " << std::chrono::duration<double, std::milli>(w0 - t0).count()
+			         << " wall_ms " << msSince(w0)
+			         << " cpu_ms " << threadCpuMs() - cpu0;
 	};
 
-	const size_t nThreads = std::min<size_t>(
-	            std::max(1u, std::thread::hardware_concurrency()),
-	            files.size() );
+	size_t nThreads = std::max(1u, std::thread::hardware_concurrency());
+	if(const char* e = getenv("RS_CONFIG_DECRYPT_THREADS"))
+		if(atoi(e) > 0)
+			nThreads = size_t(atoi(e));
+	nThreads = std::min<size_t>(nThreads, files.size());
+
 	std::vector<std::thread> threads;
 	for(size_t t = 1; t < nThreads; ++t)
 	{
-		try { threads.emplace_back(worker); }
+		try { threads.emplace_back(worker, t); }
 		catch(const std::system_error&) { break; } // this thread does the rest
 	}
-	worker();
+	worker(0);
 	for(std::thread& t : threads)
 		t.join();
+
+	if(probe)
+		RsInfo() << "CONFIG-DECRYPT total files " << files.size()
+		         << " threads " << threads.size() + 1
+		         << " hardware_concurrency " << std::thread::hardware_concurrency()
+		         << " wall_ms " << msSince(t0);
 
 	std::lock_guard<std::mutex> lock(sDecryptedFilesMtx);
 	for(size_t i = 0; i < files.size(); ++i)
