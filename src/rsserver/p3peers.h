@@ -120,6 +120,10 @@ public:
 
 	/* Network Stuff */
     virtual	bool connectAttempt(const RsPeerId &id) override;
+    bool addToNoDialList(const RsPeerId& sslId) override;
+    bool removeFromNoDialList(const RsPeerId& sslId) override;
+    bool isInNoDialList(const RsPeerId& sslId) override;
+    void getNoDialList(std::set<RsPeerId>& sslIds) override;
     virtual bool setLocation(const RsPeerId &ssl_id, const std::string &location) override;//location is shown in the gui to differentiate ssl certs
     virtual bool setHiddenNode(const RsPeerId &id, const std::string &hidden_node_address) override;
     virtual bool setHiddenNode(const RsPeerId &id, const std::string &address, uint16_t port) override;
