@@ -325,6 +325,13 @@ void p3FileDatabase::startThreads()
     P3FILELISTS_DEBUG() << "Done." << std::endl;
 #endif
 }
+void p3FileDatabase::askThreadsToStop()
+{
+    RS_STACK_MUTEX(mFLSMtx) ;
+    mHashCache->askForStop();
+    mLocalDirWatcher->askForStop();
+}
+
 void p3FileDatabase::stopThreads()
 {
     // Checked by the loader between two directory lists: the one being read finishes, then it exits.
