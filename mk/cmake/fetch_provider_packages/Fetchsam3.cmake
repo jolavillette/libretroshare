@@ -20,12 +20,8 @@
  # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 ## ------------------------------------------------------------------------- ##
 
-cmake_minimum_required(VERSION 3.0...4.4)
-
-if(NOT TARGET sam3_external)
-include(ExternalProject)
-find_package(Git REQUIRED)
-include(EnvironmentModification)
+# 3.14: FetchContent_MakeAvailable()
+cmake_minimum_required(VERSION 3.14...4.4)
 
 set(FETCH_sam3_GIT_TAG "" CACHE STRING
 	"git tag to use for fetching sam3"
@@ -40,71 +36,49 @@ if(NOT FETCH_sam3_GIT_TAG)
 	)
 endif()
 
-set(sam3_external_SOURCE_DIR "sam3_external-prefix/src/sam3_external")
-set(sam3_external_BINARY_DIR ${sam3_external_SOURCE_DIR})
-set(sam3_external_LDFLAGS "-fPIC")
-if(WIN32)
-	list(APPEND sam3_external_LDFLAGS
-		"-lmingw32" "-lws2_32" "-lwsock32" "-mwindows"
-	)
-endif()
-
-list(JOIN sam3_external_LDFLAGS " " sam3_external_LDFLAGS)
-set(sam3_external_BUILD_ENVIRONMENT
-	"CC=set:${CMAKE_C_COMPILER}"
-	"AR=set:${CMAKE_AR}"
-	"LDFLAGS=set:${sam3_external_LDFLAGS}"
-)
-EnvironmentModification(envmod_build ${sam3_external_BUILD_ENVIRONMENT})
-
 set(FETCH_sam3_SOURCE_DIR "" CACHE PATH
 	"local libsam3 sources to build instead of fetching them"
 )
 if(FETCH_sam3_SOURCE_DIR)
-	# Local sources (a checked-out submodule): copy them into the build tree
-	# and build the copy, since libsam3's Makefile builds in its source
-	# directory. Nothing is downloaded and the local sources stay untouched.
-	set(sam3_external_SOURCE
-		DOWNLOAD_COMMAND ${CMAKE_COMMAND} -E copy_directory
-			"${FETCH_sam3_SOURCE_DIR}" <SOURCE_DIR>
-	)
+	set(rs_sam3_dir "${FETCH_sam3_SOURCE_DIR}")
 else()
-	set(sam3_external_SOURCE
+	include(FetchContent)
+	FetchContent_Declare(sam3
 		GIT_REPOSITORY "https://github.com/i2p/libsam3.git"
 		GIT_TAG ${FETCH_sam3_GIT_TAG}
 		GIT_PROGRESS TRUE
 	)
+	# libsam3 has no CMakeLists.txt: this only brings its sources
+	FetchContent_MakeAvailable(sam3)
+	set(rs_sam3_dir "${sam3_SOURCE_DIR}")
 endif()
 
-ExternalProject_Add(sam3_external
-	${sam3_external_SOURCE}
-	CONFIGURE_COMMAND ""
-  BUILD_COMMAND ${envmod_build} make build
-	INSTALL_COMMAND ""
-	BUILD_IN_SOURCE TRUE
-	BUILD_ALWAYS TRUE
-	EXCLUDE_FROM_ALL YES
-	BUILD_BYPRODUCTS "${sam3_external_BINARY_DIR}/libsam3.a"
-	BUILD_ENVIRONMENT_MODIFICATION ${sam3_external_BUILD_ENVIRONMENT}
-)
-endif()
-
-ExternalProject_Get_Property(sam3_external SOURCE_DIR BINARY_DIR)
-set(sam3_FOUND TRUE)
-
+# libsam3 is a C file, compiled into libretroshare itself with the flags of
+# its toolchain (sysroot, architecture, deployment target, Android target), as
+# master's CMake does. Built by libsam3's own Makefile they only got the host's
+# compiler: on iOS the library came out for macOS and the app did not link.
 if(NOT TARGET sam3::libsam3)
-  add_library(sam3::libsam3 STATIC IMPORTED)
-  set_target_properties(sam3::libsam3 PROPERTIES
-    IMPORTED_LOCATION "${BINARY_DIR}/libsam3.a"
-    INTERFACE_INCLUDE_DIRECTORIES
-      "${SOURCE_DIR}/src/libsam3;${SOURCE_DIR}/src/libsam3a"
-  )
-  add_dependencies(sam3::libsam3 sam3_external)
-
-  # make the directory so that CMake doesn't complain before sam3 is built
-  file(MAKE_DIRECTORY "${SOURCE_DIR}/src/libsam3" "${SOURCE_DIR}/src/libsam3a")
-
-  if(WIN32)
-    target_link_libraries(sam3::libsam3 INTERFACE ws2_32)
-  endif()
+	if(NOT TARGET retroshare)
+		message(FATAL_ERROR "Fetchsam3: libsam3 is built into the retroshare target, which does not exist here")
+	endif()
+	add_library(sam3::libsam3 INTERFACE IMPORTED GLOBAL)
+	set_target_properties(sam3::libsam3 PROPERTIES
+		INTERFACE_INCLUDE_DIRECTORIES
+			"${rs_sam3_dir}/src/libsam3;${rs_sam3_dir}/src/libsam3a"
+	)
+	if(WIN32)
+		set_property(TARGET sam3::libsam3 APPEND PROPERTY
+			INTERFACE_LINK_LIBRARIES ws2_32)
+	endif()
+	# libsam3.c only: RetroShare does not use the asynchronous libsam3a, and both
+	# files define TickCount() on macOS, which an archive hid and a link of the
+	# two objects into one library refuses.
+	set(rs_sam3_sources
+		"${rs_sam3_dir}/src/libsam3/libsam3.c"
+	)
+	target_sources(retroshare PRIVATE ${rs_sam3_sources})
+	# libsam3's Makefile builds with -std=gnu99
+	set_source_files_properties(${rs_sam3_sources} PROPERTIES
+		COMPILE_OPTIONS "-std=gnu99")
 endif()
+set(sam3_FOUND TRUE)
