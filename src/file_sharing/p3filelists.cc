@@ -320,7 +320,11 @@ void p3FileDatabase::startThreads()
 #ifdef DEBUG_P3FILELISTS
     P3FILELISTS_DEBUG() << "Starting directory watcher thread..." ;
 #endif
+#ifndef __ANDROID__
+    /* Not on a phone: the app shares no directory, the files it sends are
+     * hashed one by one as extra files. */
     mLocalDirWatcher->start("fs dir watcher");
+#endif
 #ifdef DEBUG_P3FILELISTS
     P3FILELISTS_DEBUG() << "Done." << std::endl;
 #endif
