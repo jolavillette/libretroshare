@@ -1236,7 +1236,7 @@ int pqissl::Authorise_SSL_Connection()
 	       << PeerId() << " with address: " << remote_addr << std::endl;
 
 	X509_free(peercert); // SSL_get_peer_certificate() hands out a reference
-	return accept_locked(ssl_connection, sockfd, remote_addr);
+	return accept_locked(ssl_connection, sockfd, remote_addr, false);
 }
 
 
@@ -1249,11 +1249,11 @@ int pqissl::accept( SSL *ssl, int fd,
 #endif
 
 	RS_STACK_MUTEX(mSslMtx);
-	return accept_locked(ssl, fd, foreign_addr);
+	return accept_locked(ssl, fd, foreign_addr, true);
 }
 
 int pqissl::accept_locked( SSL *ssl, int fd,
-                           const sockaddr_storage &foreign_addr )
+                           const sockaddr_storage &foreign_addr, bool incoming )
 {
 	Dbg3() << __PRETTY_FUNCTION__ << std::endl;
 
@@ -1261,12 +1261,16 @@ int pqissl::accept_locked( SSL *ssl, int fd,
 	constexpr int success = 1;
 
 #ifdef RS_PQISSL_BANLIST_DOUBLE_CHECK
-	/* At this point, as we are actively attempting the connection, we decide
-	 * the address to which to connect to, banned addresses should never get
-	 * here as the filtering for banned addresses happens much before, this
-	 * check is therefore redundant, and if it trigger something really fishy
-	 * must be happening (a bug somewhere else in the code). */
+	/* User-set bans are rejected before the SSL handshake, in
+	 * pqissllistenbase::acceptconnection(). Automatically gathered bans
+	 * (DHT-flagged masquerading IPs, auto-banned ranges) are instead decided
+	 * here, once the peer has been authenticated: those lists routinely
+	 * contain the shared exit addresses of CGNAT users (mobile/4G), and an
+	 * IP-level reject would lock out legitimate friends whose certificate we
+	 * have just verified. So at this point only refuse explicit user bans and
+	 * unsatisfied whitelist requirements. */
 	uint32_t check_result;
+	uint32_t ban_reason = RSBANLIST_REASON_UNKNOWN;
 	uint32_t checking_flags = RSBANLIST_CHECKING_FLAGS_BLACKLIST;
 
 	if (rsPeers->servicePermissionFlags(PeerId()) & RS_NODE_PERM_REQUIRE_WL)
@@ -1283,29 +1287,83 @@ int pqissl::accept_locked( SSL *ssl, int fd,
         }
     }
 
-	if(rsBanList && !rsBanList->isAddressAccepted( foreign_addr, checking_flags, check_result ))
+	if(rsBanList && !rsBanList->isAddressAccepted( foreign_addr, checking_flags, check_result, ban_reason ))
 	{
-		RsInfo() << __PRETTY_FUNCTION__
-		        << " Refusing incoming SSL connection from blacklisted "
-		        << "foreign address " << foreign_addr
-		        << ". Reason: " << check_result << ". This should never happen "
-		        << "at this point! Please report full log to developers!"
-		        << std::endl;
-		print_stacktrace();
+		const char* connection = incoming
+		        ? "incoming connection on our listening port"
+		        : "connection we dialed over TCP or set up through the DHT over UDP";
+		const char* reason_name =
+		        (ban_reason == RSBANLIST_REASON_USER) ? "user" :
+		        (ban_reason == RSBANLIST_REASON_DHT) ? "DHT" :
+		        (ban_reason == RSBANLIST_REASON_AUTO_RANGE) ? "automatic range" :
+		                                                      "unknown";
 
-		if(rsEvents)
+		if( check_result == RSBANLIST_CHECK_RESULT_NOT_WHITELISTED
+		        || ban_reason == RSBANLIST_REASON_USER )
 		{
-			X509 *x509 = SSL_get_peer_certificate(ssl);
-			auto ev = std::make_shared<RsAuthSslConnectionAutenticationEvent>();
-			ev->mSslId = RsX509Cert::getCertSslId(*x509);
-			X509_free(x509);
-			ev->mLocator = RsUrl(foreign_addr);
-			ev->mErrorCode = RsAuthSslError::IP_IS_BLACKLISTED;
-			rsEvents->postEvent(ev);
+			const bool not_whitelisted =
+			        (check_result == RSBANLIST_CHECK_RESULT_NOT_WHITELISTED);
+
+			// Report only what the check established: the address is either
+			// outside the whitelist this friend requires, or matched by a
+			// blacklist entry of reason "user". Such an entry is not
+			// necessarily ours: friends share their ban lists with us.
+			if(not_whitelisted)
+				RsInfo() << __PRETTY_FUNCTION__ << " Refusing authenticated friend "
+				         << PeerId() << " at " << foreign_addr << " (" << connection
+				         << "): this friend requires white list clearance and the "
+				         << "address is not in the IP whitelist." << std::endl;
+			else
+				RsInfo() << __PRETTY_FUNCTION__ << " Refusing authenticated friend "
+				         << PeerId() << " at " << foreign_addr << " (" << connection
+				         << "): the address is in the IP blacklist (entry of reason "
+				         << reason_name << ")." << std::endl;
+
+			if(rsEvents)
+			{
+				auto ev = std::make_shared<RsAuthSslConnectionAutenticationEvent>();
+				X509 *x509 = SSL_get_peer_certificate(ssl);
+				if(x509)
+				{
+					ev->mSslId = RsX509Cert::getCertSslId(*x509);
+					ev->mPgpId = RsX509Cert::getCertIssuer(*x509);
+					X509_free(x509); // SSL_get_peer_certificate() hands out a reference
+				}
+				else
+					ev->mSslId = PeerId();
+				// The dual-stack listener hands out IPv4-mapped IPv6
+				// addresses: report the IPv4 form, the one the IP filter
+				// checked and the one ban list entries are made of.
+				sockaddr_storage reported_addr = foreign_addr;
+				sockaddr_storage_ipv6_to_ipv4(reported_addr);
+				ev->mLocator = RsUrl(reported_addr);
+				ev->mErrorCode = not_whitelisted ? RsAuthSslError::IP_NOT_WHITELISTED
+				                                 : RsAuthSslError::IP_IS_BLACKLISTED;
+				rsEvents->postEvent(ev);
+			}
+
+			if(incoming)
+			{
+				// The listener hands the connection over and does not close
+				// it when we fail: it is not ours yet, so close it here, or
+				// the friend keeps an authenticated, silent link to us until
+				// its heartbeat watchdog gives up. Our own state (a live link,
+				// an outgoing attempt in progress) is another connection.
+				SSL_shutdown(ssl);
+				net_internal_close(fd);
+				SSL_free(ssl);
+			}
+			else
+				reset_locked(); // the connection we dialed is ssl_connection
+			return failure;
 		}
 
-		reset_locked();
-		return failure;
+		RsInfo() << __PRETTY_FUNCTION__
+		        << " Accepting authenticated friend " << PeerId() << " at "
+		        << foreign_addr << " (" << connection << ") although the "
+		        << "address is in the IP blacklist (entry of reason "
+		        << reason_name << "): only entries of reason \"user\" refuse "
+		        << "an authenticated friend." << std::endl;
 	}
 #endif //def RS_BANLIST_REDUNDANT_CHECK
 
