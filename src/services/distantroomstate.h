@@ -42,7 +42,15 @@
  *    the conductor, see checkMessage()), the signature is the author's, and
  *    (author, counter) was not seen before.
  * The order of the log is the order of acceptance, which in a hosted room is
- * the conductor's order.
+ * the conductor's order. In a mesh room it is the order of arrival here: an
+ * event follows every head of its author's log, and events made at the same
+ * time on two members apply in either order. Their effects commute unless one
+ * changes the rights the other needs (a role change and an expulsion by the
+ * same admin, say); such a pair may leave members in different states, until
+ * a deterministic order of concurrent events is added.
+ *
+ * CLOSE, by the owner, ends the room: no event and no new message is accepted
+ * after it.
  */
 class DistantRoomState
 {
@@ -89,6 +97,7 @@ public:
 	void forgetUpTo(const RsGxsId& author, uint64_t counter);
 
 	bool initialised() const { return !mLog.empty(); }
+	bool mesh() const { return mPolicy.mRouting == RsDistantRoomRouting::MESH; }
 	const RsDistantRoomId& roomId() const { return mRoomId; }
 	const std::string& name() const { return mName; }
 	const RsDistantRoomPolicy& policy() const { return mPolicy; }
@@ -101,20 +110,32 @@ public:
 	RsDistantRoomRole roleOf(const RsGxsId& id) const;
 	bool isMember(const RsGxsId& id) const { return roleOf(id) != RsDistantRoomRole::NONE; }
 	bool isInvited(const RsGxsId& id) const { return mInvites.count(id) > 0; }
+	std::vector<RsGxsId> invitees() const;
 	/// Index in the log of the EXPEL or LEAVE that removed id, -1 if it was not removed
 	/// (or joined again since).
 	int removedAt(const RsGxsId& id) const;
 	bool canSeeMembers(RsDistantRoomRole role) const;
 	bool mayPost(const RsGxsId& id) const;
+	/// the owner closed the room
+	bool closed() const { return mClosed; }
+	/// send time of the CLOSE, seconds, the owner's clock
+	uint64_t closedAt() const { return mClosedAt; }
 
 	/** The log: serialised events in order, with the time each was accepted. */
 	const std::vector<RsDistantRoomBlob>& log() const { return mLog; }
 	const Sha1CheckSum& lastHash() const { return mLastHash; }
+	/** Events no other event follows, sorted. */
+	std::vector<Sha1CheckSum> heads() const { return std::vector<Sha1CheckSum>(mHeads.begin(), mHeads.end()); }
+	/** Indexes in the log of the events that are neither one of these heads nor
+	 *  before one; heads we do not know are ignored. */
+	std::vector<size_t> eventsAfter(const std::vector<Sha1CheckSum>& heads) const;
 	bool hasEvent(const Sha1CheckSum& h) const { return mEventIndex.count(h) > 0; }
 	/** Index in the log of an event, or -1. */
 	int eventIndex(const Sha1CheckSum& h) const;
 	/** Highest message counter seen per author. */
 	std::map<RsGxsId, uint64_t> highWater() const;
+	/** Per author of hw: bit k set if counter hw - k was seen (k < 64). */
+	std::map<RsGxsId, uint64_t> recentSeen(const std::map<RsGxsId, uint64_t>& hw) const;
 	/** Per author: every counter at or below this one counts as seen. */
 	const std::map<RsGxsId, uint64_t>& floors() const { return mSeenFloor; }
 
@@ -133,10 +154,14 @@ private:
 	std::map<RsGxsId, Member> mMembers;			/// every identity that was a member, role NONE once gone
 	std::map<RsGxsId, Sha1CheckSum> mInvites;	/// pending invitations: invitee -> INVITE hash
 	std::map<RsGxsId, int> mRemovedAt;			/// expelled members and invitees, members who left
+	bool mClosed = false;
+	uint64_t mClosedAt = 0;
 
 	std::vector<RsDistantRoomBlob> mLog;
 	std::map<Sha1CheckSum, int> mEventIndex;
 	Sha1CheckSum mLastHash;
+	std::set<Sha1CheckSum> mHeads;
+	std::vector<std::vector<Sha1CheckSum> > mPrevOf;	/// per log index
 
 	/// per author: counters seen above mSeenFloor
 	std::map<RsGxsId, std::set<uint64_t> > mSeen;
