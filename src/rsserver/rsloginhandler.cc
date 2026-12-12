@@ -1145,6 +1145,14 @@ bool RsLoginHandler::enableAutoLogin(const RsPeerId& ssl_id,const std::string& s
 #endif // HAS_GNOME_KEYRING / HAS_LIBSECRET
 #else  /* windows */
 
+	/* Called at every login with "Remember password": the file is rewritten
+	 * only when it does not hold this password already, since a file being
+	 * written when the machine stops can be found full of zeros at the next
+	 * start. */
+	std::string stored_passwd;
+	if(tryAutoLogin(ssl_id, stored_passwd) && stored_passwd == ssl_passwd)
+		return true;
+
 	/* store password encrypted in a file */
 	std::string entropy = getSSLPasswdFileName(ssl_id);
 
