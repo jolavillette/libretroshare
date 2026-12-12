@@ -79,7 +79,7 @@ const double RsServer::maxTickInterval = 0.2;
 
 RsServer::RsServer() :
 	coreMutex("RsServer"), mShutdownCallback([](int){}),
-	coreReady(false)
+	mShutdownRequestMtx("RsServer shutdown request"), coreReady(false)
 {
 	{
 		RsEventsService* tmpRsEvtPtr = new RsEventsService();
