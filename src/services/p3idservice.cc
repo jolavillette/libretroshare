@@ -3235,8 +3235,10 @@ bool p3IdService::cache_load_ownids(uint32_t token)
 		{
 			RsStackMutex stack(mIdMtx); /********** STACK LOCKED MTX ******/
 
-			mOwnIds.clear();
-			mOwnSignedIds.clear();
+			// The stored ids are added to the lists, not put in their place:
+			// an identity created before this answer came was already added
+			// by service_CreateGroup(), and the database read behind this
+			// answer may have been made before it was stored.
 			for(vit = grpData.begin(); vit != grpData.end(); ++vit)
 			{
 				RsGxsIdGroupItem* item = dynamic_cast<RsGxsIdGroupItem*>(*vit);
