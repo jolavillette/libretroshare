@@ -723,6 +723,12 @@ bool JsonApiServer::revokeAuthToken(const std::string& token)
 
 void JsonApiServer::connectToConfigManager(p3ConfigMgr& cfgmgr)
 {
+	/* A configuration starts flagged as changed. The GUI gets here after
+	 * login, with the config manager already saving changed configurations
+	 * from another thread: left flagged, this server's empty token list can
+	 * be written over jsonapi.cfg before loadConfiguration() below reads it,
+	 * and every saved token is lost at the next start. */
+	resetChanges();
 	cfgmgr.addConfiguration("jsonapi.cfg",this);
 
 	RsFileHash hash;
