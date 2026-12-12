@@ -116,6 +116,9 @@ struct ForumContentIndex
 
 private:
 	std::error_condition openDatabase();
+
+	/// Commits without a sync to the disk, see the definition
+	void useWriteAheadLog();
 	void removeOldIndexes();
 	std::error_condition indexDocument(
 	        const RsGxsGroupId& grpId, const RsGxsMessageId& msgId,

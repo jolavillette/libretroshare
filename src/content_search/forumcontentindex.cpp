@@ -169,13 +169,41 @@ bool ForumContentIndex::exec(const char* sql)
 	return false;
 }
 
+void ForumContentIndex::useWriteAheadLog()
+{
+	/* With the default rollback journal a commit syncs the journal and the
+	 * file to the disk: each post indexed took 0.9 s to commit on a hard disk
+	 * (morkitu), under mIndexMtx and in the forums service tick. In WAL mode
+	 * with synchronous=NORMAL a commit only appends to the -wal file; the
+	 * disk is synced at checkpoints, every 1000 pages. The file stays
+	 * consistent after a power loss, which may lose the last commits: those
+	 * posts are then missing from the search results until the next full
+	 * re-index. journal_size_limit cuts the -wal file back after a
+	 * checkpoint, as a full re-index fills it with the whole index. */
+	std::string mode;
+	{
+		Statement wal(mDb->getSqlHandle(), "PRAGMA journal_mode = WAL;");
+		if(wal.ok() && wal.step() == SQLITE_ROW) mode = wal.columnText(0);
+	}
+	if(mode != "wal")
+		RsWarn() << "ForumContentIndex: journal mode \"" << mode
+		         << "\" instead of wal, each commit syncs the disk";
+
+	exec("PRAGMA synchronous = NORMAL;");
+	exec("PRAGMA journal_size_limit = 16777216;");
+}
+
 std::error_condition ForumContentIndex::openDatabase()
 {
 	auto open = [this]()
 	{
 		mDb = std::make_unique<RetroDb>(
 		            mDbPath, RetroDb::OPEN_READWRITE_CREATE, mDbKey );
-		if(mDb->isOpen()) return true;
+		if(mDb->isOpen())
+		{
+			useWriteAheadLog();
+			return true;
+		}
 
 		RsErr() << "ForumContentIndex: cannot open " << mDbPath
 		        << ", forum content search disabled";
