@@ -39,18 +39,20 @@ endif()
 # (Homebrew's on a Mac building for iOS), whose headers belong to the host.
 if(CMAKE_CROSSCOMPILING)
 	find_library(SQLCipher_LIBRARY NAMES sqlcipher)
-	find_path(SQLCipher_INCLUDE NAMES sqlcipher/sqlite3.h)
+	find_path(SQLCipher_INCLUDE_BASE NAMES sqlcipher/sqlite3.h)
 endif()
 
-if(PkgConfig_FOUND AND NOT (SQLCipher_LIBRARY AND SQLCipher_INCLUDE))
+if(PkgConfig_FOUND AND NOT (SQLCipher_LIBRARY AND SQLCipher_INCLUDE_BASE))
 	# GLOBAL so the ALIAS below is legal before 3.18
 	pkg_check_modules(SQLCipher_PkgConfig IMPORTED_TARGET GLOBAL sqlcipher)
 endif()
 
 if(SQLCipher_PkgConfig_FOUND)
+	set(SQLCipher_VERSION ${SQLCipher_PkgConfig_VERSION})
+
 	find_package_handle_standard_args(SQLCipher
 		REQUIRED_VARS SQLCipher_PkgConfig_FOUND
-		VERSION_VAR SQLCipher_PkgConfig_VERSION
+		VERSION_VAR SQLCipher_VERSION
 		${HANDLE_VERSION_RANGE}
 	)
 
@@ -65,10 +67,10 @@ endif()
 # fallback to system introspection
 
 find_library(SQLCipher_LIBRARY NAMES sqlcipher)
-find_path(SQLCipher_INCLUDE NAMES sqlcipher/sqlite3.h)
+find_path(SQLCipher_INCLUDE_BASE NAMES sqlcipher/sqlite3.h)
 
-if(SQLCipher_INCLUDE)
-	set(SQLCipher_INCLUDE ${SQLCipher_INCLUDE}/sqlcipher)
+if(SQLCipher_INCLUDE_BASE)
+	set(SQLCipher_INCLUDE ${SQLCipher_INCLUDE_BASE}/sqlcipher)
 
 	file(READ ${SQLCipher_INCLUDE}/sqlite3.h SQLCipher_sqlite3.h)
 	string(REGEX MATCH
