@@ -25,6 +25,7 @@
 #include "pqi/p3peermgr.h"
 #include "retroshare/rsversion.h"
 #include "retroshare/rsiface.h"
+#include "retroshare/rsinit.h"
 #include "rsserver/p3face.h"
 #include "util/rsdebug.h"
 #include "retroshare/rspeers.h"
@@ -322,7 +323,7 @@ void p3discovery2::sendOwnContactInfo(const RsPeerId &sslid)
 		 *   difficult for average user, that moreover whould have no way to
 		 *   revert an hardcoded policy. */
 
-    pkt->version = RS_VERSION_PUBLIC;
+		pkt->version = RsInit::sharedVersion();
 		pkt->PeerId(sslid);
 
 #ifdef P3DISC_DEBUG
