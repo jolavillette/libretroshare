@@ -73,6 +73,12 @@ struct ForumContentIndex
 
 	std::error_condition indexForumGroup(const RsGxsForumGroup& forum);
 
+	/**
+	 * @brief Remove a forum and its posts from the index, a few hundred rows
+	 *	at a time with the index mutex released in between: a big forum takes
+	 *	seconds and searches go on meanwhile. Takes the mutex itself, call it
+	 *	off the service tick.
+	 */
 	std::error_condition removeForumFromIndex(const RsGxsGroupId& grpId);
 
 	std::error_condition indexForumPost(const RsGxsForumMsg& post);
@@ -110,6 +116,9 @@ struct ForumContentIndex
 
 private:
 	std::error_condition openDatabase();
+
+	/// Commits without a sync to the disk, see the definition
+	void useWriteAheadLog();
 	void removeOldIndexes();
 	std::error_condition indexDocument(
 	        const RsGxsGroupId& grpId, const RsGxsMessageId& msgId,
