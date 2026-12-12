@@ -596,6 +596,7 @@ public:
 
 	/**
 	 * @brief Import identity from full link
+	 * @jsonapi{development}
 	 * @param[in] link identity link either in radix or link format
 	 * @param[out] id optional storage for parsed identity
 	 * @param[out] errMsg optional storage for error message, meaningful only in
