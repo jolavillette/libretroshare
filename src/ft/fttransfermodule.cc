@@ -79,7 +79,7 @@ peerInfo::peerInfo(const RsPeerId& peerId_in)
 //		return;
 //	}
 ftTransferModule::ftTransferModule(ftFileCreator *fc, ftDataMultiplex *dm, ftController *c)
-	:mFileCreator(fc), mMultiplexor(dm), mFtController(c), tfMtx("ftTransferModule"), mFlag(FT_TM_FLAG_DOWNLOADING),mPriority(SPEED_NORMAL)
+	:mFileCreator(fc), mMultiplexor(dm), mFtController(c), tfWriteMtx("ftTransferModule write"), tfMtx("ftTransferModule"), mFlag(FT_TM_FLAG_DOWNLOADING),mPriority(SPEED_NORMAL)
 {
   	RsStackMutex stack(tfMtx); /******* STACK LOCKED ******/
 
@@ -100,7 +100,9 @@ ftTransferModule::ftTransferModule(ftFileCreator *fc, ftDataMultiplex *dm, ftCon
 
 ftTransferModule::~ftTransferModule()
 {
-	// Prevents deletion while called from another thread.
+	// Prevents deletion while called from another thread, a disk write included: the file creator is deleted after
+	// this module.
+	RsStackMutex writeStack(tfWriteMtx); /******* STACK LOCKED ******/
   	RsStackMutex stack(tfMtx); /******* STACK LOCKED ******/
 }
 
@@ -300,6 +302,10 @@ rstime_t ftTransferModule::lastActvTimeStamp()
   //interface to client module
 bool ftTransferModule::recvFileData(const RsPeerId& peerId, uint64_t offset, uint32_t chunk_size, void *data)
 {
+	RsStackMutex writeStack(tfWriteMtx); /******* STACK LOCKED ******/
+
+	bool ok = false;
+	{
 	RsStackMutex stack(tfMtx); /******* STACK LOCKED ******/
 #ifdef FT_DEBUG
 	std::cerr << "ftTransferModule::recvFileData()";
@@ -309,8 +315,6 @@ bool ftTransferModule::recvFileData(const RsPeerId& peerId, uint64_t offset, uin
 	std::cerr << " data: " << data;
 	std::cerr << std::endl;
 #endif
-
-	bool ok = false;
 
 	std::map<RsPeerId,peerInfo>::iterator mit;
 	mit = mFileSources.find(peerId);
@@ -326,9 +330,11 @@ bool ftTransferModule::recvFileData(const RsPeerId& peerId, uint64_t offset, uin
 	}
 	ok = locked_recvPeerData(mit->second, offset, chunk_size, data);
 
-	locked_storeData(offset, chunk_size, data);
-
 	_last_activity_time_stamp = time(NULL) ;
+	}
+
+	// Written to disk without tfMtx: on a busy disk the write can take seconds
+	storeData(offset, chunk_size, data);
 
 	free(data) ;
 	return ok;
@@ -392,7 +398,7 @@ bool ftTransferModule::locked_getChunk(const RsPeerId& peer_id,uint32_t size_hin
 	return val;
 }
 
-bool ftTransferModule::locked_storeData(uint64_t offset, uint32_t chunk_size,void *data)
+bool ftTransferModule::storeData(uint64_t offset, uint32_t chunk_size,void *data)
 {
 #ifdef FT_DEBUG
 	std::cerr << "ftTransferModule::storeData()";
