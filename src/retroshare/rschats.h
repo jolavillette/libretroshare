@@ -60,6 +60,7 @@ typedef std::string ChatLobbyNickName ;
 #define RS_DISTANT_CHAT_STATUS_TUNNEL_DN   		  0x0001
 #define RS_DISTANT_CHAT_STATUS_CAN_TALK		 	  0x0002
 #define RS_DISTANT_CHAT_STATUS_REMOTELY_CLOSED 	  0x0003
+#define RS_DISTANT_CHAT_STATUS_PAUSED            0x0004	// closed by this node for idleness, see setDistantChatIdlePause()
 
 #define RS_DISTANT_CHAT_ERROR_NO_ERROR            0x0000
 #define RS_DISTANT_CHAT_ERROR_DECRYPTION_FAILED   0x0001
@@ -276,6 +277,7 @@ enum class RsDistantChatEventCode: uint8_t
     TUNNEL_STATUS_REMOTELY_CLOSED         = 0x03,
     TUNNEL_STATUS_CONNECTION_REFUSED      = 0x04,
     TUNNEL_STATUS_LOCALLY_CLOSED          = 0x05, // we closed it ourselves (closeDistantChatConnexion), from any client of this core
+    TUNNEL_STATUS_PAUSED                  = 0x06, // this node closed the tunnel of an idle conversation, see setDistantChatIdlePause()
 };
 
 struct RsChatLobbyEvent : RsEvent // This event handles events internal to the distributed chat system
@@ -756,5 +758,17 @@ public:
      * @return true on success
      */
     virtual bool closeDistantChatConnexion(const DistantChatPeerId& pid)=0;
+
+    /**
+     * @brief Pause the distant chats nobody writes in.
+     * An established distant chat sends a keep alive packet every few seconds,
+     * which keeps a phone awake. With a delay set, the tunnel of a conversation
+     * without any message for that long is closed. The conversation stays known:
+     * getDistantChatStatus() answers RS_DISTANT_CHAT_STATUS_PAUSED for it, and
+     * the next message sent in it opens the tunnel again.
+     * @jsonapi{development}
+     * @param[in] seconds delay without message, 0 to never pause (the default)
+     */
+    virtual void setDistantChatIdlePause(uint32_t seconds)=0;
 };
 
