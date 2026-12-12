@@ -898,6 +898,16 @@ bool p3Peers::removeAddressFromHistory( const RsPeerId& sslId,
 
 	return mPeerMgr->removeAddressFromHistory(sslId, addr);
 }
+
+void p3Peers::getAddressMaxAges(uint32_t& ownDays, uint32_t& friendDays)
+{
+	mPeerMgr->getAddressMaxAges(ownDays, friendDays);
+}
+
+bool p3Peers::setAddressMaxAges(uint32_t ownDays, uint32_t friendDays)
+{
+	return mPeerMgr->setAddressMaxAges(ownDays, friendDays);
+}
 void p3Peers::allowServerIPDetermination(bool b)
 {
 	mNetMgr->setIPServersEnabled(b) ;

@@ -327,6 +327,10 @@ void p3PeerMgrIMPL::tick()
 
         last_friends_check = now ;
     }
+    else if(!mOldAddressesCleanedAtStart)
+        removeOldAddresses() ;	// once at start, with the limits of the loaded configuration
+
+    mOldAddressesCleanedAtStart = true ;
 }
 
 
@@ -686,16 +690,20 @@ bool p3PeerMgrIMPL::resetOwnExternalAddressList()
     return true ;
 }
 
-/* An address history entry not seen for this long is dropped: a node's
- * addresses change, and the history otherwise keeps (and announces) dead
- * addresses for years when few new ones come in. */
-static const rstime_t PEER_ADDRESS_MAX_AGE = 30*24*3600;
+/* Keys of the address history age limits in the configuration, and their
+ * upper bound (the defaults are in p3peermgr.h). */
+static const std::string kConfigKeyOwnAddressMaxAge = "OWN_ADDRESS_MAX_AGE_DAYS";
+static const std::string kConfigKeyFriendAddressMaxAge = "FRIEND_ADDRESS_MAX_AGE_DAYS";
+static const uint32_t kMaxAddressMaxAgeDays = 3650;
 
-/* Removes from an address history the entries older than
- * PEER_ADDRESS_MAX_AGE and, with unknownSource, the ones whose source is not
- * recorded (mSrc == 0). The entries equal to keep1 or keep2 (the node's
- * current addresses) always stay. Returns the number of entries removed. */
+/* Removes from an address history the entries not seen for maxAge seconds
+ * (0: no age limit) and, with unknownSource, the ones whose source is not
+ * recorded (mSrc == 0). A node's addresses change, and the history otherwise
+ * keeps (and announces) dead addresses for years when few new ones come in.
+ * The entries equal to keep1 or keep2 (the node's current addresses) always
+ * stay. Returns the number of entries removed. */
 static int pruneAddressList( std::list<pqiIpAddress>& lst, rstime_t now,
+                             rstime_t maxAge,
                              const sockaddr_storage& keep1,
                              const sockaddr_storage& keep2, bool unknownSource )
 {
@@ -704,7 +712,7 @@ static int pruneAddressList( std::list<pqiIpAddress>& lst, rstime_t now,
 	{
 		bool keep = sockaddr_storage_same(it->mAddr, keep1) ||
 		        sockaddr_storage_same(it->mAddr, keep2);
-		bool old = it->mSeenTime + PEER_ADDRESS_MAX_AGE < now;
+		bool old = maxAge > 0 && it->mSeenTime + maxAge < now;
 
 		if(!keep && (old || (unknownSource && it->mSrc == 0)))
 		{
@@ -716,39 +724,92 @@ static int pruneAddressList( std::list<pqiIpAddress>& lst, rstime_t now,
 	return removed;
 }
 
-/* Called by tick(): age only. */
+/* Called by tick() and when the limits change: age only. */
 bool p3PeerMgrIMPL::removeOldAddresses()
 {
 	rstime_t now = time(nullptr);
+
+	/* The network manager updates our own entries only when an address
+	 * changes: the ones still on an interface (with our port) are seen now,
+	 * so that a node running for weeks keeps announcing them. */
+	std::vector<sockaddr_storage> liveAddrs;
+	getLocalAddresses(liveAddrs);
+
 	int removed = 0;
+	uint32_t ownDays, friendDays;
 	{
 		RS_STACK_MUTEX(mPeerMtx);
+
+		ownDays = mOwnAddressMaxAgeDays;
+		friendDays = mFriendAddressMaxAgeDays;
+		const rstime_t ownMaxAge = rstime_t(ownDays)*24*3600;
+		const rstime_t friendMaxAge = rstime_t(friendDays)*24*3600;
+
+		const uint16_t ownPort = sockaddr_storage_port(mOwnState.localaddr);
+		for(pqiIpAddress& entry: mOwnState.ipAddrs.mLocal.mAddrs)
+		{
+			if(sockaddr_storage_port(entry.mAddr) != ownPort) continue;
+
+			for(const sockaddr_storage& live: liveAddrs)
+				if(sockaddr_storage_sameip(entry.mAddr, live))
+				{
+					entry.mSeenTime = now;
+					break;
+				}
+		}
 
 		for(auto& it: mFriendList)
 		{
 			removed += pruneAddressList( it.second.ipAddrs.mExt.mAddrs, now,
-			                             it.second.serveraddr,
+			                             friendMaxAge, it.second.serveraddr,
 			                             it.second.localaddr, false );
 			removed += pruneAddressList( it.second.ipAddrs.mLocal.mAddrs, now,
-			                             it.second.serveraddr,
+			                             friendMaxAge, it.second.serveraddr,
 			                             it.second.localaddr, false );
 		}
 		removed += pruneAddressList( mOwnState.ipAddrs.mExt.mAddrs, now,
-		                             mOwnState.serveraddr, mOwnState.localaddr,
-		                             false );
+		                             ownMaxAge, mOwnState.serveraddr,
+		                             mOwnState.localaddr, false );
 		removed += pruneAddressList( mOwnState.ipAddrs.mLocal.mAddrs, now,
-		                             mOwnState.serveraddr, mOwnState.localaddr,
-		                             false );
+		                             ownMaxAge, mOwnState.serveraddr,
+		                             mOwnState.localaddr, false );
 	}
 
 	if(removed)
 	{
 		RsInfo() << __PRETTY_FUNCTION__ << " removed " << removed
-		         << " address history entries not seen for 30 days"
+		         << " address history entries (limits: own " << ownDays
+		         << " days, friends " << friendDays << " days, 0 = none)"
 		         << std::endl;
 		IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_OFTEN);
 	}
 	return removed > 0;
+}
+
+void p3PeerMgrIMPL::getAddressMaxAges(uint32_t& ownDays, uint32_t& friendDays)
+{
+	RS_STACK_MUTEX(mPeerMtx);
+	ownDays = mOwnAddressMaxAgeDays;
+	friendDays = mFriendAddressMaxAgeDays;
+}
+
+bool p3PeerMgrIMPL::setAddressMaxAges(uint32_t ownDays, uint32_t friendDays)
+{
+	if(ownDays > kMaxAddressMaxAgeDays || friendDays > kMaxAddressMaxAgeDays)
+		return false;
+
+	{
+		RS_STACK_MUTEX(mPeerMtx);
+		if( ownDays == mOwnAddressMaxAgeDays &&
+		        friendDays == mFriendAddressMaxAgeDays ) return true;
+
+		mOwnAddressMaxAgeDays = ownDays;
+		mFriendAddressMaxAgeDays = friendDays;
+	}
+
+	IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_OFTEN);
+	removeOldAddresses();
+	return true;
 }
 
 /* Keeps the current addresses and the entries whose source is recorded
@@ -773,9 +834,12 @@ int p3PeerMgrIMPL::cleanAddressHistory(const RsPeerId& id)
 			ps = &it->second;
 		}
 
-		removed += pruneAddressList( ps->ipAddrs.mExt.mAddrs, now,
+		const rstime_t maxAge = rstime_t( id == mOwnState.id ?
+		            mOwnAddressMaxAgeDays : mFriendAddressMaxAgeDays )*24*3600;
+
+		removed += pruneAddressList( ps->ipAddrs.mExt.mAddrs, now, maxAge,
 		                             ps->serveraddr, ps->localaddr, true );
-		removed += pruneAddressList( ps->ipAddrs.mLocal.mAddrs, now,
+		removed += pruneAddressList( ps->ipAddrs.mLocal.mAddrs, now, maxAge,
 		                             ps->serveraddr, ps->localaddr, true );
 	}
 
@@ -2535,6 +2599,15 @@ bool p3PeerMgrIMPL::saveList(bool &cleanup, std::list<RsItem *>& saveData)
 	kv.value = (useExtAddrFinder)?"TRUE":"FALSE" ;
 	vitem->tlvkvs.pairs.push_back(kv) ;
 
+	// Age limits of the address histories (mPeerMtx is held here)
+	kv.key = kConfigKeyOwnAddressMaxAge;
+	kv.value = std::to_string(mOwnAddressMaxAgeDays);
+	vitem->tlvkvs.pairs.push_back(kv) ;
+
+	kv.key = kConfigKeyFriendAddressMaxAge;
+	kv.value = std::to_string(mFriendAddressMaxAgeDays);
+	vitem->tlvkvs.pairs.push_back(kv) ;
+
 
 	// Store Proxy Server.
 	// Tor
@@ -2814,6 +2887,19 @@ bool  p3PeerMgrIMPL::loadList(std::list<RsItem *>& load)
 				    std::cerr << "Loaded proxyPort for I2P: " << proxyPortI2P;
 				    std::cerr << std::endl ;
 #endif
+			    }
+			    else if ( kit->key == kConfigKeyOwnAddressMaxAge ||
+			              kit->key == kConfigKeyFriendAddressMaxAge )
+			    {
+				    char* end = nullptr;
+				    unsigned long days = strtoul(kit->value.c_str(), &end, 10);
+				    if(end != kit->value.c_str() && days <= kMaxAddressMaxAgeDays)
+				    {
+					    if(kit->key == kConfigKeyOwnAddressMaxAge)
+						    mOwnAddressMaxAgeDays = static_cast<uint32_t>(days);
+					    else
+						    mFriendAddressMaxAgeDays = static_cast<uint32_t>(days);
+				    }
 			    }
 		    }
 

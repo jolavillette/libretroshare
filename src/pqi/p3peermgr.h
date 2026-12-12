@@ -158,6 +158,10 @@ virtual bool    assignPeersToGroup(const RsNodeGroupId &groupId, const std::list
 
 	virtual bool resetOwnExternalAddressList() = 0 ;
 
+	/* Age limits of the address histories, see RsPeers::getAddressMaxAges() */
+	virtual void getAddressMaxAges(uint32_t& ownDays, uint32_t& friendDays) = 0;
+	virtual bool setAddressMaxAges(uint32_t ownDays, uint32_t friendDays) = 0;
+
 	/* Address history cleaning, see RsPeers::cleanAddressHistory() */
 	virtual int cleanAddressHistory(const RsPeerId& id) = 0;
 	virtual int cleanAllAddressHistories() = 0;
@@ -316,6 +320,9 @@ public:
 
     virtual bool resetOwnExternalAddressList() ;
 
+    virtual void getAddressMaxAges(uint32_t& ownDays, uint32_t& friendDays) override;
+    virtual bool setAddressMaxAges(uint32_t ownDays, uint32_t friendDays) override;
+
     virtual int cleanAddressHistory(const RsPeerId& id) override;
     virtual int cleanAllAddressHistories() override;
     virtual bool removeAddressFromHistory( const RsPeerId& id,
@@ -416,6 +423,15 @@ private:
     RsMutex mPeerMtx; /* protects below */
 
     bool     mStatusChanged;
+
+    /* Age limits of the address history entries, in days; 0 keeps them whatever their age.
+     * Our own list: the node sees its real addresses again at every start, and the ones still
+     * on an interface are refreshed at every cleaning, so a short limit only drops addresses it
+     * no longer has; a stale own address is announced to every friend. A friend's list: the
+     * friend announces its addresses again when it connects. */
+    uint32_t mOwnAddressMaxAgeDays = 7;
+    uint32_t mFriendAddressMaxAgeDays = 30;
+    bool     mOldAddressesCleanedAtStart = false;
 
     std::list<pqiMonitor *> clients;
 
