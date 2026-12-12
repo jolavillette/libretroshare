@@ -71,12 +71,13 @@ class ftFileProvider
 		const std::string& fileName() const { return file_name ; }
 		uint64_t fileSize() const { return mSize ; }
 	protected:
-		virtual	int initializeFileAttrs(); /* does for both */
+		virtual	int initializeFileAttrs(); /* does for both; called with mFileMtx held */
+		bool locked_readFile(FILE *file, uint64_t offset, uint32_t data_size, void *data);
 
 		uint64_t    mSize;
 		RsFileHash hash;
 		std::string file_name;
-		FILE *fd;
+		FILE *fd;	// opened, read, written and closed under mFileMtx
 
 		/* 
 		 * Structure to gather statistics FIXME: lastRequestor - figure out a 
@@ -112,6 +113,13 @@ class ftFileProvider
 		 * Mutex Required for stuff below 
 		 */
 		RsMutex ftcMutex;
+
+		/* Held while fd is opened, read, written or closed, without ftcMutex:
+		 * on a slow or busy disk that lasts seconds, and FileDetails(), the
+		 * chunk map calls and the transfer ticks must not wait for it. May be
+		 * taken while ftcMutex is held, never the other way round (one
+		 * exception: ftFileCreator::checkForMp4Index() only tries it). */
+		RsMutex mFileMtx;
 };
 
 

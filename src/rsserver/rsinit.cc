@@ -39,10 +39,15 @@
 #include "util/argstream.h"
 #include "util/rsdebug.h"
 #include "util/rsdir.h"
+#include "util/retrodb.h"
+
+#include <chrono>
+#include <fstream>
 #include "util/rsrandom.h"
 #include "util/folderiterator.h"
 #include "util/rsstring.h"
 #include "retroshare/rsinit.h"
+#include "retroshare/rsevents.h"
 #include "retroshare/rsmail.h"
 #include "retroshare/rstor.h"
 #include "retroshare/rsiface.h"
@@ -61,16 +66,20 @@
 #include <list>
 #include <string>
 
+#include <climits>
 #include <dirent.h>
 #include <sys/types.h>
 #include <sys/stat.h>
+#include <future>
 #include <openssl/rand.h>
 #include <openssl/err.h>
 #include <fcntl.h>
 
 #include "gxstunnel/p3gxstunnel.h"
+#include "services/p3distantrooms.h"
 #include "retroshare/rsgxsdistsync.h"
 #include "file_sharing/p3filelists.h"
+#include "util/rssteptimer.h"
 
 #define ENABLE_GROUTER
 
@@ -191,7 +200,6 @@ struct RsInitConfig
 		std::string logfname;
 
 		bool udpListenerOnly;
-		std::string opModeStr;
 		std::string optBaseDir;
 
 		uint16_t jsonApiPort;
@@ -242,7 +250,6 @@ void RsInit::InitRsConfig()
 	rsInitConfig->passwd         = "";
 	rsInitConfig->debugLevel	= PQL_WARNING;
 	rsInitConfig->udpListenerOnly = false;
-	rsInitConfig->opModeStr = std::string("");
 
 #ifdef WINDOWS_SYS
 	// test for portable version
@@ -328,6 +335,8 @@ int RsInit::InitRetroShare(const RsConfigOptions& conf)
     rsInitConfig->jsonApiPort        = conf.jsonApiPort;
     rsInitConfig->jsonApiBindAddress = conf.jsonApiBindAddress;
     rsInitConfig->mainExecutablePath = conf.main_executable_path;
+
+	if(!conf.appVersion.empty()) setAppVersion(conf.appVersion);
 
 #ifdef PTW32_STATIC_LIB
 	// for static PThreads under windows... we need to init the library...
@@ -426,6 +435,8 @@ int RsInit::InitRetroShare(const RsConfigOptions& conf)
 
 	if (existingUser)
 	{
+		RsSystemEvent::sendStartupStep(RsStartupStep::CHECKING_SAVED_PASSWORD);
+
 		if(RsLoginHandler::getSSLPassword(preferredId,false,rsInitConfig->passwd))
 		{
 			RsInit::setAutoLogin(true);
@@ -482,7 +493,7 @@ void RsInit::startupWebServices(const RsConfigOptions& conf,bool force_start_jso
         if(!conf.webUIPasswd.empty())
         {
             webui_passwd = conf.webUIPasswd;
-            RsInfo() << "    Using supplied web interface passwd \"" << conf.webUIPasswd << "\"" ;
+            RsInfo() << "    Using the supplied web interface passwd" ;
         }
         else
         {
@@ -491,7 +502,7 @@ void RsInit::startupWebServices(const RsConfigOptions& conf,bool force_start_jso
             if(passwd_it != tokens.end() && !passwd_it->second.empty())
             {
                 webui_passwd = passwd_it->second;
-                RsInfo() << "    Using supplied web interface passwd \"" << webui_passwd << "\"" ;
+                RsInfo() << "    Using the web interface passwd saved in the JSON API tokens" ;
             }
             else
                 RsInfo() << "    No supplied passwd for WEB Interface. Please use the appropriate commandline option." ;
@@ -707,10 +718,19 @@ bool RsInit::LoadCertificates(bool autoLoginNT,LoadCertificateStatus& error_code
 #ifdef RS_AUTOLOGIN
 	if(autoLoginNT)
 	{
-		std::cerr << "RetroShare will AutoLogin next time" << std::endl;
-
-		RsLoginHandler::enableAutoLogin(preferredId,rsInitConfig->passwd);
-		rsInitConfig->autoLogin = true ;
+		if(RsLoginHandler::enableAutoLogin(preferredId,rsInitConfig->passwd))
+		{
+			std::cerr << "RetroShare will AutoLogin next time" << std::endl;
+			rsInitConfig->autoLogin = true ;
+		}
+		else if(rsInitConfig->autoLogin)
+			/* auto-login start: the password just read is stored again */
+			RsWarn() << __PRETTY_FUNCTION__ << " The password of the node could"
+			         << " not be saved again: the next start may ask for it"
+			         << std::endl;
+		else
+			RsErr() << __PRETTY_FUNCTION__ << " The password of the node could"
+			        << " not be saved: no AutoLogin next time" << std::endl;
 	}
 #else
 	(void) autoLoginNT;
@@ -725,6 +745,124 @@ bool RsInit::LoadCertificates(bool autoLoginNT,LoadCertificateStatus& error_code
 	
 	RsAccounts::storeSelectedAccount();
     return true;
+}
+
+// The GXS databases, as opened by RsServer::StartupRetroShare().
+static const char* const GXS_DATABASE_NAMES[] = {
+    "gxsid_db", "gxscircles_db", "gxsforums_db", "gxschannels_db", "posted_db",
+    "gxstrans_db", "wire_db", "wiki_db", "calendar_db", "photoV2_db" };
+
+static std::string gxsDatabaseDirectory()
+{
+	return RsAccounts::AccountDirectory() + "/gxs/";
+}
+
+static std::string gxsCompactionMarker()
+{
+	return gxsDatabaseDirectory() + "compact_on_next_start";
+}
+
+static uint64_t gxsFileSize(const std::string& path)
+{
+	std::ifstream f(path, std::ios::binary | std::ios::ate);
+	return f ? (uint64_t)f.tellg() : 0;
+}
+
+bool RsInit::setGxsDatabaseCompactionRequested(bool requested)
+{
+	if(RsAccounts::AccountDirectory().empty())
+		return false;
+
+	const std::string marker = gxsCompactionMarker();
+
+	if(requested)
+	{
+		RsDirUtil::checkCreateDirectory(gxsDatabaseDirectory());
+		std::ofstream f(marker);
+		return (bool)f;
+	}
+
+	return !RsDirUtil::fileExists(marker) || RsDirUtil::removeFile(marker);
+}
+
+bool RsInit::isGxsDatabaseCompactionRequested()
+{
+	return !RsAccounts::AccountDirectory().empty() && RsDirUtil::fileExists(gxsCompactionMarker());
+}
+
+uint64_t RsInit::gxsDatabasesSize()
+{
+	if(RsAccounts::AccountDirectory().empty())
+		return 0;
+
+	uint64_t total = 0;
+
+	for(const char* name : GXS_DATABASE_NAMES)
+		total += gxsFileSize(gxsDatabaseDirectory() + name);
+
+	return total;
+}
+
+bool RsInit::compactGxsDatabases(
+        const std::function<bool(const std::string&, uint64_t, uint64_t)>& progress )
+{
+	if(RsAccounts::AccountDirectory().empty() || !rsInitConfig)
+		return false;
+
+	setGxsDatabaseCompactionRequested(false);
+
+	const uint64_t total = gxsDatabasesSize();
+	uint64_t done = 0;
+	bool ok = true;
+
+	for(const char* name : GXS_DATABASE_NAMES)
+	{
+		const std::string path = gxsDatabaseDirectory() + name;
+
+		if(!RsDirUtil::fileExists(path))
+			continue;
+
+		const uint64_t size = gxsFileSize(path);
+
+		if(progress && !progress(name, done, total))
+		{
+			RsInfo() << "GXS database compaction stopped before " << name;
+			return false;
+		}
+
+		auto t0 = std::chrono::steady_clock::now();
+		bool db_ok = false;
+
+		{
+			RetroDb db(path, RetroDb::OPEN_READWRITE, rsInitConfig->gxs_passwd);
+
+			// VACUUM builds a full copy of the database in a temporary
+			// database. SQLCipher is usually built with SQLITE_TEMP_STORE=2,
+			// which keeps temporary databases in memory: that would cost the
+			// size of the database in RAM. Force it to a file instead (in
+			// SQLITE_TMPDIR, /var/tmp or /tmp), which needs up to the size of
+			// the database in free disk space there. When VACUUM fails (disk
+			// full...) the database is untouched.
+			db_ok = db.isOpen() && db.execSQL("PRAGMA temp_store=FILE;")
+			        && db.execSQL("VACUUM;");
+		}
+
+		auto s = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - t0).count();
+
+		if(db_ok)
+			RsInfo() << "Compacted GXS database " << name << ": " << size / (1024 * 1024) << " MB -> "
+			         << gxsFileSize(path) / (1024 * 1024) << " MB in " << s << " s";
+		else
+			RsErr() << "Could not compact GXS database " << name << " (left as it was)";
+
+		ok = ok && db_ok;
+		done += size;
+	}
+
+	if(progress)
+		progress(std::string(), total, total);
+
+	return ok;
 }
 
 #ifdef RS_AUTOLOGIN
@@ -908,6 +1046,12 @@ RsGRouter *rsGRouter = NULL ;
 
 #ifdef RS_RTT
 #include "services/p3rtt.h"
+#include "services/p3mobilelink.h"
+#include "services/p3mobilepush.h"
+#endif
+
+#ifdef RS_VOIP
+#include "services/p3voip.h"
 #endif
 
 
@@ -924,13 +1068,57 @@ RsControl *RsControl::instance()
 	return &rsicontrol;
 }
 
+void RsControl::earlyInitNotificationSystem()
+{
+	rsControl = instance();
+	static_cast<RsServer*>(rsControl)->startEventsService();
+}
+
+
+/*
+ * Directory of the running executable. argv[0] (RsInit::executablePath()) is not
+ * enough here: it is a bare name when the program was found through PATH, and the
+ * .AppImage file when the program runs inside an AppImage.
+ */
+static std::string runningExecutableDirectory()
+{
+	std::string path;
+
+#if defined(__linux__) && !defined(__ANDROID__)
+	char buf[PATH_MAX];
+	const ssize_t len = readlink("/proc/self/exe", buf, sizeof(buf) - 1);
+	if(len > 0) path.assign(buf, static_cast<size_t>(len));
+#elif defined(WINDOWS_SYS)
+	std::vector<wchar_t> buf(32768);
+	const DWORD len = GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+	if(len > 0 && len < buf.size())
+		librs::util::ConvertUtf16ToUtf8(std::wstring(buf.data(), len), path);
+#endif
+
+	if(path.empty() && !rsInitConfig->mainExecutablePath.empty())
+		path = RsDirUtil::removeSymLinks(rsInitConfig->mainExecutablePath);
+
+	return RsDirUtil::getDirectory(path);
+}
 
 /*
  * The Real RetroShare Startup Function.
  */
 
+/* Boards, calendar and distant mail (GXS Trans) have no page in the phone app.
+ * Each one costs two threads that wake up 10 and 2 times a second for the whole
+ * life of the node, so on Android they are neither offered to friends nor
+ * started. Their objects still exist: the rest of the core holds pointers to
+ * them. To turn back on with the first page that needs one of them. */
+#ifdef __ANDROID__
+static constexpr bool sServicesWithoutPhonePage = false;
+#else
+static constexpr bool sServicesWithoutPhonePage = true;
+#endif
+
 int RsServer::StartupRetroShare()
 {
+	RsStepTimer loginTimer("LOGIN-TIMING startup");
 	RsPeerId ownId = AuthSSL::getAuthSSL()->OwnId();
 
     std::cerr << "========================================================================" << std::endl;
@@ -980,6 +1168,8 @@ int RsServer::StartupRetroShare()
 	// Load up Certificates, and Old Configuration (if present)
 	std::cerr << "Load up Certificates, and Old Configuration (if present)." << std::endl;
 
+	RsSystemEvent::sendStartupStep(RsStartupStep::LOADING_CERTIFICATES);
+
 	std::string emergencySaveDir = RsAccounts::AccountDirectory();
 	std::string emergencyPartialsDir = RsAccounts::AccountDirectory();
 	if (emergencySaveDir != "")
@@ -1012,6 +1202,8 @@ int RsServer::StartupRetroShare()
 	std::cerr << "setup classes / structures" << std::endl;
 #endif
 
+	loginTimer.step("config managers");
+
 	/* History Manager */
 	mHistoryMgr = new p3HistoryMgr();
 	mPeerMgr = new p3PeerMgrIMPL( AuthSSL::getAuthSSL()->OwnId(),
@@ -1041,6 +1233,8 @@ int RsServer::StartupRetroShare()
 	//        }
 	//p3DhtMgr  *mDhtMgr  = new OpenDHTMgr(ownId, mConnMgr, rsInitConfig->configDir);
 	/**************************** BITDHT ***********************************/
+
+	RsSystemEvent::sendStartupStep(RsStartupStep::SETTING_UP_NETWORK);
 
 	// Make up an address. XXX
 
@@ -1302,12 +1496,39 @@ int RsServer::StartupRetroShare()
 	//ftserver->setSharedDirectories(fileList);
 
 	rsFiles = ftserver;
+	mFtServer = ftserver;
 
 	std::vector<std::string> plugins_directories ;
 
 #ifdef __APPLE__
 	plugins_directories.push_back(RsAccounts::systemDataDirectory()) ;
 #endif
+
+	// Next to the running binary, so that a relocatable install (an AppImage,
+	// or several versions side by side) loads its own plugins. A plugin found
+	// twice, as the same file or as another build of it, is loaded once: the
+	// plugin manager skips a file whose hash or name is already loaded.
+	//
+	// On Linux the binary is found through /proc/self/exe, not argv[0]: the
+	// AppImage runtime starts the binary with the .AppImage file as argv[0],
+	// which would point next to that file instead of inside the image.
+	std::string exe_path;
+#if defined(__linux__) && !defined(__ANDROID__)
+	{
+		char self_exe[PATH_MAX];
+		const ssize_t len = readlink("/proc/self/exe", self_exe, sizeof(self_exe) - 1);
+		if(len > 0) exe_path.assign(self_exe, static_cast<size_t>(len));
+	}
+#endif
+	if(exe_path.empty()) exe_path = RsInit::executablePath();
+	const std::string exe_dir = exe_path.empty() ? std::string() :
+	        RsDirUtil::getDirectory(RsDirUtil::removeSymLinks(exe_path));
+	if(!exe_dir.empty())
+	{
+		plugins_directories.push_back(exe_dir + "/../lib/retroshare/extensions6/");
+		plugins_directories.push_back(exe_dir + "/lib/retroshare/extensions6/");
+	}
+
 #if !defined(WINDOWS_SYS) && defined(PLUGIN_DIR)
 	plugins_directories.push_back(std::string(PLUGIN_DIR)) ;
 #endif
@@ -1323,6 +1544,8 @@ int RsServer::StartupRetroShare()
 	// possible entries include: /usr/lib/retroshare, ~/.retroshare/extensions/, etc.
 #endif
 
+	RsSystemEvent::sendStartupStep(RsStartupStep::LOADING_PLUGINS);
+
 	mPluginsManager = new RsPluginManager(rsInitConfig->main_executable_hash) ;
 	rsPlugins  = mPluginsManager ;
 	mConfigMgr->addConfiguration("plugins.cfg", mPluginsManager);
@@ -1332,6 +1555,19 @@ int RsServer::StartupRetroShare()
 	// cache directories, get pointers to cache strapper, or access ownId()
 	//
 	mPluginsManager->setServiceControl(serviceCtrl) ;
+
+	// plugins.sha1 lists the plugins built with this executable. It is read only from
+	// the directories of the installation, never from a plugin directory of the user
+	// profile such as extensions6.
+	//
+	std::vector<std::string> manifest_directories ;
+	const std::string manifest_exe_dir = runningExecutableDirectory() ;
+	if(!manifest_exe_dir.empty())
+		manifest_directories.push_back(manifest_exe_dir) ;
+#ifdef __APPLE__
+	manifest_directories.push_back(RsAccounts::systemDataDirectory()) ;	// Contents/Resources of the bundle
+#endif
+	mPluginsManager->loadPluginManifests(manifest_directories) ;
 
 	// Now load the plugins. This parses the available SO/DLL files for known symbols.
 	//
@@ -1361,6 +1597,8 @@ int RsServer::StartupRetroShare()
 
     	/**** Reputation system ****/
 
+    	RsSystemEvent::sendStartupStep(RsStartupStep::OPENING_IDENTITIES);
+
     	p3GxsReputation *mReputations = new p3GxsReputation(mLinkMgr) ;
     	rsReputations = mReputations ;
 
@@ -1368,6 +1606,42 @@ int RsServer::StartupRetroShare()
 
 		std::string currGxsDir = RsAccounts::AccountDirectory() + "/gxs";
         RsDirUtil::checkCreateDirectory(currGxsDir);
+
+	/* Opening an encrypted database derives its key first (SQLCipher 4:
+	 * PBKDF2-HMAC-SHA512, 256000 rounds), about 0.2 s of CPU per database on
+	 * a phone. The databases are opened in parallel, one thread each, while
+	 * the rest is set up; each service below takes its own. */
+	const std::string gxsDbDir = currGxsDir + "/";
+	auto openGxsDb = [&gxsDbDir](const char* dbName, RsServiceType serviceType)
+	{
+		return std::async( std::launch::async,
+		                   [&gxsDbDir, dbName, serviceType]()
+		{
+			return static_cast<RsGeneralDataService*>( new RsDataService(
+			            gxsDbDir, dbName, static_cast<uint16_t>(serviceType), nullptr,
+			            rsInitConfig->gxs_passwd ) );
+		} );
+	};
+	auto gxsidDb = openGxsDb("gxsid_db", RsServiceType::GXSID);
+	auto gxscirclesDb = openGxsDb("gxscircles_db", RsServiceType::GXSCIRCLE);
+	auto postedDb = openGxsDb("posted_db", RsServiceType::POSTED);
+#ifdef RS_USE_WIKI
+	auto wikiDb = openGxsDb("wiki_db", RsServiceType::WIKI);
+#endif
+	auto gxsforumsDb = openGxsDb("gxsforums_db", RsServiceType::FORUMS);
+	auto gxschannelsDb = openGxsDb("gxschannels_db", RsServiceType::CHANNELS);
+#ifdef RS_USE_CALENDAR
+	auto calendarDb = openGxsDb("calendar_db", RsServiceType::CALENDAR);
+#endif
+#ifdef RS_USE_PHOTO
+	auto photoDb = openGxsDb("photoV2_db", RsServiceType::PHOTO);
+#endif
+#ifdef RS_USE_WIRE
+	auto wireDb = openGxsDb("wire_db", RsServiceType::WIRE);
+#endif
+#ifdef RS_GXS_TRANS
+	auto gxstransDb = openGxsDb("gxstrans_db", RsServiceType::GXS_TRANS);
+#endif
 
         RsNxsNetMgr* nxsMgr =  new RsNxsNetMgrImpl(serviceCtrl);
 
@@ -1382,16 +1656,14 @@ int RsServer::StartupRetroShare()
 
         /**** Identity service ****/
 
-        RsGeneralDataService* gxsid_ds = new RsDataService(currGxsDir + "/", "gxsid_db",
-                        RS_SERVICE_GXS_TYPE_GXSID, NULL, rsInitConfig->gxs_passwd);
+        RsGeneralDataService* gxsid_ds = gxsidDb.get();
 
         // init gxs services
 	PgpAuxUtils *pgpAuxUtils = new PgpAuxUtilsImpl();
         p3IdService *mGxsIdService = new p3IdService(gxsid_ds, NULL, pgpAuxUtils);
 
         // circles created here, as needed by Ids.
-        RsGeneralDataService* gxscircles_ds = new RsDataService(currGxsDir + "/", "gxscircles_db",
-                        RS_SERVICE_GXS_TYPE_GXSCIRCLE, NULL, rsInitConfig->gxs_passwd);
+        RsGeneralDataService* gxscircles_ds = gxscirclesDb.get();
 
 	// create GxsCircles - early, as IDs need it.
         p3GxsCircles *mGxsCircles = new p3GxsCircles(gxscircles_ds, NULL, mGxsIdService, pgpAuxUtils);
@@ -1429,9 +1701,9 @@ int RsServer::StartupRetroShare()
     
         /**** Posted GXS service ****/
 
-        RsGeneralDataService* posted_ds = new RsDataService(currGxsDir + "/", "posted_db",
-                        RS_SERVICE_GXS_TYPE_POSTED, 
-			NULL, rsInitConfig->gxs_passwd);
+        RsSystemEvent::sendStartupStep(RsStartupStep::OPENING_BOARDS);
+
+        RsGeneralDataService* posted_ds = postedDb.get();
 
         p3Posted *mPosted = new p3Posted(posted_ds, NULL, mGxsIdService);
 
@@ -1447,9 +1719,7 @@ int RsServer::StartupRetroShare()
         /**** Wiki GXS service ****/
 
 #ifdef RS_USE_WIKI
-        RsGeneralDataService* wiki_ds = new RsDataService(currGxsDir + "/", "wiki_db",
-                        RS_SERVICE_GXS_TYPE_WIKI,
-                        NULL, rsInitConfig->gxs_passwd);
+        RsGeneralDataService* wiki_ds = wikiDb.get();
 
         p3Wiki *mWiki = new p3Wiki(wiki_ds, NULL, mGxsIdService);
         // create GXS wiki service
@@ -1464,28 +1734,24 @@ int RsServer::StartupRetroShare()
 
 	/************************* Forum GXS service ******************************/
 
-	RsGeneralDataService* gxsforums_ds = new RsDataService(
-	            currGxsDir + "/", "gxsforums_db", RS_SERVICE_GXS_TYPE_FORUMS,
-	            nullptr, rsInitConfig->gxs_passwd );
+	RsSystemEvent::sendStartupStep(RsStartupStep::OPENING_FORUMS);
+
+	RsGeneralDataService* gxsforums_ds = gxsforumsDb.get();
 
     p3GxsForums* mGxsForums = new p3GxsForums( gxsforums_ds, nullptr, mGxsIdService );
-
-	RsGxsNetTunnelService* gxsForumsTunnelService = nullptr;
-#ifdef RS_DEEP_FORUMS_INDEX
-	gxsForumsTunnelService = mGxsNetTunnel;
-#endif
 
 	RsGxsNetService* gxsforums_ns = new RsGxsNetService(
 	            RS_SERVICE_GXS_TYPE_FORUMS, gxsforums_ds, nxsMgr, mGxsForums,
 	            mGxsForums->getServiceInfo(), mReputations, mGxsCircles,
-	            mGxsIdService, pgpAuxUtils, gxsForumsTunnelService );
+	            mGxsIdService, pgpAuxUtils, nullptr );
 	mGxsForums->setNetworkExchangeService(gxsforums_ns);
 
 
         /**** Channel GXS service ****/
 
-        RsGeneralDataService* gxschannels_ds = new RsDataService(currGxsDir + "/", "gxschannels_db",
-                                                            RS_SERVICE_GXS_TYPE_CHANNELS, NULL, rsInitConfig->gxs_passwd);
+        RsSystemEvent::sendStartupStep(RsStartupStep::OPENING_CHANNELS);
+
+        RsGeneralDataService* gxschannels_ds = gxschannelsDb.get();
 
         p3GxsChannels *mGxsChannels = new p3GxsChannels(gxschannels_ds, NULL, mGxsIdService);
 
@@ -1507,8 +1773,7 @@ int RsServer::StartupRetroShare()
 #ifdef RS_USE_CALENDAR
         /**** Calendar GXS service ****/
 
-        RsGeneralDataService* calendar_ds = new RsDataService(currGxsDir + "/", "calendar_db",
-                                                            static_cast<uint16_t>(RsServiceType::CALENDAR), NULL, rsInitConfig->gxs_passwd);
+        RsGeneralDataService* calendar_ds = calendarDb.get();
 
         p3GxsCalendar *mGxsCalendar = new p3GxsCalendar(calendar_ds, NULL, mGxsIdService);
 
@@ -1526,8 +1791,7 @@ int RsServer::StartupRetroShare()
 
 #ifdef RS_USE_PHOTO
         /**** Photo service ****/
-        RsGeneralDataService* photo_ds = new RsDataService(currGxsDir + "/", "photoV2_db",
-                        RS_SERVICE_GXS_TYPE_PHOTO, NULL, rsInitConfig->gxs_passwd);
+        RsGeneralDataService* photo_ds = photoDb.get();
 
         // init gxs services
         p3PhotoService *mPhoto = new p3PhotoService(photo_ds, NULL, mGxsIdService);
@@ -1544,8 +1808,7 @@ int RsServer::StartupRetroShare()
 
 #ifdef RS_USE_WIRE
         /**** Wire GXS service ****/
-        RsGeneralDataService* wire_ds = new RsDataService(currGxsDir + "/", "wire_db",
-                        RS_SERVICE_GXS_TYPE_WIRE, NULL, rsInitConfig->gxs_passwd);
+        RsGeneralDataService* wire_ds = wireDb.get();
 
         p3Wire *mWire = new p3Wire(wire_ds, NULL, mGxsIdService);
 
@@ -1561,14 +1824,14 @@ int RsServer::StartupRetroShare()
         // now add to p3service
         pqih->addService(gxsid_ns, true);
         pqih->addService(gxscircles_ns, true);
-        pqih->addService(posted_ns, true);
+        if(sServicesWithoutPhonePage) pqih->addService(posted_ns, true);
 #ifdef RS_USE_WIKI
         pqih->addService(wiki_ns, true);
 #endif
         pqih->addService(gxsforums_ns, true);
         pqih->addService(gxschannels_ns, true);
 #ifdef RS_USE_CALENDAR
-        pqih->addService(calendar_ns, true);
+        if(sServicesWithoutPhonePage) pqih->addService(calendar_ns, true);
 #endif
 #ifdef RS_USE_PHOTO
         pqih->addService(photo_ns, true);
@@ -1577,10 +1840,10 @@ int RsServer::StartupRetroShare()
         pqih->addService(wire_ns, true);
 #endif
 
+	RsSystemEvent::sendStartupStep(RsStartupStep::OPENING_MAIL);
+
 #	ifdef RS_GXS_TRANS
-	RsGeneralDataService* gxstrans_ds = new RsDataService(
-	            currGxsDir + "/", "gxstrans_db", RS_SERVICE_TYPE_GXS_TRANS,
-	            NULL, rsInitConfig->gxs_passwd );
+	RsGeneralDataService* gxstrans_ds = gxstransDb.get();
 	mGxsTrans = new p3GxsTrans(gxstrans_ds, NULL, *mGxsIdService);
 
 	RsGxsNetService* gxstrans_ns = new RsGxsNetService(
@@ -1591,11 +1854,12 @@ int RsServer::StartupRetroShare()
                 p3GxsTrans::GXS_STORAGE_PERIOD,p3GxsTrans::GXS_SYNC_PERIOD);
 
 	mGxsTrans->setNetworkExchangeService(gxstrans_ns);
-	pqih->addService(gxstrans_ns, true);
+	if(sServicesWithoutPhonePage) pqih->addService(gxstrans_ns, true);
 #	endif // RS_GXS_TRANS
 
 	// remove pword from memory
 	rsInitConfig->gxs_passwd = "";
+	loginTimer.step("gxs services and databases");
 
 #endif // RS_ENABLE_GXS.
 
@@ -1624,6 +1888,8 @@ int RsServer::StartupRetroShare()
 	pqih->addService(gr,true) ;
 #endif
 
+    RsSystemEvent::sendStartupStep(RsStartupStep::OPENING_FILES);
+
     p3FileDatabase *fdb = new p3FileDatabase(serviceCtrl) ;
     p3turtle *tr = new p3turtle(serviceCtrl,mLinkMgr) ;
 	rsTurtle = tr ;
@@ -1646,6 +1912,11 @@ int RsServer::StartupRetroShare()
 	ftserver->connectToTurtleRouter(tr) ;
     ftserver->connectToFileDatabase(fdb) ;
     chatSrv->connectToGxsTunnelService(mGxsTunnels) ;
+
+	p3DistantRooms* distantRooms = new p3DistantRooms(mGxsIdService);
+	distantRooms->connectToGxsTunnelService(mGxsTunnels);
+	rsDistantRooms = distantRooms;
+
     gr->connectToTurtleRouter(tr) ;
 #ifdef ENABLE_GROUTER
 	msgSrv->connectToGlobalRouter(gr) ;
@@ -1660,12 +1931,24 @@ int RsServer::StartupRetroShare()
 	pqih -> addService(mGxsTunnels,true);
 	pqih -> addService(mReputations,true);
 
+#ifdef RS_VOIP
+	// Added before the plugin services: a VOIP plugin that still brings its own
+	// service is refused ("Service already added") instead of doubling it.
+	p3Voip* voipSrv = new p3Voip(serviceCtrl, mGxsTunnels, *chatSrv);
+	pqih -> addService(voipSrv, true);
+	rsVoip = voipSrv;
+
+	// The file name of the VOIP plugin, so that its settings carry over.
+	mConfigMgr->addConfiguration("voip.cfg", voipSrv);
+#endif
+
 	// set interfaces for plugins
 	//
 	RsPlugInInterfaces interfaces;
 	interfaces.mFiles  = rsFiles;
 	interfaces.mPeers  = rsPeers;
     interfaces.mMail   = rsMail;
+    interfaces.mChats  = rsChats;
 	interfaces.mTurtle = rsTurtle;
 	interfaces.mDisc   = rsDisc;
 #ifdef RS_USE_BITDHT
@@ -1743,6 +2026,38 @@ int RsServer::StartupRetroShare()
 	p3BandwidthControl *mBwCtrl = new p3BandwidthControl(pqih);
 	pqih -> addService(mBwCtrl, true); 
 
+	p3MobileLink *mMobileLink = new p3MobileLink(serviceCtrl);
+	pqih -> addService(mMobileLink, true);
+	rsMobileLink = mMobileLink;
+	tr->setMobileLink(mMobileLink);
+	pqih->setMobileLink(mMobileLink);
+	mLinkMgr->setMobileLink(mMobileLink);
+	mStatusSrv->setMobileLink(mMobileLink);
+	mDisc->setMobileLink(mMobileLink);
+#ifdef RS_BROADCAST_DISCOVERY
+	if(broadcastDiscoveryService) broadcastDiscoveryService->setMobileLink(mMobileLink);
+#endif // def RS_BROADCAST_DISCOVERY
+	mHeart->setMobileLink(mMobileLink);
+	chatSrv->setMobileLink(mMobileLink);
+	mMobileLink->setChatService(chatSrv);
+
+	p3MobilePush *mMobilePush = new p3MobilePush(serviceCtrl, mMobileLink);
+	pqih -> addService(mMobilePush, true);
+	rsMobilePush = mMobilePush;
+	chatSrv->setMobilePush(mMobilePush);
+	tr->setMobilePush(mMobilePush);
+
+	mBwCtrl->setMobileLink(mMobileLink);
+	mReputations->setMobileLink(mMobileLink);
+	if(mBanList) mBanList->setMobileLink(mMobileLink);
+#ifdef RS_RTT
+	mRtt->setMobileLink(mMobileLink);
+#endif
+#ifdef RS_ENABLE_GXS
+	RsGxsNetService::setMobileLink(mMobileLink);
+	mMobileLink->setFileServer(ftserver);
+#endif
+
 #ifdef SERVICES_DSDV
 	p3Dsdv *mDsdv = new p3Dsdv(serviceCtrl);
 	pqih -> addService(mDsdv, true);
@@ -1781,6 +2096,8 @@ int RsServer::StartupRetroShare()
 	serviceCtrl->registerServiceMonitor(mStatusSrv, mStatusSrv->getServiceInfo().mServiceType);
 	serviceCtrl->registerServiceMonitor(chatSrv, chatSrv->getServiceInfo().mServiceType);
 	serviceCtrl->registerServiceMonitor(mBwCtrl, mBwCtrl->getServiceInfo().mServiceType);
+	serviceCtrl->registerServiceMonitor(mMobileLink, mMobileLink->getServiceInfo().mServiceType);
+	serviceCtrl->registerServiceMonitor(mMobilePush, mMobilePush->getServiceInfo().mServiceType);
 
 	/**************************************************************************/
     // Turtle search for GXS services
@@ -1788,9 +2105,6 @@ int RsServer::StartupRetroShare()
 	mGxsNetTunnel->registerSearchableService(gxschannels_ns);
 #ifdef RS_USE_CALENDAR
 	mGxsNetTunnel->registerSearchableService(calendar_ns);
-#endif
-#ifdef RS_DEEP_FORUMS_INDEX
-	mGxsNetTunnel->registerSearchableService(gxsforums_ns);
 #endif
 
 	/**************************************************************************/
@@ -1802,11 +2116,15 @@ int RsServer::StartupRetroShare()
 	mConfigMgr->addConfiguration("gxsnettunnel.cfg", mGxsNetTunnel);
 	mConfigMgr->addConfiguration("peers.cfg"       , mPeerMgr);
 	mConfigMgr->addConfiguration("general.cfg"     , mGeneralConfig);
+    mConfigMgr->addConfiguration("authssl.cfg"     , dynamic_cast<p3Config*>(&AuthSSL::instance()));
 	mConfigMgr->addConfiguration("msgs.cfg"        , msgSrv);
 	mConfigMgr->addConfiguration("chat.cfg"        , chatSrv);
+	mConfigMgr->addConfiguration("distantrooms.cfg", distantRooms);
 	mConfigMgr->addConfiguration("p3History.cfg"   , mHistoryMgr);
 	mConfigMgr->addConfiguration("p3Status.cfg"    , mStatusSrv);
 	mConfigMgr->addConfiguration("turtle.cfg"      , tr);
+	mConfigMgr->addConfiguration("mobilelink.cfg"  , mMobileLink);
+	mConfigMgr->addConfiguration("mobilepush.cfg"  , mMobilePush);
 
     if(mBanList != NULL)
 		mConfigMgr->addConfiguration("banlist.cfg"     , mBanList);
@@ -1861,13 +2179,17 @@ int RsServer::StartupRetroShare()
 	mPluginsManager->addConfigurations(mConfigMgr) ;
 
 	ftserver->addConfiguration(mConfigMgr);
+	loginTimer.step("services setup");
 
 	/**************************************************************************/
 	/* (2) Load configuration files */
 	/**************************************************************************/
 	std::cerr << "(2) Load configuration files" << std::endl;
 
+	RsSystemEvent::sendStartupStep(RsStartupStep::LOADING_CONFIGURATION);
+
 	mConfigMgr->loadConfiguration();
+	loginTimer.step("configuration files");
 
 	/**************************************************************************/
 	/* trigger generalConfig loading for classes that require it */
@@ -1948,10 +2270,6 @@ int RsServer::StartupRetroShare()
 		mPeerMgr->forceHiddenNode();
 	}
 
-	if (!rsInitConfig->opModeStr.empty())
-	{
-		rsConfig->setOperatingMode(rsInitConfig->opModeStr);
-	}
 	mNetMgr -> checkNetAddress();
 
 	if (rsInitConfig->hiddenNodeSet) {
@@ -1995,9 +2313,13 @@ int RsServer::StartupRetroShare()
 	/* Force Any Last Configuration Options */
 	/**************************************************************************/
 
+	loginTimer.step("network setup");
+
 	/**************************************************************************/
 	/* Start up Threads */
 	/**************************************************************************/
+
+	RsSystemEvent::sendStartupStep(RsStartupStep::STARTING_SERVICES);
 
 	// auto proxy threads
 #ifdef RS_USE_I2P_SAM3
@@ -2010,14 +2332,14 @@ int RsServer::StartupRetroShare()
 	startServiceThread(mGxsNetTunnel, "gxs net tunnel");
 	startServiceThread(mGxsIdService, "gxs id");
 	startServiceThread(mGxsCircles, "gxs circle");
-	startServiceThread(mPosted, "gxs posted");
+	if(sServicesWithoutPhonePage) startServiceThread(mPosted, "gxs posted");
 #if RS_USE_WIKI
 	startServiceThread(mWiki, "gxs wiki");
 #endif
 	startServiceThread(mGxsForums, "gxs forums");
 	startServiceThread(mGxsChannels, "gxs channels");
 #ifdef RS_USE_CALENDAR
-	startServiceThread(mGxsCalendar, "gxs calendar");
+	if(sServicesWithoutPhonePage) startServiceThread(mGxsCalendar, "gxs calendar");
 #endif
 
 #if RS_USE_PHOTO
@@ -2030,14 +2352,14 @@ int RsServer::StartupRetroShare()
 	// cores ready start up GXS net servers
 	startServiceThread(gxsid_ns, "gxs id ns");
 	startServiceThread(gxscircles_ns, "gxs circle ns");
-	startServiceThread(posted_ns, "gxs posted ns");
+	if(sServicesWithoutPhonePage) startServiceThread(posted_ns, "gxs posted ns");
 #if RS_USE_WIKI
 	startServiceThread(wiki_ns, "gxs wiki ns");
 #endif
 	startServiceThread(gxsforums_ns, "gxs forums ns");
 	startServiceThread(gxschannels_ns, "gxs channels ns");
 #ifdef RS_USE_CALENDAR
-	startServiceThread(calendar_ns, "gxs calendar ns");
+	if(sServicesWithoutPhonePage) startServiceThread(calendar_ns, "gxs calendar ns");
 #endif
 
 #if RS_USE_PHOTO
@@ -2048,11 +2370,16 @@ int RsServer::StartupRetroShare()
 #endif
 
 #	ifdef RS_GXS_TRANS
-	startServiceThread(mGxsTrans, "gxs trans");
-	startServiceThread(gxstrans_ns, "gxs trans ns");
+	if(sServicesWithoutPhonePage)
+	{
+		startServiceThread(mGxsTrans, "gxs trans");
+		startServiceThread(gxstrans_ns, "gxs trans ns");
+	}
 #	endif // def RS_GXS_TRANS
 
 #endif // RS_ENABLE_GXS
+
+	startServiceThread(distantRooms, "distant rooms");
 
 #ifdef RS_BROADCAST_DISCOVERY
     if(broadcastDiscoveryService)
@@ -2115,6 +2442,8 @@ int RsServer::StartupRetroShare()
 		ftserver->shareDownloadDirectory(true);
 		mGeneralConfig->saveConfiguration();
 	}
+
+	loginTimer.step("service threads");
 
 	/* Startup this thread! */
 	start("rs main") ;
@@ -2193,7 +2522,9 @@ RsInit::LoadCertificateStatus RsLoginHelper::attemptLogin(const RsPeerId& accoun
             RsLoginHelper::cachePgpPassphrase(password);
         }
         std::string _ignore_lockFilePath;
+        RsStepTimer loginTimer("LOGIN-TIMING login");
         RsInit::LoadCertificateStatus ret = RsInit::LockAndLoadCertificates(false, _ignore_lockFilePath);
+        loginTimer.step("keys and certificate");
 
         RsLoginHelper::clearPgpPassphrase() ;
 
@@ -2346,4 +2677,43 @@ bool RsLoginHelper::clearPgpPassphrase()
 bool RsLoginHelper::cachePgpPassphrase(const std::string& passwd)
 {
     return RsLoginHandler::cachePgpPassphrase(passwd);
+}
+
+#include <mutex>
+
+namespace
+{
+/* Written by RsInit::setAppVersion() (the program's thread or a JSON API one),
+ * read by RsInit::sharedVersion() on the discovery thread */
+std::mutex sAppVersionMtx;
+std::string sAppVersion;
+}
+
+/*static*/ void RsInit::setAppVersion(const std::string& appVersion)
+{
+	/* Friends get the text as it is */
+	std::string clean;
+	for(const char c: appVersion)
+		if(c >= 0x20 && c < 0x7f && clean.size() < 64) clean += c;
+
+	std::lock_guard<std::mutex> lock(sAppVersionMtx);
+	sAppVersion = clean;
+}
+
+/*static*/ std::string RsInit::sharedVersion()
+{
+	std::string app;
+	{
+		std::lock_guard<std::mutex> lock(sAppVersionMtx);
+		app = sAppVersion;
+	}
+	if(app.empty()) return RS_SHARED_VERSION;
+
+	/* "0.6.7-1186-g438fa207b" gives "1186-g438fa207b"; a build that does not
+	 * know its commit keeps "0.6.7" */
+	std::string lib = RS_HUMAN_READABLE_VERSION;
+	const std::string start = std::string(RS_SHARED_VERSION) + "-";
+	if(lib.compare(0, start.size(), start) == 0) lib.erase(0, start.size());
+
+	return app + " lib " + lib;
 }

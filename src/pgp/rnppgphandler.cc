@@ -20,9 +20,23 @@
  *                                                                             *
  *******************************************************************************/
 #include <stdexcept>
+#include <algorithm>
 #include <sstream>
 #include <iostream>
 #include <iomanip>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#ifndef WINDOWS_SYS
+#include <pthread.h>
+#include <time.h>
+#include <sys/resource.h>
+#endif
+#if defined(__linux__)
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -118,6 +132,22 @@ typedef t_ScopeGuard<rnp_ffi_st             ,&rnp_ffi_destroy>              rnp_
 
 #define RNP_OP_VERIFY_SIGNATURE_STRUCT(name) rnp_op_verify_signature_t name=nullptr;
 
+// Looks a key up by its id. RNP reads the all-zero key id as the wildcard id of a hidden recipient
+// and returns the first key of the keyring for it, so a null RsPgpId would silently stand for
+// another key (exported, encrypted to, signed, removed). Every lookup by RsPgpId goes through here,
+// and a null id finds nothing. Also returns false when RNP succeeds without finding the key.
+
+static bool locateKeyById(rnp_ffi_t ffi, const RsPgpId& id, rnp_key_handle_t *key_handle)
+{
+    *key_handle = nullptr;
+
+    if(id.isNull())
+        return false;
+
+    return rnp_locate_key(ffi, RNP_IDENTIFIER_KEYID, id.toStdString().c_str(), key_handle) == RNP_SUCCESS
+            && *key_handle != nullptr;
+}
+
 // This overrides SHA1 security rules, so that certs signed with sha1 alg are still accepted as friends and profiles signed with sha1 still load.
 
 #ifdef V07_NON_BACKWARD_COMPATIBLE_CHANGE_005
@@ -148,29 +178,17 @@ RNPPGPHandler::RNPPGPHandler(const std::string& pubring, const std::string& secr
 
     // Read public and secret keyrings from supplied files.
     //
-    if(pubring_exist)
+    if(pubring_exist || RsDirUtil::fileExists(pubring + ".bak"))
     {
-        RNP_INPUT_STRUCT(keyfile);
-
-        /* load public keyring */
-        if (rnp_input_from_path(&keyfile, pubring.c_str()) != RNP_SUCCESS)
-            throw std::runtime_error("RNPPGPHandler::RNPPGPHandler(): cannot read public keyring. File access error.") ;
-
-        if (rnp_import_keys(mRnpFfi, keyfile, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_PERMISSIVE,nullptr) != RNP_SUCCESS)
+        if(!locked_importKeyring(pubring, RNP_LOAD_SAVE_PUBLIC_KEYS))
             throw std::runtime_error("RNPPGPHandler::RNPPGPHandler(): cannot read public keyring. File access error.") ;
     }
     else
         RsInfo() << "  pubring file: " << pubring << " not found. Creating an empty one";
 
-    if(secring_exist)
+    if(secring_exist || RsDirUtil::fileExists(secring + ".bak"))
     {
-        RNP_INPUT_STRUCT(keyfile);
-
-        /* load public keyring */
-        if (rnp_input_from_path(&keyfile, secring.c_str()) != RNP_SUCCESS)
-            throw std::runtime_error("RNPPGPHandler::RNPPGPHandler(): cannot read secret keyring. File access error.") ;
-
-        if (rnp_import_keys(mRnpFfi, keyfile, RNP_LOAD_SAVE_SECRET_KEYS | RNP_LOAD_SAVE_PERMISSIVE,nullptr) != RNP_SUCCESS)
+        if(!locked_importKeyring(secring, RNP_LOAD_SAVE_SECRET_KEYS))
             throw std::runtime_error("RNPPGPHandler::RNPPGPHandler(): cannot read secret keyring. File access error.") ;
     }
     else
@@ -199,6 +217,11 @@ RNPPGPHandler::RNPPGPHandler(const std::string& pubring, const std::string& secr
 
         rnp_identifier_iterator_destroy(it);
     }
+
+    // The trust levels and last use times of the keys are read with the keyrings: the keys have them from the start,
+    // and the first sync does not take the file for a change on disk.
+    locked_readPrivateTrustDatabase() ;
+    _trustdb_last_update_time = time(NULL) ;
 
 #ifdef TODO
         const ops_keydata_t *keydata ;
@@ -268,8 +291,16 @@ ops_keyring_t *OpenPGPSDKHandler::allocateOPSKeyring()
 
 void RNPPGPHandler::locked_timeStampKey(const RsPgpId& key_id)
 {
+    // Stamp only a key of the keyring. Callers pass ids that are not in it: the null id when a
+    // signature is checked with no known key, a subkey id from the passphrase callback. Adding an
+    // entry for them put a nameless key in the keyring list (and in the trust database).
+    auto it = _public_keyring_map.find(key_id);
+
+    if(it == _public_keyring_map.end())
+        return;
+
     rstime_t now = time(nullptr);
-    _public_keyring_map[key_id]._time_stamp = now;
+    it->second._time_stamp = now;
 
     // Only flag the trust database for rewrite once per hour. This function is
     // called on every PGP key usage (e.g. VerifySignBin(), which runs on every
@@ -287,47 +318,124 @@ void RNPPGPHandler::locked_timeStampKey(const RsPgpId& key_id)
     }
 }
 
-bool rnp_get_passphrase_cb(rnp_ffi_t        /* ffi */,
-                           void *           app_ctx,
-                           rnp_key_handle_t key,
-                           const char *     pgp_context,
-                           char             buf[],
-                           size_t           buf_len)
+// The pass provider of the RNP context for one operation that needs a secret
+// key, set under pgphandlerMtx for the time of that operation. It gives the
+// passphrase asked before the mutex was taken (getCheckedPassphrase()) and
+// never asks the user: asking can wait for a dialog on the GUI thread, which
+// can itself need the PGP handler meanwhile.
+class GivenPassphraseProvider
 {
-	bool prev_was_bad = false ;
-
-    RNP_BUFFER_STRUCT(key_id);
-    RNP_BUFFER_STRUCT(user_id);
-
-    rnp_key_get_keyid(key,&key_id);
-    rnp_key_get_primary_uid(key,&user_id);
-
-    RsDbg() << "GetPassphrase callback called: keyid = " << key_id << ", context = \"" << pgp_context << "\"" << " userid=\"" << user_id << "\"";
-
-    std::string passwd;
-
-    static_cast<RNPPGPHandler*>(app_ctx)->locked_timeStampKey(RsPgpId(key_id));
-
-    std::string uid_hint ;
-
-    uid_hint += user_id;
-    uid_hint += " (" + RsPgpId(key_id).toStdString()+")" ;
-
-    bool cancelled = false ;
-    passwd = PGPHandler::passphraseCallback()(NULL,"",uid_hint.c_str(),NULL,prev_was_bad,&cancelled) ;
-
-    if(cancelled)
-        return false;
-
-    if(passwd.length() >= buf_len)
+public:
+    GivenPassphraseProvider(rnp_ffi_t ffi, RNPPGPHandler *handler, const std::string& passwd)
+        : mFfi(ffi), mHandler(handler), mPasswd(passwd)
     {
-        RsErr() << "Passwd is too long (" << passwd.length() << " chars). Passwd buffer should be larger (only " << buf_len << ")." ;
+        rnp_ffi_set_pass_provider(mFfi, &GivenPassphraseProvider::provide, this);
+    }
+
+    ~GivenPassphraseProvider()
+    {
+        rnp_ffi_set_pass_provider(mFfi, &GivenPassphraseProvider::none, nullptr);
+    }
+
+    GivenPassphraseProvider(const GivenPassphraseProvider&) = delete;
+    GivenPassphraseProvider& operator=(const GivenPassphraseProvider&) = delete;
+
+private:
+    static bool provide(rnp_ffi_t /* ffi */, void *app_ctx, rnp_key_handle_t key,
+                        const char *pgp_context, char buf[], size_t buf_len)
+    {
+        const GivenPassphraseProvider *self = static_cast<const GivenPassphraseProvider*>(app_ctx);
+
+        RNP_BUFFER_STRUCT(key_id);
+        rnp_key_get_keyid(key,&key_id);
+
+        RsDbg() << "GetPassphrase callback called: keyid = " << (key_id ? key_id : "") << ", context = \"" << (pgp_context ? pgp_context : "") << "\"";
+
+        if(key_id)
+            self->mHandler->locked_timeStampKey(RsPgpId(key_id));
+
+        if(self->mPasswd.length() >= buf_len)
+        {
+            RsErr() << "Passwd is too long (" << self->mPasswd.length() << " chars). Passwd buffer should be larger (only " << buf_len << ")." ;
+            return false;
+        }
+        memcpy(buf,self->mPasswd.c_str(),self->mPasswd.length());
+        buf[self->mPasswd.length()] = 0;
+
+        return true;
+    }
+
+    // between two operations: no passphrase
+    static bool none(rnp_ffi_t, void *, rnp_key_handle_t, const char *, char [], size_t)
+    {
         return false;
     }
-    memcpy(buf,passwd.c_str(),passwd.length());
-    buf[passwd.length()] = 0;
 
-    return true;
+    rnp_ffi_t mFfi;
+    RNPPGPHandler *mHandler;
+    const std::string& mPasswd;
+};
+
+bool RNPPGPHandler::getCheckedPassphrase(const RsPgpId& id, std::string& passwd)
+{
+    passwd.clear();
+    std::string uid_hint;
+
+    {
+        RS_STACK_MUTEX(pgphandlerMtx);
+
+        RNP_KEY_HANDLE_STRUCT(key);
+        bool have_secret = false;
+
+        if(rnp_locate_key(mRnpFfi, "keyid", id.toStdString().c_str(), &key) != RNP_SUCCESS || !key
+                || rnp_key_have_secret(key, &have_secret) != RNP_SUCCESS || !have_secret)
+        {
+            RsErr() << "No secret key " << id.toStdString() << ": passphrase not asked";
+            return false;
+        }
+
+        bool is_protected = true;
+        if(rnp_key_is_protected(key, &is_protected) == RNP_SUCCESS && !is_protected)
+            return true;
+
+        RNP_BUFFER_STRUCT(user_id);
+        if(rnp_key_get_primary_uid(key, &user_id) == RNP_SUCCESS && user_id)
+            uid_hint = user_id;
+        uid_hint += " (" + id.toStdString() + ")";
+    }
+
+    for(int attempt = 0; attempt < 3; ++attempt)
+    {
+        // Without pgphandlerMtx: the callback can wait for the user.
+        bool cancelled = false;
+        passwd = PGPHandler::passphraseCallback()(NULL,"",uid_hint.c_str(),NULL,attempt > 0,&cancelled) ;
+
+        if(cancelled)
+        {
+            passwd.clear();
+            return false;
+        }
+
+        RS_STACK_MUTEX(pgphandlerMtx);
+
+        RNP_KEY_HANDLE_STRUCT(key);
+        if(rnp_locate_key(mRnpFfi, "keyid", id.toStdString().c_str(), &key) != RNP_SUCCESS || !key)
+        {
+            passwd.clear();
+            return false;
+        }
+
+        if(rnp_key_unlock(key, passwd.c_str()) == RNP_SUCCESS)
+        {
+            rnp_key_lock(key);
+            return true;
+        }
+
+        RsWarn() << "Wrong passphrase for key " << id.toStdString() << ", attempt " << attempt + 1 << " of 3";
+    }
+
+    passwd.clear();
+    return false;
 }
 
 void RNPPGPHandler::initCertificateInfo(const rnp_key_handle_t& key_handle)
@@ -354,16 +462,21 @@ void RNPPGPHandler::initCertificateInfo(const rnp_key_handle_t& key_handle)
     RsInfo() << (have_secret?"  [SECRET]":"          ") << " type: " << key_alg << "-" << key_bits << "  Key id: " << key_id<< " fingerprint: " << key_fprint << " Username: \"" << key_uid << "\"" ;
 #endif
 
+    // Trust level, flags (accepted connections, signatures) and time stamp are local state: they are set the
+    // first time the entry is filled from a key, and kept when the key is imported again or gets new signatures.
     auto fill_cert = [key_alg,key_fprint](PGPCertificateInfo& cert,char *key_uid,const std::set<RsPgpId>& signers)
     {
+        if(cert._fpr.isNull())
+        {
+            cert._trustLvl = 1 ;	// to be setup accordingly
+            cert._validLvl = 1 ;	// to be setup accordingly
+            cert._flags = 0 ;
+            cert._time_stamp = 0 ;// "never" by default. Will be updated by trust database, and effective key usage.
+        }
+
         extract_name_and_comment(key_uid,cert._name,cert._comment,cert._email);
 
         cert.signers = signers;
-        cert._trustLvl = 1 ;	// to be setup accordingly
-        cert._validLvl = 1 ;	// to be setup accordingly
-        //cert._key_index = index ;
-        cert._flags = 0 ;
-        cert._time_stamp = 0 ;// "never" by default. Will be updated by trust database, and effective key usage.
 
         if(!strcmp(key_alg,"RSA"))
             cert._type = PGPCertificateInfo::PGP_CERTIFICATE_TYPE_RSA ;
@@ -463,6 +576,11 @@ RNPPGPHandler::~RNPPGPHandler()
 #ifdef DEBUG_PGPHANDLER
     RsErr() << "Freeing OpenPGPSDKHandler. Deleting keyrings." ;
 #endif
+
+    std::lock_guard<std::mutex> lock(mPreloadMtx);
+
+    if(mPreloadedPubring != nullptr)
+        rnp_ffi_destroy(mPreloadedPubring);
 }
 
 #ifdef TO_REMOVE
@@ -568,7 +686,7 @@ bool RNPPGPHandler::GeneratePGPCertificate(const std::string& name, const std::s
         initCertificateInfo(key);
         privateTrustCertificate(pgpId,PGPCertificateInfo::PGP_CERTIFICATE_TRUST_ULTIMATE) ;
 
-        locked_writeKeyringToDisk(true,_secring_path);
+        locked_saveKeyring(true);
     }
     syncDatabase();
 
@@ -800,7 +918,7 @@ bool RNPPGPHandler::exportPublicKey( const RsPgpId& id, unsigned char*& mem_bloc
         if(rnp_output_to_memory(&output,0) != RNP_SUCCESS)
             throw std::runtime_error("Cannot create output structure");
 
-        if(rnp_locate_key(mRnpFfi,"keyid",id.toStdString().c_str(),&key_handle))
+        if(!locateKeyById(mRnpFfi,id,&key_handle))
             throw std::runtime_error("Cannot find PGP key " + id.toStdString() + " to export.");
 
         uint32_t flags = armoured? RNP_KEY_EXPORT_ARMORED : 0;
@@ -839,7 +957,7 @@ bool RNPPGPHandler::exportGPGKeyPair(const std::string& filename,const RsPgpId& 
         if(rnp_output_to_path(&output,filename.c_str()) != RNP_SUCCESS)
             throw std::runtime_error("Cannot create output structure");
 
-        if(rnp_locate_key(mRnpFfi,"keyid",id.toStdString().c_str(),&key_handle))
+        if(!locateKeyById(mRnpFfi,id,&key_handle))
             throw std::runtime_error("Cannot find PGP key " + id.toStdString() + " to export.");
 
         uint32_t flags = RNP_KEY_EXPORT_ARMORED ;
@@ -891,19 +1009,324 @@ bool RNPPGPHandler::exportGPGKeyPairToString( std::string& /* data */, const RsP
 #endif
 }
 
+// Probe (debug only): how long each step of reading the key out of a
+// certificate takes, logged when the whole takes CERT_PARSE_PROBE_MS or more.
+// A chat message with a certificate link waited 145 to 643 ms in it on the GUI
+// thread with a few ms of CPU. The object is declared first in
+// getGPGDetailsFromBinaryBlock(), so that its destructor runs once the RNP
+// objects are freed and the kept context is emptied and given back, and times
+// that cleanup too. The first step takes the context: the kept one (try-lock),
+// or one made for this read when another thread holds the kept one. Each step
+// gives the CPU time of the thread (on Windows in clock ticks of about 15.6 ms)
+// and, on Linux and macOS, the hard page faults (of the thread on Linux, of the
+// process on macOS), to tell a wait for the disk or for a processor from work.
+namespace {
+static const double CERT_PARSE_PROBE_MS = 50.0 ;
+
+class CertParsePgpProbe
+{
+public:
+	typedef std::chrono::steady_clock Clock ;
+
+	struct Sample
+	{
+		Clock::time_point t ;
+		double cpuMs = 0 ;
+		long hardFaults = -1 ;
+		bool taken = false ;
+	};
+
+	explicit CertParsePgpProbe(size_t bytes) : mBytes(bytes), mStart(sample()) {}
+
+	void contextReady(bool kept) { mContext = sample() ; mKept = kept ; }
+	void inputOpened()    { mInput = sample() ; }
+	void contextEmptied() { mEmptied = sample() ; }
+	void keysLoaded()     { mLoaded = sample() ; }
+	void detailsRead()    { mDetails = sample() ; }
+
+	~CertParsePgpProbe()
+	{
+		const Sample end = sample() ;
+
+		if(ms(mStart.t,end.t) < CERT_PARSE_PROBE_MS)
+			return ;
+
+		Sample last = mStart ;
+		std::ostringstream out ;
+		out << std::fixed << std::setprecision(2) ;
+		out << "CERT-PARSE pgp block: " << ms(mStart.t,end.t) << " ms" ;
+		costs(out,mStart,end) ;
+		out << " for a key of " << mBytes << " bytes" ;
+#if (defined(__linux__) && !defined(__ANDROID__)) || defined(__APPLE__)
+		char name[64] = "" ;
+		if(pthread_getname_np(pthread_self(),name,sizeof(name)) == 0 && name[0])
+			out << " on thread " << name ;
+#endif
+		out << ": " ;
+		step(out,mKept ? "kept context" : "own context",mContext,last) ;
+		step(out,", input",mInput,last) ;
+		step(out,", context emptied",mEmptied,last) ;
+		step(out,", load keys",mLoaded,last) ;
+		step(out,", key id, uid and signatures",mDetails,last) ;
+		out << ", cleanup " << ms(last.t,end.t) << " ms" ;
+		costs(out,last,end) ;
+		RsWarn() << out.str() ;
+	}
+
+private:
+	static Sample sample()
+	{
+		Sample s ;
+		s.t = Clock::now() ;
+		s.taken = true ;
+#ifdef WINDOWS_SYS
+		FILETIME creation, exitTime, kernel, user ;
+		if(GetThreadTimes(GetCurrentThread(),&creation,&exitTime,&kernel,&user))
+		{
+			ULARGE_INTEGER k, u ;
+			k.LowPart = kernel.dwLowDateTime ; k.HighPart = kernel.dwHighDateTime ;
+			u.LowPart = user.dwLowDateTime ;   u.HighPart = user.dwHighDateTime ;
+			s.cpuMs = (k.QuadPart + u.QuadPart) / 1e4 ;
+		}
+#else
+		struct timespec ts ;
+		if(clock_gettime(CLOCK_THREAD_CPUTIME_ID,&ts) == 0)
+			s.cpuMs = ts.tv_sec * 1e3 + ts.tv_nsec / 1e6 ;
+
+		struct rusage ru ;
+#ifdef RUSAGE_THREAD
+		if(getrusage(RUSAGE_THREAD,&ru) == 0)
+#else
+		if(getrusage(RUSAGE_SELF,&ru) == 0)
+#endif
+			s.hardFaults = ru.ru_majflt ;
+#endif
+		return s ;
+	}
+	static double ms(Clock::time_point from,Clock::time_point to)
+	{
+		return std::chrono::duration<double,std::milli>(to - from).count() ;
+	}
+	static void costs(std::ostringstream& out,const Sample& from,const Sample& to)
+	{
+		out << " (cpu " << to.cpuMs - from.cpuMs ;
+		if(from.hardFaults >= 0 && to.hardFaults >= 0)
+			out << ", hard faults " << to.hardFaults - from.hardFaults ;
+		out << ")" ;
+	}
+	static void step(std::ostringstream& out,const char *name,const Sample& s,Sample& last)
+	{
+		if(!s.taken)
+		{
+			out << name << " not reached" ;
+			return ;
+		}
+		out << name << " " << ms(last.t,s.t) << " ms" ;
+		costs(out,last,s) ;
+		last = s ;
+	}
+
+	size_t mBytes ;
+	bool mKept = false ;
+	Sample mStart, mContext, mInput, mEmptied, mLoaded, mDetails ;
+};
+
+/* Probe (debug only): the step of a key read open now, for the stall watchdog
+ * of the GUI, which takes the stack of the main thread while it waits in it
+ * (rs_gui_region_current() and rs_gui_region_wait() below). One slot: the
+ * first thread to enter holds it until it leaves, a region entered meanwhile
+ * by another thread is not shown. Only the holder writes; the slot is a
+ * seqlock, its sequence number is odd while it is written, and changes at each
+ * enter and leave. */
+struct GuiRegionSlot
+{
+	std::atomic<uint64_t> thread {0};          ///< native id of the holder, 0: free
+	std::atomic<uint64_t> seq {0};
+	std::atomic<const char*> name {nullptr};   ///< a string literal
+	std::atomic<int64_t> startNs {0};          ///< steady clock; 0: no region open
+
+	std::mutex wakeMtx;
+	std::condition_variable wake;
+	uint64_t enters = 0;                       ///< under wakeMtx
+};
+
+GuiRegionSlot& guiRegionSlot()
+{
+	static GuiRegionSlot slot ;
+	return slot ;
+}
+
+int64_t guiRegionNowNs()
+{
+	return std::chrono::duration_cast<std::chrono::nanoseconds>(
+	            std::chrono::steady_clock::now().time_since_epoch() ).count() ;
+}
+
+uint64_t guiRegionThreadId()
+{
+#ifdef WINDOWS_SYS
+	return GetCurrentThreadId() ;
+#elif defined(__linux__)
+	return static_cast<uint64_t>(syscall(SYS_gettid)) ;
+#elif defined(__APPLE__)
+	uint64_t id = 0 ;
+	pthread_threadid_np(nullptr,&id) ;
+	return id ;
+#else
+	return (uint64_t)(uintptr_t) pthread_self() ;
+#endif
+}
+
+class GuiRegion
+{
+public:
+	explicit GuiRegion(const char *name) : mSlot(guiRegionSlot())
+	{
+		uint64_t none = 0 ;
+		mHeld = mSlot.thread.compare_exchange_strong(none,guiRegionThreadId()) ;
+		if(!mHeld)
+			return ;
+
+		write(name,guiRegionNowNs()) ;
+		{
+			std::lock_guard<std::mutex> lock(mSlot.wakeMtx) ;
+			++mSlot.enters ;
+		}
+		mSlot.wake.notify_all() ;
+	}
+
+	~GuiRegion()
+	{
+		if(!mHeld)
+			return ;
+
+		write(nullptr,0) ;
+		mSlot.thread.store(0,std::memory_order_release) ;
+	}
+
+private:
+	void write(const char *name,int64_t startNs)
+	{
+		const uint64_t seq = mSlot.seq.load(std::memory_order_relaxed) ;
+		mSlot.seq.store(seq + 1,std::memory_order_relaxed) ;
+		std::atomic_thread_fence(std::memory_order_release) ;
+		mSlot.name.store(name,std::memory_order_relaxed) ;
+		mSlot.startNs.store(startNs,std::memory_order_relaxed) ;
+		mSlot.seq.store(seq + 2,std::memory_order_release) ;
+	}
+
+	GuiRegionSlot& mSlot ;
+	bool mHeld = false ;
+};
+}
+
+/** For the stall watchdog of the GUI, a probe, not an API: the step of a key
+ * read open now. Returns 1 and fills @p name (a string literal), @p thread
+ * (Windows thread id, Linux tid, macOS thread id), @p ageNs and @p seq (the
+ * same for the whole region, another one for the next) when one is open, else
+ * 0. Plain C, so that a caller can look it up at run time and do without it in
+ * a build that lacks it. */
+extern "C"
+#if defined(__GNUC__) && !defined(_WIN32)
+__attribute__((visibility("default")))
+#endif
+int rs_gui_region_current(const char **name, uint64_t *thread, int64_t *ageNs, uint64_t *seq)
+{
+	GuiRegionSlot& slot(guiRegionSlot()) ;
+
+	const uint64_t s = slot.seq.load(std::memory_order_acquire) ;
+	if(s & 1)
+		return 0 ; // being written
+	const uint64_t holder = slot.thread.load(std::memory_order_relaxed) ;
+	const char *n = slot.name.load(std::memory_order_relaxed) ;
+	const int64_t start = slot.startNs.load(std::memory_order_relaxed) ;
+	std::atomic_thread_fence(std::memory_order_acquire) ;
+	if(slot.seq.load(std::memory_order_relaxed) != s || !start || !n || !holder)
+		return 0 ;
+
+	*name = n ;
+	*thread = holder ;
+	*ageNs = guiRegionNowNs() - start ;
+	*seq = s ;
+	return 1 ;
+}
+
+/** For the stall watchdog of the GUI, a probe, not an API: waits until a
+ * region is entered or @p timeoutMs ms have passed. Returns 1 when a region
+ * was entered, else 0. An entry just before the call is not seen: the caller
+ * looks with rs_gui_region_current() as well. */
+extern "C"
+#if defined(__GNUC__) && !defined(_WIN32)
+__attribute__((visibility("default")))
+#endif
+int rs_gui_region_wait(int timeoutMs)
+{
+	GuiRegionSlot& slot(guiRegionSlot()) ;
+	std::unique_lock<std::mutex> lock(slot.wakeMtx) ;
+	const uint64_t enters = slot.enters ;
+	return slot.wake.wait_for(lock,std::chrono::milliseconds(timeoutMs),
+	                          [&slot,enters]() { return slot.enters != enters ; }) ? 1 : 0 ;
+}
+
 bool RNPPGPHandler::getGPGDetailsFromBinaryBlock(const unsigned char *mem_block,size_t mem_size,RsPgpId& key_id, std::string& name, std::list<RsPgpId>& signers) const
 {
+    CertParsePgpProbe probe(mem_size);	// first, so that it is destroyed last
+
+    // The kept context, unless another thread reads a key with it: then a context made for this read, so
+    // that no thread waits for another one (the GUI thread for the keys of friends at start, for instance).
+    std::unique_lock<std::mutex> lock(mParseFfi.mtx, std::try_to_lock);
+    RNP_FFI_STRUCT(own_ffi);
+
+    if(lock.owns_lock() && mParseFfi.ffi == nullptr)
+    {
+        FFI_CREATE(mParseFfi.ffi);
+    }
+    const bool kept = lock.owns_lock() && mParseFfi.ffi != nullptr;
+
+    if(!kept)
+    {
+        FFI_CREATE(own_ffi);
+    }
+    const rnp_ffi_t read_ffi = kept ? mParseFfi.ffi : own_ffi;
+    probe.contextReady(kept);
+
+    if(read_ffi == nullptr)
+    {
+        RS_ERR("ERROR: cannot create an RNP context to read the key");
+        return false;
+    }
+
+    // The kept context is emptied whatever happens below, once the key handles are freed: the next read
+    // finds no key in it.
+    struct Unload
+    {
+        rnp_ffi_t ffi;
+        ~Unload() { if(ffi != nullptr) rnp_unload_keys(ffi, RNP_KEY_UNLOAD_PUBLIC | RNP_KEY_UNLOAD_SECRET); }
+    } unload { kept ? read_ffi : nullptr };
+
     try
     {
-        rnp_input_t input; 	// no need to delete since we don't copy
+        RNP_INPUT_STRUCT(input); // do_copy=false still allocates the source and its 32 KB read buffer
         if(rnp_input_from_memory(&input,(uint8_t*)mem_block,mem_size,false) != RNP_SUCCESS)
             throw std::runtime_error("Cannot open supplied memory block. Memory access error.") ;
+        probe.inputOpened();
 
-        RNP_FFI_STRUCT(tmp_ffi);
-        FFI_CREATE(tmp_ffi);
+        rnp_ffi_t tmp_ffi = read_ffi;
+        size_t left = 0;
 
-        if(rnp_load_keys(tmp_ffi, RNP_KEYSTORE_GPG, input, RNP_LOAD_SAVE_PUBLIC_KEYS) != RNP_SUCCESS)
+        if(rnp_unload_keys(tmp_ffi, RNP_KEY_UNLOAD_PUBLIC | RNP_KEY_UNLOAD_SECRET) != RNP_SUCCESS
+                || rnp_get_public_key_count(tmp_ffi,&left) != RNP_SUCCESS || left != 0)
+            throw std::runtime_error("Cannot empty the RNP context used to read keys.") ;
+        probe.contextEmptied();
+
+        rnp_result_t loaded;
+        {
+            GuiRegion region("rnp load keys");	// the GUI stall watchdog takes the stack of the main thread in it
+            loaded = rnp_load_keys(tmp_ffi, RNP_KEYSTORE_GPG, input, RNP_LOAD_SAVE_PUBLIC_KEYS);
+        }
+        if(loaded != RNP_SUCCESS)
             throw std::runtime_error("Cannot interpret supplied memory block as public key.") ;
+        probe.keysLoaded();
 
         size_t pub_count;
         rnp_get_public_key_count(tmp_ffi,&pub_count);
@@ -925,10 +1348,12 @@ bool RNPPGPHandler::getGPGDetailsFromBinaryBlock(const unsigned char *mem_block,
             rnp_identifier_iterator_destroy(it);
         }
 
+#ifdef DEBUG_PGPHANDLER
         RsDbg() << "Binary block contains key ID " << key_id.toStdString() ;
+#endif
 
         RNP_KEY_HANDLE_STRUCT(key_handle);
-        if(rnp_locate_key(tmp_ffi,RNP_IDENTIFIER_KEYID,key_id.toStdString().c_str(),&key_handle) != RNP_SUCCESS)
+        if(!locateKeyById(tmp_ffi,key_id,&key_handle))
             throw std::runtime_error("Error while reaching first key data");
 
         RNP_BUFFER_STRUCT(uid);
@@ -956,6 +1381,7 @@ bool RNPPGPHandler::getGPGDetailsFromBinaryBlock(const unsigned char *mem_block,
 
             signers.push_back(RsPgpId(suid));
         }
+        probe.detailsRead();
         return true;
     }
     catch(std::exception& e)
@@ -963,6 +1389,17 @@ bool RNPPGPHandler::getGPGDetailsFromBinaryBlock(const unsigned char *mem_block,
         RS_ERR("ERROR: ",e.what());
         return false;
     }
+}
+
+RNPPGPHandler::ParseFfi::ParseFfi()
+{
+    FFI_CREATE(ffi);
+}
+
+RNPPGPHandler::ParseFfi::~ParseFfi()
+{
+    if(ffi != nullptr)
+        rnp_ffi_destroy(ffi);
 }
 
 // static in order to make sure we're not using members from the RNPPGPHandler class.
@@ -1004,7 +1441,7 @@ static bool checkGPGKeyPair(rnp_ffi_t tmp_ffi,
     RNP_BUFFER_STRUCT(key_alg);
     uint32_t key_bits;
 
-    rnp_locate_key(tmp_ffi,RNP_IDENTIFIER_KEYID,imported_key_id.toStdString().c_str(),&key_handle);
+    locateKeyById(tmp_ffi,imported_key_id,&key_handle);
 
     rnp_key_get_fprint(key_handle, &key_fprint);
     rnp_key_get_primary_uid(key_handle, &key_uid);
@@ -1071,7 +1508,7 @@ bool RNPPGPHandler::importKeyPairData(rnp_input_t input)
     // sync the keyring.
 
     _pubring_changed = true;
-    locked_writeKeyringToDisk(true,_secring_path);
+    locked_saveKeyring(true);
 
     return true;
 }
@@ -1111,7 +1548,7 @@ bool RNPPGPHandler::importGPGKeyPair(const std::string& filename,RsPgpId& import
 
         RNP_KEY_HANDLE_STRUCT(key_handle);
 
-        if(RNP_SUCCESS != rnp_locate_key(mRnpFfi,"keyid",imported_key_id.toStdString().c_str(),&key_handle))
+        if(!locateKeyById(mRnpFfi,imported_key_id,&key_handle))
             throw std::runtime_error("Key import check failed: imported key is missing from keyring.");
 
         initCertificateInfo(key_handle) ;
@@ -1155,7 +1592,7 @@ bool RNPPGPHandler::importGPGKeyPairFromString(const std::string &data, RsPgpId 
 
         RNP_KEY_HANDLE_STRUCT(key_handle);
 
-        if(RNP_SUCCESS != rnp_locate_key(mRnpFfi,"keyid",imported_key_id.toStdString().c_str(),&key_handle))
+        if(!locateKeyById(mRnpFfi,imported_key_id,&key_handle))
             throw std::runtime_error("Key import check failed: imported key is missing from keyring.");
 
         initCertificateInfo(key_handle) ;
@@ -1178,7 +1615,7 @@ bool RNPPGPHandler::LoadCertificate(const unsigned char *data,uint32_t data_len,
     RsErr() << "Reading new key from string: " ;
 #endif
 
-    rnp_input_t input;
+    RNP_INPUT_STRUCT(input); // do_copy=false still allocates the source and its 32 KB read buffer
 
     if(rnp_input_from_memory(&input,(uint8_t*)data,data_len,false) != RNP_SUCCESS)
         return false;
@@ -1230,7 +1667,7 @@ bool RNPPGPHandler::LoadCertificate(const unsigned char *data,uint32_t data_len,
 
     RNP_KEY_HANDLE_STRUCT(key_handle);
 
-    if(RNP_SUCCESS != rnp_locate_key(mRnpFfi,"keyid",id.toStdString().c_str(),&key_handle))
+    if(!locateKeyById(mRnpFfi,id,&key_handle))
     {
         RsErr() << "Something went wrong: cannot locate key ID " << id << " in public keyring." ;
         return false;
@@ -1239,7 +1676,15 @@ bool RNPPGPHandler::LoadCertificate(const unsigned char *data,uint32_t data_len,
 
     initCertificateInfo(key_handle) ;
 
-    _pubring_changed = true;
+    // What the import did to the keyring decides what is saved: a new key is added at the end of the
+    // keyring file, a key that was already there and did not change needs no save at all, and anything
+    // else (a key updated with new signatures, a status we do not know) saves the whole keyring.
+
+    if(resultstr.find("\"public\":\"new\"") != std::string::npos)
+        _new_public_keys.insert(id);
+    else if(resultstr.find("\"public\":\"unchanged\"") == std::string::npos)
+        _pubring_changed = true;
+
     return true;
 }
 
@@ -1322,7 +1767,7 @@ bool RNPPGPHandler::encryptData(const RsPgpId& key_id,bool armored,rnp_input_t i
 
     locked_timeStampKey(key_id);
 
-    if(rnp_locate_key(mRnpFfi, "keyid", key_id.toStdString().c_str(), &key) != RNP_SUCCESS)
+    if(!locateKeyById(mRnpFfi, key_id, &key))
         throw std::runtime_error("Cannot locate destination key " + key_id.toStdString() + " for encryption");
 
     if(rnp_op_encrypt_add_recipient(encrypt, key) != RNP_SUCCESS)
@@ -1340,7 +1785,7 @@ bool RNPPGPHandler::encryptTextToFile(const RsPgpId& key_id,const std::string& t
 {
     try
     {
-        rnp_input_t input ;
+        RNP_INPUT_STRUCT(input); // do_copy=false still allocates the source and its 32 KB read buffer
         RNP_OUTPUT_STRUCT(output);
 
         if(rnp_input_from_memory(&input, (uint8_t*)text.c_str(),text.size(),false) != RNP_SUCCESS)
@@ -1366,7 +1811,7 @@ bool RNPPGPHandler::encryptDataBin(const RsPgpId& key_id,const void *data, const
 
     try
     {
-        rnp_input_t input ;
+        RNP_INPUT_STRUCT(input); // do_copy=false still allocates the source and its 32 KB read buffer
         RNP_OUTPUT_STRUCT(output);
 
         if(rnp_input_from_memory(&input, (uint8_t*)data,len,false) != RNP_SUCCESS)
@@ -1400,10 +1845,14 @@ bool RNPPGPHandler::encryptDataBin(const RsPgpId& key_id,const void *data, const
 
 bool RNPPGPHandler::decryptDataBin(const RsPgpId& key_id,const void *encrypted_data, const uint32_t encrypted_len, unsigned char *data, unsigned int *data_len)
 {
+    std::string passwd;
+    if(!getCheckedPassphrase(key_id, passwd))
+        return false;
+
     RsStackMutex mtx(pgphandlerMtx) ;				// lock access to PGP memory structures.
 
     /* set the password provider */
-    rnp_ffi_set_pass_provider(mRnpFfi, rnp_get_passphrase_cb, this);
+    GivenPassphraseProvider provider(mRnpFfi, this, passwd);
 
     /* create file input and memory output objects for the encrypted message and decrypted messages */
 
@@ -1442,12 +1891,16 @@ bool RNPPGPHandler::decryptDataBin(const RsPgpId& key_id,const void *encrypted_d
     }
 }
 
-bool RNPPGPHandler::decryptTextFromFile(const RsPgpId&,std::string& text,const std::string& inputfile)
+bool RNPPGPHandler::decryptTextFromFile(const RsPgpId& key_id,std::string& text,const std::string& inputfile)
 {
+    std::string passwd;
+    if(!getCheckedPassphrase(key_id, passwd))
+        return false;
+
     RsStackMutex mtx(pgphandlerMtx) ;				// lock access to PGP memory structures.
 
     /* set the password provider */
-    rnp_ffi_set_pass_provider(mRnpFfi, rnp_get_passphrase_cb, this);
+    GivenPassphraseProvider provider(mRnpFfi, this, passwd);
 
     /* create file input and memory output objects for the encrypted message and decrypted
      * message */
@@ -1487,11 +1940,15 @@ bool RNPPGPHandler::SignDataBin(const RsPgpId& id,const void *data, const uint32
                                 unsigned char *sign, unsigned int *signlen,
                                 bool /* use_raw_signature */, std::string /* reason = "" */)
 {
+    std::string passwd;
+    if(!getCheckedPassphrase(id, passwd))
+        return false;
+
     RS_STACK_MUTEX(pgphandlerMtx);
 
     try
     {
-        rnp_ffi_set_pass_provider(mRnpFfi, rnp_get_passphrase_cb, this);
+        GivenPassphraseProvider provider(mRnpFfi, this, passwd);
 
         RNP_INPUT_STRUCT(data_input);
         RNP_OUTPUT_STRUCT(signature_output);
@@ -1520,7 +1977,7 @@ bool RNPPGPHandler::SignDataBin(const RsPgpId& id,const void *data, const uint32
 
         RNP_KEY_HANDLE_STRUCT(key);
 
-        if (rnp_locate_key(mRnpFfi, "keyid", id.toStdString().c_str(), &key) != RNP_SUCCESS)
+        if (!locateKeyById(mRnpFfi, id, &key))
             throw std::runtime_error("failed to locate signing key " + id.toStdString());
 
         // we do not need pointer to the signature so passing NULL as the last parameter
@@ -1566,6 +2023,10 @@ bool RNPPGPHandler::SignDataBin(const RsPgpId& id,const void *data, const uint32
 
 bool RNPPGPHandler::privateSignCertificate(const RsPgpId& ownId,const RsPgpId& id_of_key_to_sign)
 {
+	std::string passwd;
+	if(!getCheckedPassphrase(ownId, passwd))
+		return false;
+
 	RsStackMutex mtx(pgphandlerMtx) ;				// lock access to PGP memory structures.
 
     try
@@ -1575,12 +2036,12 @@ bool RNPPGPHandler::privateSignCertificate(const RsPgpId& ownId,const RsPgpId& i
         RNP_UID_HANDLE_STRUCT(signed_key_uid);
         RNP_SIGNATURE_HANDLE_STRUCT(signature_handle);
 
-        rnp_ffi_set_pass_provider(mRnpFfi, rnp_get_passphrase_cb, this);
+        GivenPassphraseProvider provider(mRnpFfi, this, passwd);
 
-        if(rnp_locate_key(mRnpFfi,"keyid",id_of_key_to_sign.toStdString().c_str(),&signed_key) != RNP_SUCCESS)
+        if(!locateKeyById(mRnpFfi,id_of_key_to_sign,&signed_key))
             throw std::runtime_error("Key not found: "+id_of_key_to_sign.toStdString());
 
-        if(rnp_locate_key(mRnpFfi,"keyid",ownId.toStdString().c_str(),&signer_key) != RNP_SUCCESS)
+        if(!locateKeyById(mRnpFfi,ownId,&signer_key))
             throw std::runtime_error("Key not found: "+id_of_key_to_sign.toStdString());
 
         if(rnp_key_direct_signature_create(signer_key,signed_key, &signature_handle) != RNP_SUCCESS)
@@ -1605,9 +2066,19 @@ bool RNPPGPHandler::getKeyFingerprint(const RsPgpId& id, RsPgpFingerprint& fp) c
 {
 	RS_STACK_MUTEX(pgphandlerMtx);
 
+    // The certificate info of a keyring key keeps its fingerprint. RNP finds a key by its id by walking the
+    // whole keyring, and p3IdService asks for the fingerprint of every key in a row: thousands of walks while
+    // the mutex is taken and released in a tight loop, which kept the GUI waiting for it close to a second.
+    auto it = _public_keyring_map.find(id);
+    if(it != _public_keyring_map.end() && !it->second._fpr.isNull())
+    {
+        fp = it->second._fpr;
+        return true;
+    }
+
     RNP_KEY_HANDLE_STRUCT(key);
 
-    if(rnp_locate_key(mRnpFfi,"keyid",id.toStdString().c_str(),&key)!=RNP_SUCCESS)
+    if(!locateKeyById(mRnpFfi,id,&key))
     {
         RS_ERR("Cannot find key "+id.toStdString());
         return false;
@@ -1744,6 +2215,71 @@ bool OpenPGPSDKHandler::mergeKeySignatures(ops_keydata_t *dst,const ops_keydata_
 }
 #endif
 
+// Writes a keyring to a temporary file and puts it in place once it is on the
+// disk, the previous file kept as a backup.
+bool RNPPGPHandler::locked_saveKeyring(bool secret)
+{
+    const std::string& path(secret ? _secring_path : _pubring_path);
+    const std::string tmp_file = path + ".tmp";
+
+    if(!locked_writeKeyringToDisk(secret, tmp_file))
+        return false;
+
+    return replaceFileKeepingBackup(tmp_file, path);
+}
+
+// Imports a keyring file. One that cannot be read, or that gives no key
+// although it is not empty (zeros left by a hard stop of the machine), is
+// replaced by its backup when the backup can be read.
+bool RNPPGPHandler::locked_importKeyring(const std::string& path, uint32_t flags)
+{
+    if(locked_importKeyringFile(path, flags))
+        return true;
+
+    const std::string bak = path + ".bak";
+
+    if(!RsDirUtil::fileExists(bak) || !locked_importKeyringFile(bak, flags))
+        return false;
+
+    RsWarn() << "RNP-PGPHandler: keyring " << path << " unreadable, its backup was loaded";
+
+    if(!restoreFromBackup(path))
+        RsErr() << "RNP-PGPHandler: could not copy " << bak << " over " << path;
+
+    return true;
+}
+
+bool RNPPGPHandler::locked_importKeyringFile(const std::string& path, uint32_t flags)
+{
+    uint64_t size = 0;
+
+    if(!RsDirUtil::checkFile(path, size))
+        return false;
+
+    const bool secret = flags & RNP_LOAD_SAVE_SECRET_KEYS;
+    auto count = [this, secret]()
+    {
+        size_t n = 0;
+        if(secret)
+            rnp_get_secret_key_count(mRnpFfi, &n);
+        else
+            rnp_get_public_key_count(mRnpFfi, &n);
+        return n;
+    };
+    const size_t before = count();
+
+    RNP_INPUT_STRUCT(keyfile);
+
+    if(rnp_input_from_path(&keyfile, path.c_str()) != RNP_SUCCESS)
+        return false;
+
+    if(rnp_import_keys(mRnpFfi, keyfile, flags | RNP_LOAD_SAVE_PERMISSIVE, nullptr) != RNP_SUCCESS)
+        return false;
+
+    // a file that is not empty must give keys
+    return size == 0 || count() > before;
+}
+
 bool RNPPGPHandler::locked_writeKeyringToDisk(bool secret, const std::string& keyring_file)
 {
     RNP_OUTPUT_STRUCT(keyring_output);
@@ -1761,11 +2297,322 @@ bool RNPPGPHandler::locked_writeKeyringToDisk(bool secret, const std::string& ke
         RsErr() << "failed to save keyring" ;
         return false;
     }
+    if(!secret)
+        _new_public_keys.clear();	// the file has every key now
+    return true;
+}
+
+bool RNPPGPHandler::locked_serialiseKeyring(bool secret, std::string& data)
+{
+    RNP_OUTPUT_STRUCT(keyring_output);
+
+    data.clear();
+
+    if (rnp_output_to_memory(&keyring_output, 0) != RNP_SUCCESS)
+    {
+        RsErr() << "failed to initialize keyring serialising structure" ;
+        return false;
+    }
+    if (rnp_save_keys(mRnpFfi, "GPG", keyring_output, secret?RNP_LOAD_SAVE_SECRET_KEYS:RNP_LOAD_SAVE_PUBLIC_KEYS) != RNP_SUCCESS)
+    {
+        RsErr() << "failed to serialise keyring" ;
+        return false;
+    }
+
+    uint8_t *buf = nullptr;
+    size_t size = 0;
+
+    // The buffer belongs to keyring_output, which is released when this function returns: copy it.
+    if (rnp_output_memory_get_buf(keyring_output, &buf, &size, false) != RNP_SUCCESS || buf == nullptr || size == 0)
+    {
+        RsErr() << "failed to get the serialised keyring" ;
+        return false;
+    }
+    data.assign((const char*)buf, size);
+
+    if(!secret)
+        _new_public_keys.clear();	// the caller writes every key
+    return true;
+}
+
+bool RNPPGPHandler::locked_serialiseNewKeys(std::string& data)
+{
+    data.clear();
+
+    if(_new_public_keys.empty())
+        return false;
+
+    std::set<RsPgpId> keys;
+    keys.swap(_new_public_keys);
+
+    // On any failure the whole keyring is saved at the next sync instead: no key is lost.
+
+    RNP_OUTPUT_STRUCT(keys_output);
+
+    if (rnp_output_to_memory(&keys_output, 0) != RNP_SUCCESS)
+    {
+        RsErr() << "failed to initialize new keys serialising structure" ;
+        _pubring_changed = true;
+        return false;
+    }
+
+    for(const RsPgpId& id : keys)
+    {
+        RNP_KEY_HANDLE_STRUCT(key_handle);
+
+        if(rnp_locate_key(mRnpFfi,"keyid",id.toStdString().c_str(),&key_handle) != RNP_SUCCESS || key_handle == nullptr)
+            continue;	// removed from the keyring since it was imported
+
+        // Not armoured: the same packets as rnp_save_keys() writes for this key.
+        if(rnp_key_export(key_handle, keys_output, RNP_KEY_EXPORT_PUBLIC | RNP_KEY_EXPORT_SUBKEYS) != RNP_SUCCESS)
+        {
+            RsErr() << "failed to serialise new key " << id ;
+            _pubring_changed = true;
+            return false;
+        }
+    }
+
+    uint8_t *buf = nullptr;
+    size_t size = 0;
+
+    if (rnp_output_memory_get_buf(keys_output, &buf, &size, false) != RNP_SUCCESS)
+    {
+        RsErr() << "failed to get the serialised new keys" ;
+        _pubring_changed = true;
+        return false;
+    }
+    if(buf == nullptr || size == 0)
+        return false;	// every new key was removed meanwhile
+
+    data.assign((const char*)buf, size);
+    return true;
+}
+
+// What a key is made of: its user ids and subkeys, and the signatures of the key, of each user id and of each
+// subkey, a signature known by its issuer, creation time and type. Sorted, so that two copies of a key compare
+// whatever the order of their packets.
+static bool rnpSignatureText(rnp_signature_handle_t sig, std::string& text)
+{
+    RNP_BUFFER_STRUCT(keyid);
+    RNP_BUFFER_STRUCT(type);
+    uint32_t creation = 0;
+
+    if(rnp_signature_get_keyid(sig,&keyid) != RNP_SUCCESS || rnp_signature_get_creation(sig,&creation) != RNP_SUCCESS
+            || rnp_signature_get_type(sig,&type) != RNP_SUCCESS)
+        return false;
+
+    text = std::string(keyid != nullptr ? keyid : "") + " " + std::to_string(creation) + " " + std::string(type != nullptr ? type : "");
+    return true;
+}
+
+static bool rnpKeySignatures(rnp_key_handle_t key, const std::string& prefix, std::vector<std::string>& content)
+{
+    size_t count = 0;
+    if(rnp_key_get_signature_count(key,&count) != RNP_SUCCESS)
+        return false;
+
+    for(size_t i=0;i<count;++i)
+    {
+        RNP_SIGNATURE_HANDLE_STRUCT(sig);
+        std::string text;
+
+        if(rnp_key_get_signature_at(key,i,&sig) != RNP_SUCCESS || !rnpSignatureText(sig,text))
+            return false;
+        content.push_back(prefix + "sig " + text);
+    }
+    return true;
+}
+
+static bool rnpKeyContent(rnp_key_handle_t key, std::vector<std::string>& content)
+{
+    content.clear();
+
+    if(!rnpKeySignatures(key,"key ",content))
+        return false;
+
+    size_t uids = 0;
+    if(rnp_key_get_uid_count(key,&uids) != RNP_SUCCESS)
+        return false;
+
+    for(size_t i=0;i<uids;++i)
+    {
+        RNP_BUFFER_STRUCT(uid_text);
+        RNP_UID_HANDLE_STRUCT(uid);
+        size_t count = 0;
+
+        if(rnp_key_get_uid_at(key,i,&uid_text) != RNP_SUCCESS || rnp_key_get_uid_handle_at(key,i,&uid) != RNP_SUCCESS
+                || rnp_uid_get_signature_count(uid,&count) != RNP_SUCCESS)
+            return false;
+
+        const std::string prefix = "uid " + std::string(uid_text != nullptr ? uid_text : "") + " ";
+        content.push_back(prefix);
+
+        for(size_t j=0;j<count;++j)
+        {
+            RNP_SIGNATURE_HANDLE_STRUCT(sig);
+            std::string text;
+
+            if(rnp_uid_get_signature_at(uid,j,&sig) != RNP_SUCCESS || !rnpSignatureText(sig,text))
+                return false;
+            content.push_back(prefix + "sig " + text);
+        }
+    }
+
+    size_t subkeys = 0;
+    if(rnp_key_get_subkey_count(key,&subkeys) != RNP_SUCCESS)
+        return false;
+
+    for(size_t i=0;i<subkeys;++i)
+    {
+        RNP_KEY_HANDLE_STRUCT(subkey);
+        RNP_BUFFER_STRUCT(fprint);
+
+        if(rnp_key_get_subkey_at(key,i,&subkey) != RNP_SUCCESS || rnp_key_get_fprint(subkey,&fprint) != RNP_SUCCESS)
+            return false;
+
+        const std::string prefix = "subkey " + std::string(fprint != nullptr ? fprint : "") + " ";
+        content.push_back(prefix);
+
+        if(!rnpKeySignatures(subkey,prefix,content))
+            return false;
+    }
+    std::sort(content.begin(),content.end());
+    return true;
+}
+
+void RNPPGPHandler::preloadPublicKeyring(const std::string& keyring_file, rstime_t file_time)
+{
+    // Written in the current second: it may be written again within the same second, which its modification
+    // time would not show. Read whole under the mutex.
+    if(file_time >= time(NULL))
+        return;
+
+    rnp_ffi_t ffi = nullptr;
+    FFI_CREATE(ffi);
+
+    if(ffi == nullptr)
+        return;
+
+    {
+        RNP_INPUT_STRUCT(input);
+
+        // The same flags as a reload under the mutex: the keys are parsed (their key material loaded) here.
+        if(rnp_input_from_path(&input,keyring_file.c_str()) != RNP_SUCCESS
+                || rnp_import_keys(ffi, input, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_PERMISSIVE, nullptr) != RNP_SUCCESS)
+        {
+            rnp_ffi_destroy(ffi);
+            return;	// read whole under the mutex
+        }
+    }
+
+    std::lock_guard<std::mutex> lock(mPreloadMtx);
+
+    if(mPreloadedPubring != nullptr)
+        rnp_ffi_destroy(mPreloadedPubring);
+
+    mPreloadedPubring = ffi;
+    mPreloadedPubringPath = keyring_file;
+    mPreloadedPubringTime = file_time;
+}
+
+bool RNPPGPHandler::locked_importPreloadedPubring(const std::string& keyring_file)
+{
+    rnp_ffi_t preloaded = nullptr;
+    rstime_t preloaded_time = 0;
+    {
+        std::lock_guard<std::mutex> lock(mPreloadMtx);
+
+        if(mPreloadedPubring == nullptr || mPreloadedPubringPath != keyring_file)
+            return false;
+
+        preloaded = mPreloadedPubring;
+        preloaded_time = mPreloadedPubringTime;
+        mPreloadedPubring = nullptr;
+    }
+    rnp_ffi_autodelete preloaded_destructor(preloaded);
+
+    // Written again since it was read: read the file whole.
+    rstime_t file_time = 0;
+    if(!fileModificationTime(keyring_file,file_time) || file_time > preloaded_time)
+        return false;
+
+    RNP_OUTPUT_STRUCT(output);
+    if(rnp_output_to_memory(&output,0) != RNP_SUCCESS)
+        return false;
+
+    rnp_identifier_iterator_t it = nullptr;
+    if(rnp_identifier_iterator_create(preloaded,&it,"fingerprint") != RNP_SUCCESS)
+        return false;
+
+    uint32_t new_keys = 0;
+    uint32_t changed_keys = 0;
+    bool ok = true;
+    const char *fingerprint = nullptr;
+
+    while(rnp_identifier_iterator_next(it,&fingerprint) == RNP_SUCCESS && fingerprint != nullptr)
+    {
+        RNP_KEY_HANDLE_STRUCT(key);
+        bool subkey = false;
+
+        if(rnp_locate_key(preloaded,"fingerprint",fingerprint,&key) != RNP_SUCCESS || key == nullptr
+                || rnp_key_is_sub(key,&subkey) != RNP_SUCCESS)
+        {
+            ok = false;
+            break;
+        }
+        if(subkey)
+            continue;	// exported with its primary key
+
+        RNP_KEY_HANDLE_STRUCT(current);
+        rnp_locate_key(mRnpFfi,"fingerprint",fingerprint,&current);
+
+        // Nothing on disk that the keyring does not have: keys and signatures added in memory and not
+        // saved yet make no difference.
+        std::vector<std::string> disk_content, current_content;
+
+        if(current != nullptr && rnpKeyContent(key,disk_content) && rnpKeyContent(current,current_content)
+                && std::includes(current_content.begin(),current_content.end(),disk_content.begin(),disk_content.end()))
+            continue;
+
+        if(rnp_key_export(key,output,RNP_KEY_EXPORT_PUBLIC | RNP_KEY_EXPORT_SUBKEYS) != RNP_SUCCESS)
+        {
+            ok = false;
+            break;
+        }
+        if(current == nullptr)
+            ++new_keys;
+        else
+            ++changed_keys;
+    }
+    rnp_identifier_iterator_destroy(it);
+
+    if(!ok)
+        return false;
+
+    if(new_keys + changed_keys == 0)
+        return true;
+
+    uint8_t *buf = nullptr;
+    size_t size = 0;
+    RNP_INPUT_STRUCT(input);
+    RNP_BUFFER_STRUCT(result);
+
+    if(rnp_output_memory_get_buf(output,&buf,&size,false) != RNP_SUCCESS
+            || rnp_input_from_memory(&input,buf,size,false) != RNP_SUCCESS
+            || rnp_import_keys(mRnpFfi, input, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_PERMISSIVE, &result) != RNP_SUCCESS)
+        return false;
+
+    RsInfo() << "Public keyring changed on disk: " << new_keys << " new and " << changed_keys
+             << " changed keys imported (the file was read without the keyring mutex)" ;
     return true;
 }
 
 bool RNPPGPHandler::locked_updateKeyringFromDisk(bool secret, const std::string& keyring_file)
 {
+    // A copy of the file read and parsed without the mutex, when it is still the current file.
+    if(!secret && locked_importPreloadedPubring(keyring_file))
+        return true;
+
     RNP_INPUT_STRUCT(input);
 
     rnp_input_from_path(&input,keyring_file.c_str());
@@ -1863,9 +2710,7 @@ bool RNPPGPHandler::removeKeysFromPGPKeyring(const std::set<RsPgpId>& keys_to_re
     for(std::set<RsPgpId>::const_iterator it(keys_to_remove.begin());it!=keys_to_remove.end();++it)
 	{
         RNP_KEY_HANDLE_STRUCT(key_handle);
-        rnp_locate_key(mRnpFfi,"keyid",(*it).toStdString().c_str(),&key_handle);
-
-        if(!key_handle)
+        if(!locateKeyById(mRnpFfi,*it,&key_handle))
         {
             RsErr() << "Cannot find key " << it->toStdString() << " into keyring." ;
             continue;

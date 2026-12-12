@@ -25,9 +25,11 @@
 #include "pqi/p3peermgr.h"
 #include "retroshare/rsversion.h"
 #include "retroshare/rsiface.h"
+#include "retroshare/rsinit.h"
 #include "rsserver/p3face.h"
 #include "util/rsdebug.h"
 #include "retroshare/rspeers.h"
+#include "services/p3mobilelink.h"
 
 /****
  * #define P3DISC_DEBUG	1
@@ -321,7 +323,7 @@ void p3discovery2::sendOwnContactInfo(const RsPeerId &sslid)
 		 *   difficult for average user, that moreover whould have no way to
 		 *   revert an hardcoded policy. */
 
-		pkt->version = RS_SHARED_VERSION;
+		pkt->version = RsInit::sharedVersion();
 		pkt->PeerId(sslid);
 
 #ifdef P3DISC_DEBUG
@@ -523,6 +525,36 @@ void p3discovery2::updatePeerAddressList(const RsDiscContactItem *item)
 		addrsFromPeer.mLocal.extractFromTlv(item->localAddrList);
 		addrsFromPeer.mExt.extractFromTlv(item->extAddrList);
 
+		/* What a friend says about another node's addresses is hearsay: its
+		 * history holds what it merged from others, and even its current
+		 * address for that node may be the one a UDP relay gave it (the
+		 * relay's own IP), on an older node. Stored here and announced again,
+		 * a wrong entry spread through the whole network with its original
+		 * "seen" time, so that it never aged out. So the addresses are stored
+		 * only from the node itself. A third party's current external address
+		 * for the node is only tried, like an address the DHT found: if a TCP
+		 * connection succeeds there, the link manager stores it. That still
+		 * finds, through a mutual friend, a friend whose address changed. */
+		if(item->sslId != item->PeerId())
+		{
+			sockaddr_storage hint = item->extAddrV4.addr;
+			if( sockaddr_storage_isExternalNet(hint) &&
+			        sockaddr_storage_port(hint) != 0 )
+			{
+				sockaddr_storage none;
+				sockaddr_storage_clear(none);
+				mLinkMgr->peerConnectRequest( item->sslId, hint, none, none,
+				                              RS_CB_DHT, RS_CB_FLAG_MODE_TCP,
+				                              0, 0 );
+			}
+			return;
+		}
+
+		/* The node gave these addresses itself. The sources it stored in
+		 * its own list say nothing here. */
+		for(auto& a: addrsFromPeer.mLocal.mAddrs) a.mSrc = RS_ADDR_SRC_SELF;
+		for(auto& a: addrsFromPeer.mExt.mAddrs)   a.mSrc = RS_ADDR_SRC_SELF;
+
 #ifdef P3DISC_DEBUG
 		std::cerr << "Setting address list to peer " << item->sslId
 		          << ", to be:" << std::endl ;
@@ -532,7 +564,9 @@ void p3discovery2::updatePeerAddressList(const RsDiscContactItem *item)
 		std::cerr << addrstr;
 		std::cerr << std::endl;
 #endif
+		addrProbeSetOrigin("discovery from " + item->PeerId().toStdString());
 		mPeerMgr->updateAddressList(item->sslId, addrsFromPeer);
+		addrProbeSetOrigin(std::string());
 	}
 }
 
@@ -565,6 +599,12 @@ void p3discovery2::sendPGPList(const RsPeerId &toId)
                 break;
             }
 	}
+
+	// Always list our own profile (we only get here with discovery on): a
+	// friend relays our other nodes to us only if our list names our own
+	// profile, and the loop above names it only while another of our nodes is
+	// connected to us, which a lone or newly created node never is.
+	pkt->pgpIdSet.ids.insert(AuthPGP::getPgpOwnId());
 
 	pkt->PeerId(toId);
 
@@ -754,6 +794,11 @@ void p3discovery2::updatePeers_locked(const RsPeerId &aboutId)
 	std::cerr << std::endl;
 #endif
 
+	// A phone learns the addresses of its friends and tells them its own;
+	// it does not pass the ones of a friend on to the others, who are desktop
+	// nodes that know each other without it (MobileLink).
+	if(mMobileLink && mMobileLink->getPhoneMode()) return;
+
 	RsPgpId aboutPgpId = getPGPId(aboutId);
 
 	auto ait = mFriendList.find(aboutPgpId);
@@ -888,10 +933,37 @@ void p3discovery2::sendContactInfo_locked(const RsPgpId &aboutId, const RsPeerId
 
                 // send to each peer its own connection address.
 
-                if(sit->first == toId && mLinkMgr->getFriendNetStatus(sit->first,detail2))
+                // Not over a UDP relay: that address is the relay's view of
+                // the peer (often the relay's own IP), not the peer's address.
+                if( sit->first == toId &&
+                        mLinkMgr->getFriendNetStatus(sit->first,detail2) &&
+                        !( (detail2.connecttype & RS_NET_CONN_UDP_ALL) &&
+                           (detail2.linkType & RS_NET_CONN_TRANS_UDP_RELAY) ) )
                     pkt->currentConnectAddress.addr = detail2.connectaddr;
                 else
                     sockaddr_storage_clear(pkt->currentConnectAddress.addr) ;
+
+				// A phone in background gets what changed, at once, not the
+				// same information again at each of its reconnections.
+				if(sit->first != toId && mMobileLink && mMobileLink->isQuietPhone(toId))
+				{
+					std::string content = pkt->location + '|' + pkt->version + '|' + pkt->dyndns
+					        + '|' + pkt->hiddenAddr + ':' + std::to_string(pkt->hiddenPort)
+					        + '|' + std::to_string(pkt->netMode) + ',' + std::to_string(pkt->vs_disc)
+					        + ',' + std::to_string(pkt->vs_dht)
+					        + '|' + sockaddr_storage_tostring(pkt->localAddrV4.addr)
+					        + '|' + sockaddr_storage_tostring(pkt->extAddrV4.addr)
+					        + '|' + sockaddr_storage_tostring(pkt->localAddrV6.addr)
+					        + '|' + sockaddr_storage_tostring(pkt->extAddrV6.addr);
+
+					std::string& sent = mSentToPhones[toId][sit->first];
+					if(sent == content)
+					{
+						delete pkt;
+						continue;
+					}
+					sent = content;
+				}
 
 #ifdef P3DISC_DEBUG
 				std::cerr << "p3discovery2::sendContactInfo_locked() Sending";
@@ -966,8 +1038,12 @@ void p3discovery2::processContactInfo(const RsPeerId &fromId, const RsDiscContac
 
     // The peer the discovery info is about is a friend. We gather the nodes for that profile into the local structure and notify p3peerMgr.
 
-    if(!rsPeers->isGPGAccepted(item->pgpId))  // this is an additional check, because the friendship previously depends on the local cache. We need
-		return ;                              // fresh information here.
+    // Our own profile is never flagged as accepted (AuthPGP::loadList() skips
+    // it), so test it explicitly, like AuthSSL and p3PeerMgr::addFriend() do:
+    // otherwise every node of our own profile announced by a friend is dropped.
+    if( item->pgpId != AuthPGP::getPgpOwnId() &&
+        !rsPeers->isGPGAccepted(item->pgpId) ) // this is an additional check, because the friendship previously depends on the local cache. We need
+		return ;                               // fresh information here.
 
 	bool should_notify_discovery = false;
 
@@ -986,8 +1062,12 @@ void p3discovery2::processContactInfo(const RsPeerId &fromId, const RsDiscContac
 #ifdef P3DISC_DEBUG
 		std::cerr << "--> Adding to friends list " << item->sslId << " - " << item->pgpId << std::endl;
 #endif
-		// We pass RS_NODE_PERM_ALL because the PGP id is already a friend, so we should keep the existing
-		// permission flags. Therefore the mask needs to be 0xffff.
+		// Keep the profile's existing permission flags. Pass them explicitly rather than the
+		// RS_NODE_PERM_ALL mask: addFriend() only reduces the mask when the profile already has a
+		// permission entry. Our own profile has none on a node that never added another node of ours
+		// itself, so the mask would be stored verbatim and give our other nodes DIRECT_DL | ALLOW_PUSH |
+		// REQUIRE_WL, the last one refusing them outside the IP whitelist. servicePermissionFlags()
+		// returns the existing entry, or RS_NODE_PERM_DEFAULT when there is none.
 
 		// set last seen to RS_PEER_OFFLINE_NO_DISC minus 1 so that it won't be shared with other friends
 		// until a first connection is established
@@ -999,11 +1079,17 @@ void p3discovery2::processContactInfo(const RsPeerId &fromId, const RsDiscContac
 		mPeerMgr->addFriend( item->sslId, item->pgpId, item->netMode,
 		                     RS_VS_DISC_OFF, RS_VS_DHT_FULL,
 		                     time(NULL) - RS_PEER_OFFLINE_NO_DISC - 1,
-		                     RS_NODE_PERM_ALL );
+		                     mPeerMgr->servicePermissionFlags(item->pgpId) );
 
 		updatePeerAddresses(item);
 	}
 	updatePeerAddressList(item);
+
+	// The name of a node we never connected to. The node itself is the source
+	// of its name (recvOwnContactInfo()): a friend's word only fills an empty one.
+	peerState known;
+	if(!item->location.empty() && mPeerMgr->getFriendNetStatus(item->sslId, known) && known.location.empty())
+		mPeerMgr->setLocation(item->sslId, item->location);
 
 	if(should_notify_discovery)
     {
