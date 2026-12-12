@@ -82,9 +82,9 @@ RsServer::RsServer() :
 	mShutdownRequestMtx("RsServer shutdown request"), coreReady(false)
 {
 	{
-		RsEventsService* tmpRsEvtPtr = new RsEventsService();
-		rsEvents = tmpRsEvtPtr;
-		startServiceThread(tmpRsEvtPtr, "RsEventsService");
+		mEventsService = new RsEventsService();
+		rsEvents = mEventsService;
+		startServiceThread(mEventsService, "RsEventsService");
 	}
 
 	// This is needed asap.
@@ -124,6 +124,12 @@ RsServer::RsServer() :
 	/* config */
 	mConfigMgr = NULL;
 	mGeneralConfig = NULL;
+}
+
+void RsServer::startEventsService()
+{
+	if(!mEventsService->isRunning())
+		startServiceThread(mEventsService, "RsEventsService");
 }
 
 RsServer::~RsServer()
