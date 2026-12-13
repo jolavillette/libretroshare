@@ -1292,6 +1292,48 @@ bool DistributedChatService::locked_excludedNode(const ChatLobbyId& lobby_id, co
 	return false ;
 }
 
+bool DistributedChatService::locked_keepLobbyHistoryAllowedFor(const ChatLobbyId& lobby_id, const RsPeerId& node, std::list<HistoryMsg>& msgs)
+{
+	std::map<ChatLobbyId,ChatLobbyPolicy>::const_iterator pit = mLobbyPolicies.find(lobby_id) ;
+
+	if(pit == mLobbyPolicies.end() || !pit->second.enabled)
+		return true ;
+
+	const ChatLobbyPolicy& policy(pit->second) ;
+
+	// The live relay sends nothing to an excluded node.
+	if(locked_excludedNode(lobby_id, node))
+		return false ;
+
+	// An admin gets every line live, and so does everybody when the members talk.
+	if(isAdminNode(policy, node) || policy.membersTalk)
+		return true ;
+
+	// A member gets live the lines of this node and of the admins; its own
+	// lines are its own. The lines of the other members stay out, and so do
+	// those whose author is unknown (taken from a friend's history).
+	std::set<RsGxsId> authors ;
+
+	for(const ChatLobbyParticipant& participant : policy.participants)
+		if(!participant.excluded && (participant.admin || participant.node == node))
+		{
+			RsGxsId id = locked_participantIdentity(lobby_id, participant) ;
+
+			if(!id.isNull())
+				authors.insert(id) ;
+		}
+
+	// For a lobby, the history stores the GXS id of the author in peerId;
+	// the lines of this node are the ones that did not come in.
+	for(std::list<HistoryMsg>::iterator it(msgs.begin()); it != msgs.end();)
+		if(!it->incoming || authors.find(RsGxsId(it->peerId)) != authors.end())
+			++it ;
+		else
+			it = msgs.erase(it) ;
+
+	return true ;
+}
+
 bool DistributedChatService::locked_excludedIdentity(const ChatLobbyId& lobby_id, const RsGxsId& identity)
 {
 	std::map<ChatLobbyId,ChatLobbyPolicy>::const_iterator pit = mLobbyPolicies.find(lobby_id) ;
@@ -3366,6 +3408,14 @@ void DistributedChatService::handleRecvLobbyHistoryProbe(RsChatLobbyHistoryProbe
 	std::list<HistoryMsg> msgs ;
 	mHistMgr->getMessages(ChatId(item->lobby_id), msgs, 0) ; // 0 = get all available
 
+	// In a hosted room, count only what this peer may read.
+	{
+		RsStackMutex stack(mDistributedChatMtx); /********** STACK LOCKED MTX ******/
+
+		if(!locked_keepLobbyHistoryAllowedFor(item->lobby_id, item->PeerId(), msgs))
+			return ;
+	}
+
 	uint32_t available_count = (uint32_t)msgs.size() ;
 	uint32_t oldest_ts = 0 ;
 
@@ -3497,6 +3547,14 @@ void DistributedChatService::handleRecvLobbyHistoryRequest(RsChatLobbyHistoryReq
 	// max_count lines that are not older than what is asked for.
 	std::list<HistoryMsg> msgs ;
 	mHistMgr->getMessages(ChatId(item->lobby_id), msgs, 0) ;
+
+	// In a hosted room, only what this peer may read live.
+	{
+		RsStackMutex stack(mDistributedChatMtx); /********** STACK LOCKED MTX ******/
+
+		if(!locked_keepLobbyHistoryAllowedFor(item->lobby_id, item->PeerId(), msgs))
+			return ;
+	}
 
 	for(std::list<HistoryMsg>::iterator it(msgs.begin()); it != msgs.end();)
 		if(it->sendTime < item->oldest_timestamp)

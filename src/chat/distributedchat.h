@@ -25,6 +25,7 @@
 
 #include <retroshare/rstypes.h>
 #include <retroshare/rschats.h>
+#include <retroshare/rshistory.h>
 #include <retroshare/rsservicecontrol.h>
 
 typedef RsPeerId ChatLobbyVirtualPeerId ;
@@ -204,6 +205,10 @@ class DistributedChatService
 
 		/// Whether the rules of the lobby remove node from it.
 		bool locked_excludedNode(const ChatLobbyId& lobby_id, const RsPeerId& node) const ;
+		// The history served to a node in a lobby this node holds relay rules
+		// for: the lines that node may not get live are taken out. Returns false
+		// when nothing at all may be served to it (an excluded node).
+		bool locked_keepLobbyHistoryAllowedFor(const ChatLobbyId& lobby_id, const RsPeerId& node, std::list<HistoryMsg>& msgs) ;
 
 		/// Whether the rules of the lobby remove the participant that signs
 		/// with identity from it.
