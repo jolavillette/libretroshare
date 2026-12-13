@@ -68,6 +68,8 @@ public:
 	bool getPhoneMode() override;
 	void setQuiet(bool quiet) override;
 	bool getQuiet() override;
+	void setGxsPushInBackground(bool on) override;
+	bool getGxsPushInBackground() override;
 	void setKeepAliveInterval(uint32_t seconds) override;
 	uint32_t getKeepAliveInterval() override;
 	bool keepAliveNow(uint32_t timeoutSeconds) override;
@@ -219,6 +221,10 @@ private:
 		/// HELLO).
 		bool mGxsPush = false;
 
+		/// Whether the phone waits for them in background too (said again
+		/// after each HELLO).
+		bool mGxsPushQuiet = false;
+
 		/// The tunnel hashes of the files the phone offers.
 		std::set<RsFileHash> mFileHashes;
 		uint32_t mKeepAliveInterval = 0;
@@ -237,6 +243,7 @@ private:
 	void handleHeldAck(const RsMobileLinkHeldAckItem& item);
 	void handleFiles(const RsMobileLinkFilesItem& item);
 	void handleGxsPush(const RsMobileLinkGxsPushItem& item);
+	void handleGxsPushQuiet(const RsMobileLinkGxsPushQuietItem& item);
 	void handlePong(const RsMobileLinkPongItem& item);
 	void handleKeepAliveStock(const RsMobileLinkKeepAliveStockItem& item);
 
@@ -290,6 +297,10 @@ private:
 
 	bool mPhoneMode = false;
 	bool mQuiet = false;
+
+	/// Phone side: whether the homes wake this phone up for new GXS messages
+	/// while it is in background.
+	bool mGxsPushInBackground = false;
 
 	/// When the phone last left the background. The link keeps its long
 	/// silence allowance a little longer: see silenceTolerance().
