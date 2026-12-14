@@ -28,6 +28,7 @@
 #include <memory>
 #include <string.h>
 #include <sys/stat.h>
+#include <chrono>
 
 #include "pgphandler.h"
 #include "retroshare/rsiface.h"		// For rsicontrol.
@@ -50,6 +51,15 @@ static const uint32_t PGP_CERTIFICATE_LIMIT_MAX_PASSWD_SIZE = 1024 ;
 
 //#define DEBUG_PGPHANDLER 1
 //#define PGPHANDLER_DSA_SUPPORT
+
+// PGP-SYNC probe: a line when syncDatabase() holds the keyring mutex this long, or writes this long after it.
+static const long PGP_SYNC_PROBE_HELD_MS  = 300 ;
+static const long PGP_SYNC_PROBE_WRITE_MS = 1000 ;
+
+static long pgpSyncProbeMs(std::chrono::steady_clock::time_point from, std::chrono::steady_clock::time_point to)
+{
+    return (long)std::chrono::duration_cast<std::chrono::milliseconds>(to - from).count() ;
+}
 
 PassphraseCallback PGPHandler::_passphrase_callback = NULL ;
 
@@ -532,22 +542,43 @@ bool PGPHandler::syncDatabase()
 
     // The free space is asked before taking the mutex too: the system can take seconds to answer when the
     // disk has to wake up first.
+    const auto t_start = std::chrono::steady_clock::now() ;
     const bool disc_space_ok = RsDiscSpace::checkForDiscSpace(RS_PGP_DIRECTORY) ;
+    const auto t_disc = std::chrono::steady_clock::now() ;
+
+    long probe_wait_ms = 0, probe_flock_ms = 0, probe_pubring_ms = 0, probe_trustdb_ms = 0, probe_held_ms = 0 ;
+    long probe_stat_ms = 0, probe_reload_ms = 0, probe_serialise_ms = 0 ;
 
     {
         RsStackMutex mtx(pgphandlerMtx) ;				// lock access to PGP memory structures.
+        const auto t_locked = std::chrono::steady_clock::now() ;
         flck.reset(new RsStackFileLock(_pgp_lock_filename)) ;	// lock access to PGP directory.
+        const auto t_flock = std::chrono::steady_clock::now() ;
 
 #ifdef DEBUG_PGPHANDLER
         RsErr() << "Sync-ing keyrings." ;
 #endif
         locked_syncPublicKeyring(&keyring_data,&append_to_keyring,&disc_space_ok) ;
         //locked_syncSecretKeyring() ;
+        const auto t_pubring = std::chrono::steady_clock::now() ;
 
         // Now sync the trust database as well.
         //
         locked_syncTrustDatabase(&trustdb_data,&write_trustdb) ;
+        const auto t_trustdb = std::chrono::steady_clock::now() ;
+
+        probe_wait_ms      = pgpSyncProbeMs(t_disc,t_locked) ;
+        probe_flock_ms     = pgpSyncProbeMs(t_locked,t_flock) ;
+        probe_pubring_ms   = pgpSyncProbeMs(t_flock,t_pubring) ;
+        probe_trustdb_ms   = pgpSyncProbeMs(t_pubring,t_trustdb) ;
+        probe_held_ms      = pgpSyncProbeMs(t_locked,t_trustdb) ;
+        probe_stat_ms      = _probe_pubring_stat_ms ;
+        probe_reload_ms    = _probe_pubring_reload_ms ;
+        probe_serialise_ms = _probe_pubring_serialise_ms ;
     }
+    const size_t probe_keyring_bytes = keyring_data.size() ;
+    const bool probe_append = append_to_keyring ;
+    const auto t_write_start = std::chrono::steady_clock::now() ;
 
     if(!keyring_data.empty())
     {
@@ -609,6 +640,8 @@ bool PGPHandler::syncDatabase()
             _pubring_changed = true ;			// try again at the next sync
     }
 
+    const auto t_keyring_written = std::chrono::steady_clock::now() ;
+
     if(write_trustdb)
     {
         const bool ok = writeTrustDatabaseFile(trustdb_data) ;
@@ -620,6 +653,19 @@ bool PGPHandler::syncDatabase()
         else
             _trustdb_changed = true ;		// try again at the next sync
     }
+
+    const auto t_end = std::chrono::steady_clock::now() ;
+    const long probe_keyring_write_ms = pgpSyncProbeMs(t_write_start,t_keyring_written) ;
+    const long probe_trustdb_write_ms = pgpSyncProbeMs(t_keyring_written,t_end) ;
+
+    if(probe_held_ms >= PGP_SYNC_PROBE_HELD_MS || probe_keyring_write_ms + probe_trustdb_write_ms >= PGP_SYNC_PROBE_WRITE_MS)
+        RsWarn() << "PGP-SYNC: keyring mutex held " << probe_held_ms << " ms (waited " << probe_wait_ms << " ms for it, disc space "
+                 << pgpSyncProbeMs(t_start,t_disc) << " ms before): directory lock " << probe_flock_ms
+                 << " ms, public keyring " << probe_pubring_ms << " ms (stat " << probe_stat_ms << ", reload from disk " << probe_reload_ms
+                 << ", serialise " << probe_serialise_ms << "; " << probe_keyring_bytes << " bytes to write, "
+                 << (probe_keyring_bytes == 0 ? "nothing" : (probe_append ? "new keys only" : "whole keyring"))
+                 << "), trust database " << probe_trustdb_ms << " ms (" << (write_trustdb ? "written" : "unchanged")
+                 << "); after the mutex: keyring write " << probe_keyring_write_ms << " ms, trust database write " << probe_trustdb_write_ms << " ms" ;
 
 #ifdef DEBUG_PGPHANDLER
     RsErr() << "Done. " ;
@@ -634,6 +680,9 @@ bool PGPHandler::locked_syncPublicKeyring(std::string *deferred_keyring,bool *de
 
     auto discSpaceOk = [disc_space_ok]() { return disc_space_ok != nullptr ? *disc_space_ok : RsDiscSpace::checkForDiscSpace(RS_PGP_DIRECTORY) ; } ;
 
+    _probe_pubring_stat_ms = _probe_pubring_reload_ms = _probe_pubring_serialise_ms = 0 ;
+    auto t_probe = std::chrono::steady_clock::now() ;
+
     struct stat64 buf ;
 #ifdef WINDOWS_SYS
     std::wstring wfullname;
@@ -646,21 +695,28 @@ bool PGPHandler::locked_syncPublicKeyring(std::string *deferred_keyring,bool *de
         RsErr() << "PGPHandler::syncPublicKeyring(): can't stat file " << _pubring_path << ". Can't sync public keyring." ;
         buf.st_mtime = 0;
     }
+    _probe_pubring_stat_ms = pgpSyncProbeMs(t_probe,std::chrono::steady_clock::now()) ;
 
     if(_pubring_last_update_time < buf.st_mtime)
     {
         RsErr() << "Detected change on disk of public keyring. Merging!" << std::endl ;
 
+        t_probe = std::chrono::steady_clock::now() ;
         locked_updateKeyringFromDisk(false,_pubring_path) ;
         _pubring_last_update_time = buf.st_mtime ;
+        _probe_pubring_reload_ms = pgpSyncProbeMs(t_probe,std::chrono::steady_clock::now()) ;
     }
+    t_probe = std::chrono::steady_clock::now() ;
 
     // Only new keys since the last save: the caller adds them at the end of the file, the keyring is not
     // serialised whole. When this fails, the handler sets _pubring_changed and the keyring is saved below.
 
     if(!_pubring_changed && deferred_keyring != nullptr && deferred_append != nullptr && discSpaceOk())
     {
-        if(locked_serialiseNewKeys(*deferred_keyring) && !deferred_keyring->empty())
+        const bool new_keys = locked_serialiseNewKeys(*deferred_keyring) && !deferred_keyring->empty() ;
+        _probe_pubring_serialise_ms = pgpSyncProbeMs(t_probe,std::chrono::steady_clock::now()) ;
+
+        if(new_keys)
         {
             *deferred_append = true ;
             return true ;
@@ -671,7 +727,11 @@ bool PGPHandler::locked_syncPublicKeyring(std::string *deferred_keyring,bool *de
     // Now check if the pubring was locally modified, which needs saving it again
     if(_pubring_changed && discSpaceOk())
     {
-        if(deferred_keyring != nullptr && locked_serialiseKeyring(false,*deferred_keyring) && !deferred_keyring->empty())
+        t_probe = std::chrono::steady_clock::now() ;
+        const bool whole = deferred_keyring != nullptr && locked_serialiseKeyring(false,*deferred_keyring) && !deferred_keyring->empty() ;
+        _probe_pubring_serialise_ms += pgpSyncProbeMs(t_probe,std::chrono::steady_clock::now()) ;
+
+        if(whole)
         {
             // The caller writes the file, and sets _pubring_last_update_time when it is done.
             _pubring_changed = false ;
