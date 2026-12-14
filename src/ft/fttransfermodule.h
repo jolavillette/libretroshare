@@ -134,7 +134,7 @@ public:
 
   //interface to file creator
   bool locked_getChunk(const RsPeerId& peer_id,uint32_t size_hint,uint64_t &offset, uint32_t &chunk_size);
-  bool locked_storeData(uint64_t offset, uint32_t chunk_size, void *data);
+  bool storeData(uint64_t offset, uint32_t chunk_size, void *data);	// under tfWriteMtx, not tfMtx
 
   int tick();
 
@@ -168,6 +168,10 @@ private:
 
   RsFileHash mHash;
   uint64_t    mSize;
+
+  /* Held while received data is written to disk, which can take seconds on a busy disk. tfMtx is not held
+   * meanwhile: tick() and the transfer queries need it, under ftController's lock. Taken before tfMtx. */
+  RsMutex tfWriteMtx;
 
   RsMutex tfMtx; /* below is mutex protected */
 
