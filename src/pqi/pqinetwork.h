@@ -119,3 +119,8 @@ int rs_last_socket_error();
 RS_DEPRECATED_FOR("use std::error_condition instead")
 int     WinToUnixError(int error);
 #endif
+
+/// Length of the network prefix (the netmask) of the interface of this
+/// machine that has address addr. False when none has it.
+bool getLocalAddressPrefixLength( const sockaddr_storage& addr,
+                                  uint8_t& prefixLength );
