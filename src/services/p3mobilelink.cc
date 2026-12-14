@@ -539,6 +539,13 @@ bool p3MobileLink::wantsDial(const RsPeerId& peer)
 	return mKnownHomes.count(peer) > 0;
 }
 
+bool p3MobileLink::isKnownHome(const RsPeerId& peer)
+{
+	std::lock_guard<std::mutex> lock(mMtx);
+
+	return mPhoneMode && mKnownHomes.count(peer) > 0;
+}
+
 bool p3MobileLink::wantsHeartbeat(const RsPeerId& peer)
 {
 	return !isQuietLink(peer);
