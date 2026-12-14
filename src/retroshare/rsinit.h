@@ -140,7 +140,6 @@ struct RsConfigOptions
 	int  debugLevel;
 
     std::string logfname;			/* output filename for log */
-	std::string opModeStr;          /* operating mode. Acceptable values: "Full", "NoTurtle", "Gaming", "Minimal" */
 	std::string optBaseDir;			/* base directory where to find profiles, etc */
     std::string userSuppliedTorExecutable; /* allows the user to supply his own Tor executable, or to tell RS where to find Tor */
 
