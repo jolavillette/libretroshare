@@ -641,6 +641,26 @@ if(RS_GXSTHEWIRE)
 	)
 endif(RS_GXSTHEWIRE)
 
+# VOIP service (option RS_VOIP in the top-level CMakeLists.txt, which also adds
+# the RS_VOIP compile definition used in rsserver/rsinit.cc).
+if(RS_VOIP)
+	list(
+		APPEND RS_SOURCES
+		rsitems/rsvoipitems.cc
+		services/p3voip.cc
+		services/voiptunnelbridge.cc )
+
+	list(
+		APPEND RS_IMPLEMENTATION_HEADERS
+		rsitems/rsvoipitems.h
+		services/p3voip.h
+		services/voiptunnelbridge.h )
+
+	list(
+		APPEND RS_PUBLIC_HEADERS
+		retroshare/rsvoip.h )
+endif(RS_VOIP)
+
 #./services/p3photoservice.cc
 #./services/p3photoservice.h
 
