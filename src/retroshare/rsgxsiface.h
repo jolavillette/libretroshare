@@ -336,6 +336,16 @@ struct RsGxsIface
 	 */
 	virtual void setGroupReputationCutOff(uint32_t& token, const RsGxsGroupId& grpId, int CutOff) = 0;
 
+	/*!
+	 * The friend nodes that supply the group: those that told this node they
+	 * have it (they are subscribed to it).
+	 * @param[in] grpId id of the group
+	 * @param[out] suppliers their node ids
+	 * @return false when the network service does not know the group
+	 */
+	virtual bool getGroupSuppliers(const RsGxsGroupId& grpId, std::set<RsPeerId>& suppliers)
+	{ (void)grpId; suppliers.clear(); return false; }
+
     /*!
      * @return storage/sync time of messages in secs
      */
