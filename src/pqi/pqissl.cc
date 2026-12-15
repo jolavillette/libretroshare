@@ -1261,6 +1261,9 @@ static const rstime_t PQISSL_FROZEN_SILENCE = 30;
 static const uint32_t PQISSL_YOUNG_DEATHS_FOR_DAMPING = 3;
 static const rstime_t PQISSL_DAMPING_FIRST = 15*60;
 static const rstime_t PQISSL_DAMPING_MAX = 30*60;
+/* Damping leaves the friend to our own dials: a friend none of them reached
+ * for this long is not damped, its incoming links are the only ones it has. */
+static const rstime_t PQISSL_DIALED_LINK_MEMORY = 24*3600;
 
 void pqissl::noteLinkUp_locked(bool incoming)
 {
@@ -1269,6 +1272,7 @@ void pqissl::noteLinkUp_locked(bool incoming)
 	mLinkIncoming = incoming;
 	mLinkSinceTS = time(nullptr);
 	mLastReadTS = mLinkSinceTS;
+	if (!incoming) mLastDialedLinkTS = mLinkSinceTS;
 }
 
 void pqissl::noteLinkDown_locked()
@@ -1279,7 +1283,11 @@ void pqissl::noteLinkDown_locked()
 	const rstime_t age = now - mLinkSinceTS;
 	mLinkSinceTS = 0;
 
-	if (!mLinkIncoming) return;
+	if (!mLinkIncoming)
+	{
+		mLastDialedLinkTS = now;
+		return;
+	}
 
 	// Tor and I2P links run through the loopback: they tell nothing about the
 	// friend's direct path.
@@ -1303,6 +1311,18 @@ void pqissl::noteLinkDown_locked()
 	if (now - mLastReadTS < PQISSL_FROZEN_SILENCE) return;
 
 	if (++mYoungIncomingDeaths < PQISSL_YOUNG_DEATHS_FOR_DAMPING) return;
+
+	if (!mLastDialedLinkTS || now - mLastDialedLinkTS > PQISSL_DIALED_LINK_MEMORY)
+	{
+		if (mYoungIncomingDeaths == PQISSL_YOUNG_DEATHS_FOR_DAMPING)
+			RsInfo() << __PRETTY_FUNCTION__ << " not damping incoming "
+			         << "connections from " << PeerId() << ": its last "
+			         << mYoungIncomingDeaths << " incoming links froze within "
+			         << PQISSL_YOUNG_LINK_AGE << " s, but none of our own "
+			         << "dials reached it in the last "
+			         << PQISSL_DIALED_LINK_MEMORY/3600 << " h." << std::endl;
+		return;
+	}
 
 	if (!mDampingPeriod) mDampingPeriod = PQISSL_DAMPING_FIRST;
 	else if (2*mDampingPeriod < PQISSL_DAMPING_MAX) mDampingPeriod *= 2;

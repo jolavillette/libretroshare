@@ -278,7 +278,9 @@ bool  	CheckConnectionTimeout();
 	 * freezing, admitIncoming() admits one of its incoming connections per
 	 * damping window (15 then 30 min) instead of one every ~140 s, and none
 	 * while one of our own links to it is up. Our own dials are never damped.
-	 * Memory only, reset by a restart. */
+	 * Only a friend that one of our dials reached in the last 24 h is damped:
+	 * a friend our dials do not reach (a phone or a node behind NAT) has no
+	 * other links than its incoming ones. Memory only, reset by a restart. */
 	bool mLinkIncoming = false;         ///< direction of the current link
 	rstime_t mLinkSinceTS = 0;          ///< when the current link came up, 0 if none
 	rstime_t mLastReadTS = 0;           ///< last packet read on the current link
@@ -286,6 +288,7 @@ bool  	CheckConnectionTimeout();
 	rstime_t mDampingPeriod = 0;        ///< current damping window, 0 if not damped
 	rstime_t mDampedUntilTS = 0;        ///< incoming refused until then
 	uint32_t mDampedIncoming = 0;       ///< refused in the current window
+	rstime_t mLastDialedLinkTS = 0;     ///< last time one of our own links to it was up, 0 if never
 
 	void noteLinkUp_locked(bool incoming);
 	void noteLinkDown_locked();
