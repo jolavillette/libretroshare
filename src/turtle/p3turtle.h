@@ -326,7 +326,7 @@ class p3turtle: public p3Service, public RsTurtle, public p3Config
 		/// real id, but a fake one, that the turtle router is capable of connecting with a tunnel id).
 		virtual bool isTurtlePeer(const RsPeerId& peer_id) const ;
 
-		/// sets/gets the max number of forwarded tunnel requests per second.
+		/// sets/gets the max number of tunnel requests of other nodes relayed to each friend per second.
 		virtual void setMaxTRForwardRate(int max_tr_up_rate) ;
 		virtual int getMaxTRForwardRate() const ;
         virtual void getMaxTRForwardRateLimits(int& low,int& high) const ;
@@ -499,11 +499,20 @@ class p3turtle: public p3Service, public RsTurtle, public p3Config
 		///
 		uint32_t _random_bias ;
 
+		/// Tunnel requests of other nodes that came in to be relayed, per second and per depth (deeper ones under
+		/// the last index): smoothed value, and what came in since the last update.
+		static const int TR_RELAY_MAX_DEPTH = 6 ;
+		float _tr_received[TR_RELAY_MAX_DEPTH+1] = {} ;
+		float _tr_received_buffer[TR_RELAY_MAX_DEPTH+1] = {} ;
+
+		float locked_tunnelRequestRelayProbability(uint16_t depth) const ;
+
 		// Used to collect statistics on turtle traffic.
 		//
 		TurtleTrafficStatisticsInfoOp _traffic_info ;			// used for recording speed
 		TurtleTrafficStatisticsInfoOp _traffic_info_buffer ;	// used as a buffer to collect bytes
 
+		/// Tunnel requests of other nodes that each friend may get from us per second.
 		float _max_tr_up_rate ;
 		bool  _forward_search_requests ;
 		bool  _forward_tunnel_requests ;
