@@ -362,8 +362,10 @@ bool p3Posted::getBoardsInfo(
 		return std::chrono::duration_cast<std::chrono::milliseconds>(
 		            std::chrono::steady_clock::now() - probe_t0 ).count(); };
 
+	// One board: high priority, so that another request for group data (the
+	// same board asked from another thread after a post) does not cancel it.
 	bool requested = boardsIds.empty() ? requestGroupInfo(token, opts)
-	                                   : requestGroupInfo(token, opts, boardsIds);
+	                                   : requestGroupInfo(token, opts, boardsIds, boardsIds.size()==1);
 	if(!requested)
 	{
 		RsWarn() << "BOARD-INFO-PROBE request refused for " << boardsIds.size() << " boards" << std::endl;
