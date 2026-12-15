@@ -1988,6 +1988,12 @@ bool     RsGenExchange::getGroupNetworkStats(const RsGxsGroupId& grpId,RsGroupNe
 	return (!mNetService) || mNetService->getGroupNetworkStats(grpId,stats) ;
 }
 
+bool RsGenExchange::getGroupSuppliers(const RsGxsGroupId& grpId, std::set<RsPeerId>& suppliers)
+{
+	suppliers.clear();
+	return mNetService && mNetService->getGroupSuppliers(grpId, suppliers);
+}
+
 void     RsGenExchange::setSyncPeriod(const RsGxsGroupId& grpId,uint32_t age_in_secs)
 {
 	if(mNetService != NULL)
