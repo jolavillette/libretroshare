@@ -182,6 +182,15 @@ private:
     void deleteNode(DirectoryStorage::EntryIndex);
     void deleteFileNode(DirectoryStorage::EntryIndex);
 
+    // Removes the entry of mFileHashes for this hash when it points to the given file, which is going away or
+    // getting another hash. Another file with the same content may remain: check() gives it the entry.
+
+    void forgetFileHash(const RsFileHash& hash,DirectoryStorage::EntryIndex file_index);
+
+    // Records that the entry of this hash was removed from mFileHashes, for check() to restore it.
+
+    void fileHashEntryRemoved(const RsFileHash& hash);
+
     // Recomputes the row of every child of d (sub-directories first, then files). Must be called after
     // any change to d.subdirs or d.subfiles.
 
@@ -198,6 +207,13 @@ private:
     // Unlike directories, multiple files may have the same hash. So this cannot be used for anything else than FT.
 
     std::map<RsFileHash,DirectoryStorage::EntryIndex> mFileHashes ;
+
+    // Hashes whose entry was removed from mFileHashes, while files with the same hash may be left without an
+    // entry. check() restores them. When too many hashes were removed at once the list is dropped, and check()
+    // looks at every file instead (mRestoreAllFileHashes).
+
+    std::set<RsFileHash> mFileHashesToRestore ;
+    bool mRestoreAllFileHashes ;
 
     // The directory hashes are the sha1sum of the
     // full public path to the directory.
