@@ -2919,6 +2919,19 @@ bool RsGxsNetService::getGroupNetworkStats(const RsGxsGroupId& gid,RsGroupNetwor
     return true ;
 }
 
+bool RsGxsNetService::getGroupSuppliers(const RsGxsGroupId& grpId, std::set<RsPeerId>& suppliers)
+{
+    RS_STACK_MUTEX(mNxsMutex) ;
+
+    suppliers.clear();
+    GrpConfigMap::const_iterator it ( mServerGrpConfigMap.find(grpId) );
+    if(it == mServerGrpConfigMap.end())
+        return false ;
+
+    suppliers = it->second.suppliers.ids;
+    return true ;
+}
+
 void RsGxsNetService::processCompletedTransactions()
 {
 	RS_STACK_MUTEX(mNxsMutex) ;
