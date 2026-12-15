@@ -174,7 +174,14 @@ JsonApiServer::JsonApiServer(): configMutex("JsonApiServer config"),
 	 * RsThread to force it to stop for us. */
 	RsThread::setStopTimeout(10);
 #endif
+}
 
+/* The handlers of the API calls, hundreds of them. They are made on the JSON API
+ * thread, from run(): the thread that makes the server (the GUI thread of the
+ * desktop client) does not wait for them, and a node that never starts the JSON
+ * API does not make them at all. */
+void JsonApiServer::registerResources()
+{
 #if !RS_VERSION_ATLEAST(0,6,6,0)
 	registerHandler("/rsLoginHelper/createLocation",
 	                [this](const std::shared_ptr<rb::Session> session)
@@ -953,6 +960,8 @@ std::string JsonApiServer::getBindingAddress() const { return mBindingAddress; }
 
 void JsonApiServer::run()
 {
+	std::call_once(mResourcesRegistered, [this]() { registerResources(); });
+
 	auto settings = std::make_shared<restbed::Settings>();
 	settings->set_port(mListeningPort);
 	settings->set_bind_address(mBindingAddress);
