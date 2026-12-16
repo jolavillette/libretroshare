@@ -592,8 +592,11 @@ void pqiperson::getRates(RsBwRates &rates)
 	uint64_t totalOut = 0;
 	for (const auto& kid : kids)
 	{
-		totalIn += kid.second->getTotalRead();
-		totalOut += kid.second->getTotalSent();
+		uint64_t in = 0;
+		uint64_t out = 0;
+		kid.second->getTotals(in, out);
+		totalIn += in;
+		totalOut += out;
 	}
 	rates.mTotalIn = totalIn;
 	rates.mTotalOut = totalOut;
