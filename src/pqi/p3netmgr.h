@@ -205,6 +205,12 @@ void    addNetListener(pqiNetListener *listener);
 	// SHOULD MAKE THIS PROTECTED.
 bool	checkNetAddress(); /* check our address is sensible */
 
+	/* Between holdNetReset() and releaseNetReset(), the network resets that
+	 * setNetworkMode(), setLocalAddress() and setExtAddress() ask for are
+	 * merged into a single one, done by releaseNetReset(). */
+void	holdNetReset();
+void	releaseNetReset();
+
 protected:
 	/****************** Internal Interface *******************/
 bool enableNetAssistFirewall(bool on);
@@ -235,6 +241,7 @@ bool netAssistAttach(bool on);
 
 	/* Internal Functions */
 void 	netReset();
+void 	requestNetReset(); /* netReset() now, or at releaseNetReset() while held */
 
 void 	statusTick();
 void 	netStatusTick();
@@ -316,6 +323,9 @@ void 	netStatusReset_locked();
 
 	bool     mUseExtAddrFinder;
 	rstime_t mNetExtAddrFinderTs;
+
+	bool     mNetResetHeld;
+	bool     mNetResetPending;
 
 	/* network status flags (read by rsiface) */
 	pqiNetStatus mNetFlags;
