@@ -37,6 +37,15 @@ void processOptionalKey(
 	RsTypeSerializer::serial_process(j, ctx, present, name + "Present");
 	if(present) RsTypeSerializer::serial_process(j, ctx, key, name);
 }
+
+/// Fields appended to an item: written when they are set, read when the item
+/// has them, so that an item without them keeps its bytes and its signature.
+bool appended( RsGenericSerializer::SerializeJob j,
+               const RsGenericSerializer::SerializeContext& ctx, bool set )
+{
+	if(j == RsGenericSerializer::DESERIALIZE) return ctx.mOffset < ctx.mSize;
+	return set;
+}
 }
 
 RsItem* RsDistantRoomSerialiser::create_item(uint16_t service, uint8_t subtype) const
@@ -50,6 +59,7 @@ RsItem* RsDistantRoomSerialiser::create_item(uint16_t service, uint8_t subtype) 
 	case RS_PKT_SUBTYPE_DISTANT_ROOM_HELLO:      return new RsDistantRoomHelloItem();
 	case RS_PKT_SUBTYPE_DISTANT_ROOM_INVITATION: return new RsDistantRoomInvitationItem();
 	case RS_PKT_SUBTYPE_DISTANT_ROOM_CONFIG:     return new RsDistantRoomConfigItem();
+	case RS_PKT_SUBTYPE_DISTANT_ROOM_PRESENCE:   return new RsDistantRoomPresenceItem();
 	default: return nullptr;
 	}
 }
@@ -87,12 +97,23 @@ void RsDistantRoomEventItem::serial_process(
 	RS_SERIAL_PROCESS(mName);
 	RS_SERIAL_PROCESS(mTarget);
 	RS_SERIAL_PROCESS(mRole);
-	RS_SERIAL_PROCESS(mPolicy);
+	// The policy field by field: its routing fields are appended at the end.
+	RS_SERIAL_PROCESS(mPolicy.mPostRole);
+	RS_SERIAL_PROCESS(mPolicy.mJoinRole);
+	RS_SERIAL_PROCESS(mPolicy.mListVisibility);
+	RS_SERIAL_PROCESS(mPolicy.mRetentionSecs);
+	RS_SERIAL_PROCESS(mPolicy.mHistorySecs);
 	processOptionalKey(j, ctx, mKey, "mKey");
 	processOptionalKey(j, ctx, mTargetKey, "mTargetKey");
 	RS_SERIAL_PROCESS(mRef);
 	if(!(ctx.mFlags & RsSerializationFlags::SIGNATURE))
 		RS_SERIAL_PROCESS(mSignature);
+	// Signed too: the signature leaves out mSignature only.
+	if(appended(j, ctx, mPolicy.mRouting != RsDistantRoomRouting::HOSTED))
+	{
+		RS_SERIAL_PROCESS(mPolicy.mRouting);
+		RS_SERIAL_PROCESS(mPolicy.mMeshChords);
+	}
 }
 
 void RsDistantRoomHelloItem::serial_process(
@@ -104,6 +125,24 @@ void RsDistantRoomHelloItem::serial_process(
 	RS_SERIAL_PROCESS(mEventCount);
 	RS_SERIAL_PROCESS(mLastEvent);
 	RS_SERIAL_PROCESS(mHighWater);
+	if(appended(j, ctx, !mHeads.empty() || !mRecent.empty() || mPartial))
+	{
+		RS_SERIAL_PROCESS(mHeads);
+		RS_SERIAL_PROCESS(mRecent);
+		if(appended(j, ctx, mPartial)) RS_SERIAL_PROCESS(mPartial);
+	}
+}
+
+void RsDistantRoomPresenceItem::serial_process(
+        RsGenericSerializer::SerializeJob j,
+        RsGenericSerializer::SerializeContext& ctx )
+{
+	RS_SERIAL_PROCESS(mVersion);
+	RS_SERIAL_PROCESS(mRoomId);
+	RS_SERIAL_PROCESS(mAuthor);
+	RS_SERIAL_PROCESS(mSeq);
+	if(!(ctx.mFlags & RsSerializationFlags::SIGNATURE))
+		RS_SERIAL_PROCESS(mSignature);
 }
 
 void RsDistantRoomInvitationItem::serial_process(
@@ -117,6 +156,11 @@ void RsDistantRoomInvitationItem::serial_process(
 	processOptionalKey(j, ctx, mConductorKey, "mConductorKey");
 	RS_SERIAL_PROCESS(mInvitee);
 	RS_SERIAL_PROCESS(mInviteEvent);
+	if(appended(j, ctx, mRouting != RsDistantRoomRouting::HOSTED))
+	{
+		RS_SERIAL_PROCESS(mRouting);
+		RS_SERIAL_PROCESS(mContacts);
+	}
 }
 
 void RsDistantRoomConfigItem::serial_process(
@@ -135,6 +179,12 @@ void RsDistantRoomConfigItem::serial_process(
 	RS_SERIAL_PROCESS(mMessages);
 	RS_SERIAL_PROCESS(mOutbox);
 	RS_SERIAL_PROCESS(mFloors);
+	if(appended(j, ctx, mRouting != RsDistantRoomRouting::HOSTED || mLeftAtMs))
+	{
+		RS_SERIAL_PROCESS(mRouting);
+		RS_SERIAL_PROCESS(mContacts);
+	}
+	if(appended(j, ctx, mLeftAtMs != 0)) RS_SERIAL_PROCESS(mLeftAtMs);
 }
 
 namespace RsDistantRoomCodec
