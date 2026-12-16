@@ -94,6 +94,10 @@ const uint32_t P3CONNMGR_TCP_DEFAULT_DELAY = 3; /* 2 Seconds? is it be enough! *
 const uint32_t P3CONNMGR_TCP_DEFAULT_PERIOD = 10;
 const uint32_t P3CONNMGR_UDP_DEFAULT_PERIOD = 30;  // this represents how long it stays at the default TTL (4), before rising.
 
+/* A link is shown to the user once the peer has sent its first item, or after
+ * this many seconds if it is still up (see peerConnectState::linkShown). */
+static const rstime_t PEER_LINK_SHOWN_DELAY = 10;
+
 #define MAX_AVAIL_PERIOD 230 //times a peer stay in available state when not connected
 #define MIN_RETRY_PERIOD 140
 
@@ -135,7 +139,10 @@ peerConnectState::peerConnectState()
       connAttemptTS(0),
       wasDeniedConnection(false),
       deniedTS(0),
-      deniedInConnAttempt(false)
+      deniedInConnAttempt(false),
+      linkShown(false),
+      linkUpTS(0),
+      shownActions(0)
 {
 }
 
@@ -156,7 +163,8 @@ std::string textPeerConnectState(peerConnectState &state)
 
 
 p3LinkMgrIMPL::p3LinkMgrIMPL(p3PeerMgrIMPL *peerMgr, p3NetMgrIMPL *netMgr)
-	:mPeerMgr(peerMgr), mNetMgr(netMgr), mLinkMtx("p3LinkMgr"),mStatusChanged(false)
+	:mPeerMgr(peerMgr), mNetMgr(netMgr), mLinkMtx("p3LinkMgr"),mStatusChanged(false),
+	 mShownChanged(false)
 {
 
 	{
@@ -365,6 +373,9 @@ void    p3LinkMgrIMPL::statusTick()
 	{
 		if (it->second.state & RS_PEER_S_CONNECTED)
 		{
+			if (!it->second.linkShown &&
+			        now - it->second.linkUpTS >= PEER_LINK_SHOWN_DELAY)
+				locked_showLink(it->second);
 			continue;
 		}
 
@@ -531,21 +542,6 @@ void p3LinkMgrIMPL::tickMonitors()
 //                    std::cerr << "Peer " << it->second.id << " connected with IP " << sockaddr_storage_tostring(it->second.currentConnAddrAttempt.addr) << std::endl;
 //                }
 
-				/* notify GUI */
-                if (rsEvents && (peer.actions & RS_PEER_CONNECTED))
-				{
-                    auto e = std::make_shared<RsFriendListEvent>();
-                    e->mEventCode = RsFriendListEventCode::NODE_CONNECTED;
-					e->mSslId = peer.id;
-					rsEvents->postEvent(e);
-				}
-                if (rsEvents && (peer.actions & RS_PEER_DISCONNECTED))
-                {
-                    auto e = std::make_shared<RsFriendListEvent>();
-                    e->mEventCode = RsFriendListEventCode::NODE_DISCONNECTED;
-                    e->mSslId = peer.id;
-                    rsEvents->postEvent(e);
-                }
 			}
 		}
 
@@ -593,6 +589,34 @@ void p3LinkMgrIMPL::tickMonitors()
 		mStatusChanged = false;
 		doStatusChange = true;
 	
+	}
+
+	/* notify GUI, of the links it is shown only (see linkShown) */
+	if (mShownChanged)
+	{
+		for(it = mFriendList.begin(); it != mFriendList.end(); ++it)
+		{
+			const uint32_t shown = it->second.shownActions;
+			if (!shown) continue;
+			it->second.shownActions = 0;
+			if (!rsEvents) continue;
+
+			if (shown & RS_PEER_CONNECTED)
+			{
+				auto e = std::make_shared<RsFriendListEvent>();
+				e->mEventCode = RsFriendListEventCode::NODE_CONNECTED;
+				e->mSslId = it->first;
+				rsEvents->postEvent(e);
+			}
+			if (shown & RS_PEER_DISCONNECTED)
+			{
+				auto e = std::make_shared<RsFriendListEvent>();
+				e->mEventCode = RsFriendListEventCode::NODE_DISCONNECTED;
+				e->mSslId = it->first;
+				rsEvents->postEvent(e);
+			}
+		}
+		mShownChanged = false;
 	}
       } /****** UNLOCK STACK MUTEX ******/
 
@@ -946,6 +970,13 @@ bool p3LinkMgrIMPL::connectResult(const RsPeerId &id, bool success, bool isIncom
 			it->second.connecttype = flags;
 			it->second.connectaddr = remote_peer_address;
 
+			/* shown to the user later, see linkShown */
+			if (!it->second.linkUpTS)
+			{
+				it->second.linkShown = false;
+				it->second.linkUpTS = time(nullptr);
+			}
+
 			it->second.actAsServer = isIncomingConnection;
 
 			updateLastContact = true; /* time of connect */
@@ -1010,6 +1041,15 @@ bool p3LinkMgrIMPL::connectResult(const RsPeerId &id, bool success, bool isIncom
 				mStatusChanged = true;
 
 				updateLastContact = true; /* time of disconnect */
+
+				/* a link the user was never shown ends unseen */
+				if (it->second.linkShown)
+				{
+					it->second.shownActions |= RS_PEER_DISCONNECTED;
+					mShownChanged = true;
+				}
+				it->second.linkShown = false;
+				it->second.linkUpTS = 0;
 			}
 
 			if (it->second.connAddrs.size() >= 1)
@@ -1514,6 +1554,32 @@ void p3LinkMgrIMPL::peerConnectRequest(
 	}
 }
 
+
+void p3LinkMgrIMPL::locked_showLink(peerConnectState &peer)
+{
+	peer.linkShown = true;
+	peer.shownActions |= RS_PEER_CONNECTED;
+	mShownChanged = true;
+}
+
+void p3LinkMgrIMPL::firstItemReceived(const RsPeerId &id)
+{
+	RS_STACK_MUTEX(mLinkMtx);
+
+	auto it = mFriendList.find(id);
+	if (it == mFriendList.end()) return;
+	if ((it->second.state & RS_PEER_S_CONNECTED) && !it->second.linkShown)
+		locked_showLink(it->second);
+}
+
+void p3LinkMgrIMPL::getShownOnlineList(std::list<RsPeerId> &ssl_peers)
+{
+	RS_STACK_MUTEX(mLinkMtx);
+
+	for(auto it = mFriendList.begin(); it != mFriendList.end(); ++it)
+		if ((it->second.state & RS_PEER_S_CONNECTED) && it->second.linkShown)
+			ssl_peers.push_back(it->first);
+}
 
 /*******************************************************************/
 /*******************************************************************/
