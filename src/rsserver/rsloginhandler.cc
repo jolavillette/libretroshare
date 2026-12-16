@@ -192,14 +192,14 @@ GnomeKeyringPasswordSchema my_schema = {
     NULL
 };
 #elif defined(HAS_LIBSECRET)
-#include <libsecret-1/libsecret/secret.h>
+#include <libsecret/secret.h>
 const SecretSchema *libsecret_get_schema(void)
 {
 	static const SecretSchema the_schema = {
 	    "org.Retroshare.Password", SECRET_SCHEMA_NONE,
 	    {
 	        {  "RetroShare SSL Id", SECRET_SCHEMA_ATTRIBUTE_STRING },
-	        {  "NULL", static_cast<SecretSchemaAttributeType>(0) },
+	        {  nullptr, static_cast<SecretSchemaAttributeType>(0) },
 	    },
 	    0,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr,nullptr
 	};
@@ -420,7 +420,7 @@ bool RsLoginHandler::tryAutoLogin(const RsPeerId& ssl_id,std::string& ssl_passwd
 
 	DATA_BLOB DataIn;
 	DATA_BLOB DataEnt;
-	DATA_BLOB DataOut;
+	DATA_BLOB DataOut = { 0, nullptr };
 
 	BYTE *pbDataEnt   =(BYTE *)  strdup(entropy.c_str());
 	DWORD cbDataEnt   = strlen((char *)pbDataEnt)+1;
@@ -442,6 +442,7 @@ bool RsLoginHandler::tryAutoLogin(const RsPeerId& ssl_id,std::string& ssl_passwd
         	if(dataptr == NULL)
             {
                 fclose(fp);
+                free(pbDataEnt);
                 return false;
             }
 		fread(dataptr, 1, datalen, fp);
@@ -464,6 +465,9 @@ bool RsLoginHandler::tryAutoLogin(const RsPeerId& ssl_id,std::string& ssl_passwd
 	}
 	else
 	{
+		RsInfo() << "Auto-login: no stored password in "
+		         << getAutologinFileName(ssl_id);
+		free(pbDataEnt);
 		return false;
 	}
 
@@ -492,7 +496,7 @@ bool RsLoginHandler::tryAutoLogin(const RsPeerId& ssl_id,std::string& ssl_passwd
 	{
 		//std::cerr << "Decrypted size: " << DataOut.cbData;
 		//std::cerr << std::endl;
-		if (DataOut.pbData[DataOut.cbData - 1] != '\0')
+		if (DataOut.cbData == 0 || DataOut.pbData[DataOut.cbData - 1] != '\0')
 		{
 			std::cerr << "Error: Decrypted Data not a string...";
 			std::cerr << std::endl;
@@ -515,8 +519,8 @@ bool RsLoginHandler::tryAutoLogin(const RsPeerId& ssl_id,std::string& ssl_passwd
 	free(pbDataInput);
 	free(pbDataEnt);
 
-	/* generated data space */
-	LocalFree(DataOut.pbData);
+	/* generated data space, left unset when the decryption failed */
+	if (DataOut.pbData) LocalFree(DataOut.pbData);
 
 	return isDecrypt;
 #endif
@@ -647,7 +651,8 @@ bool RsLoginHandler::enableAutoLogin(const RsPeerId& ssl_id,const std::string& s
 
 	DATA_BLOB DataIn;
 	DATA_BLOB DataEnt;
-	DATA_BLOB DataOut;
+	DATA_BLOB DataOut = { 0, nullptr };
+	bool saved = false;
 	BYTE *pbDataInput = (BYTE *) strdup(ssl_passwd.c_str());
 	DWORD cbDataInput = strlen((char *)pbDataInput)+1;
 	BYTE *pbDataEnt   =(BYTE *)  strdup(entropy.c_str());
@@ -698,10 +703,10 @@ bool RsLoginHandler::enableAutoLogin(const RsPeerId& ssl_id,const std::string& s
 		FILE *fp = RsDirUtil::rs_fopen(getAutologinFileName(ssl_id).c_str(), "wb");
 		if (fp != NULL)
 		{
-			fwrite(DataOut.pbData, 1, DataOut.cbData, fp);
-			fclose(fp);
+			saved = fwrite(DataOut.pbData, 1, DataOut.cbData, fp) == DataOut.cbData;
+			saved = (fclose(fp) == 0) && saved;
 
-			std::cerr << "AutoLogin Data saved: ";
+			std::cerr << (saved ? "AutoLogin Data saved" : "AutoLogin Data could not be written");
 			std::cerr << std::endl;
 		}
 	}
@@ -713,8 +718,9 @@ bool RsLoginHandler::enableAutoLogin(const RsPeerId& ssl_id,const std::string& s
 
 	free(pbDataInput);
 	free(pbDataEnt);
-	LocalFree(DataOut.pbData);
-	return false;
+	/* left unset when the encryption failed */
+	if (DataOut.pbData) LocalFree(DataOut.pbData);
+	return saved;
 #endif
 	/******************************** WINDOWS/UNIX SPECIFIC PART ******************/
 
@@ -795,7 +801,7 @@ bool RsLoginHandler::clearAutoLogin(const RsPeerId& ssl_id)
 		std::cerr << "clearAutoLogin() Password found on KeyChain! " << std::endl;
 
 		OSStatus deleteStatus = SecKeychainItemDelete (itemRef);
-		if (status != 0)
+		if (deleteStatus != 0)
 		{
 			std::cerr << "clearAutoLogin() Failed to Delete Password status: " << deleteStatus << std::endl;
 		}
