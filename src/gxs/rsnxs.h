@@ -226,6 +226,13 @@ public:
      */
     virtual bool getGroupNetworkStats(const RsGxsGroupId& grpId,RsGroupNetworkStats& stats)=0;
 
+    /*!
+     * The friend nodes that told this node they have the group (its suppliers,
+     * whose number getGroupNetworkStats() gives).
+     */
+    virtual bool getGroupSuppliers(const RsGxsGroupId& grpId, std::set<RsPeerId>& suppliers)
+    { (void)grpId; suppliers.clear(); return false; }
+
     virtual void subscribeStatusChanged(const RsGxsGroupId& id,bool subscribed) =0;
 
     /*!
