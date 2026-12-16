@@ -569,9 +569,27 @@ bool p3GxsReputation::SendReputations(RsGxsReputationRequestItem *request)
         
 		if (rit == mReputations.end())
 		{
-			std::cerr << "p3GxsReputation::SendReputations() ERROR Missing Reputation";
-			std::cerr << std::endl;
-			// error.
+			// cleanup() erases an entry once our opinion is back to neutral
+			// and no friend has one, but the change is still in mUpdated: a
+			// missing entry means neutral. Send it, or the friends would keep
+			// our previous opinion for good.
+			pkt->mOpinions[tit->second] = static_cast<uint32_t>(RsOpinion::NEUTRAL);
+			pkt->mLatestUpdate = tit->first;
+
+			if (pkt->mLatestUpdate == (uint32_t) now)
+				pkt->mLatestUpdate--;
+
+			count++;
+			totalcount++;
+
+			if (count > kMaximumSetSize)
+			{
+				sendItem(pkt);
+
+				pkt = new RsGxsReputationUpdateItem();
+				pkt->PeerId(peerId);
+				count = 0;
+			}
 			continue;
 		}
 
