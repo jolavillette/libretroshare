@@ -291,7 +291,8 @@ void p3GxsTunnelService::flush()
                 std::cerr << "(II) GxsTunnelService:: forcing new tunnel campain." << std::endl;
 #endif
 
-                mTurtle->forceReDiggTunnels( randomHashFromDestinationGxsId(it->second.to_gxs_id) );
+                // The hash this side asked turtle to monitor: turtle only re-digs a hash it handles.
+                mTurtle->forceReDiggTunnels( it->second.hash );
             }
         }
         
