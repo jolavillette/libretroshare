@@ -494,15 +494,20 @@ public:
 
         std::map<RsGxsId,p3IdService::keyTSInfo>::const_iterator it = mLastUsageTS.find(gxs_id) ;
 
-        bool no_ts = (it == mLastUsageTS.end()) ;
+        // No usage stamp: the stamps are saved on a clean exit only, so after a crash the identities received or
+        // used since the last clean exit have none. Such an identity is stamped now (see cleanUnusedKeys()) and
+        // deleted only once it has been unused for its usual time: friends do not send it again once deleted.
+        if(it == mLastUsageTS.end())
+        {
+            ids_without_ts.push_back(gxs_id) ;
+            return true ;
+        }
 
-        rstime_t last_usage_ts = no_ts?0:(it->second.TS);
+        rstime_t last_usage_ts = it->second.TS;
         rstime_t max_keep_time = 0;
         bool should_check = true ;
 
-        if(no_ts)
-            max_keep_time = 0 ;
-		else if(is_id_banned)
+		if(is_id_banned)
         {
 			if(mMaxKeepKeysBanned == 0)
 				should_check = false ;
@@ -536,6 +541,7 @@ public:
     }
 
     std::list<RsGxsId> ids_to_delete ;
+    std::list<RsGxsId> ids_without_ts ;
     const std::map<RsGxsId,p3IdService::keyTSInfo>& mLastUsageTS;
     uint32_t mMaxKeepKeysBanned ;
 };
@@ -562,6 +568,17 @@ void p3IdService::cleanUnusedKeys()
         mKeyCache.applyToAllCachedEntries(idcec,&IdCacheEntryCleaner::processEntry);
 
         ids_to_delete = idcec.ids_to_delete ;
+
+        if(!idcec.ids_without_ts.empty())
+        {
+            const rstime_t now = time(NULL) ;
+
+            for(const RsGxsId& id: idcec.ids_without_ts)
+                mKeysTS[id].TS = now ;
+
+            std::cerr << "Stamped " << idcec.ids_without_ts.size() << " keys that had no usage time stamp." << std::endl;
+            slowIndicateConfigChanged() ;
+        }
     }
     std::cerr << "Collected " << ids_to_delete.size() << " keys to delete among " << mKeyCache.size() << std::endl;
 
