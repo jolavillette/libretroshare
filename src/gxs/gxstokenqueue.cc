@@ -53,8 +53,15 @@ void GxsTokenQueue::checkRequests()
 			it->mStatus = mGenExchange->getTokenService()->requestStatus(token);
 	
 			if (  it->mStatus == RsTokenService::COMPLETE
-			   || it->mStatus == RsTokenService::CANCELLED )
+			   || it->mStatus == RsTokenService::CANCELLED
+			   || it->mStatus == RsTokenService::FAILED )
 			{
+				// A failed request is handed over too: a service that waits for the answer (a background run
+				// holding its slot) must learn that none will come. The handlers act on COMPLETE only.
+				if(it->mStatus == RsTokenService::FAILED)
+					std::cerr << __PRETTY_FUNCTION__ << " ERROR Request Failed! "
+					          << " token: " << token << std::endl;
+
 				toload.push_back(*it);
 				it = mQueue.erase(it);
 				stuffToLoad = true;
@@ -63,15 +70,6 @@ void GxsTokenQueue::checkRequests()
 				std::cerr << "GxsTokenQueue::checkRequests() token: " << token
 				          << " Complete" << std::endl;
 #endif
-				++it;
-			}
-			else if (it->mStatus == RsTokenService::FAILED)
-			{
-				// maybe we should do alternative callback?
-				std::cerr << __PRETTY_FUNCTION__ << " ERROR Request Failed! "
-				          << " token: " << token << std::endl;
-
-				it = mQueue.erase(it);
 			}
 			else
 			{
