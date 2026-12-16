@@ -1887,6 +1887,9 @@ void p3ChatService::statusChange(const std::list<pqiServicePeer> &plist)
 			if (changed)
 				IndicateConfigChanged();
 
+			/* the chat room invitations made while he was offline */
+			DistributedChatService::sendPendingLobbyInvites(it->id);
+
 			/* AVATAR Handshake on connection */
 			if(_own_avatar != nullptr && _own_avatar->_image_size > 0)
 			{
