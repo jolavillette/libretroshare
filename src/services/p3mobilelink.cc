@@ -49,8 +49,9 @@ RsMobileLink::~RsMobileLink() = default;
 /// How often a phone looks whether its identities or lobbies changed.
 static const rstime_t IDENTITY_CHECK_PERIOD = 60;
 
-/// A phone's keep-alive interval by default. Mobile networks forget an idle
-/// connection after a few minutes; the app adjusts it to the network.
+/// A phone's keep-alive interval until its app sets one for the network it is
+/// on (the Android app does at each change of network). Mobile networks
+/// forget an idle connection after a few minutes.
 static const uint32_t DEFAULT_KEEP_ALIVE_INTERVAL = 240;
 
 /// A home forgets a phone it has not heard from for this long.
