@@ -61,7 +61,7 @@ FolderIterator::FolderIterator(
 
 #ifdef WINDOWS_SYS
     std::wstring wfullname;
-    librs::util::ConvertUtf8ToUtf16(folderName, wfullname);
+    RsDirUtil::convertToWindowsPath(folderName, wfullname);
     if ( 0 == _wstati64(wfullname.c_str(), &buf))
 #else
     if ( 0 == stat64(folderName.c_str(), &buf))
@@ -74,12 +74,10 @@ FolderIterator::FolderIterator(
 
 #ifdef WINDOWS_SYS
     std::wstring utf16Name;
-    if(! ConvertUtf8ToUtf16(folderName, utf16Name)) {
+    if(! RsDirUtil::convertToWindowsPath(folderName + "/*.*", utf16Name)) {
         validity = false;
         return;
     }
-
-    utf16Name += L"/*.*";
 
     // FindFirstFileW does the "next" operation, so after calling it, we need to read the information
     // for the current entry.
@@ -168,7 +166,7 @@ bool FolderIterator::updateFileInfo(bool& should_skip)
 
 #ifdef WINDOWS_SYS
    std::wstring wfullname;
-   librs::util::ConvertUtf8ToUtf16(mFullPath, wfullname);
+   RsDirUtil::convertToWindowsPath(mFullPath, wfullname);
    if ( 0 == _wstati64(wfullname.c_str(), &buf))
 #else
    if ( 0 == stat64(mFullPath.c_str(), &buf))
