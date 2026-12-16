@@ -2425,34 +2425,53 @@ bool p3MsgService::distantMessagingEnabled()
 
 void p3MsgService::manageDistantPeers()
 {
-	// now possibly flush pending messages
+	// Keeps the global router's keys in step with our own identities, on
+	// every pass: an identity created or deleted while the node runs is
+	// registered or unregistered here, not only when the setting changes.
+	// Called from tick() only, so mDistantMessagingRegisteredIds needs no lock.
 
-    if(mShouldEnableDistantMessaging == mDistantMessagingEnabled)
-        return ;
+	bool enable;
+	{
+		RS_STACK_MUTEX(mMsgMtx);
+		enable = mShouldEnableDistantMessaging;
+	}
 
+	std::set<RsGxsId> wanted;
+
+	if(enable)
+	{
+		std::list<RsGxsId> own_id_list;
+
+		if(!mIdService->getOwnIds(own_id_list))
+			return; // own identities not loaded yet: next pass
+
+		wanted.insert(own_id_list.begin(), own_id_list.end());
+	}
+
+	for(const RsGxsId& id: wanted)
+		if( mDistantMessagingRegisteredIds.find(id) == mDistantMessagingRegisteredIds.end() &&
+		        mGRouter->registerKey(id,GROUTER_CLIENT_ID_MESSAGES,"Messaging contact") )
+		{
 #ifdef DEBUG_DISTANT_MSG
-	std::cerr << "p3MsgService::manageDistantPeers()" << std::endl;
+			std::cerr << "Enabling distant messaging, with peer id = " << id << std::endl;
 #endif
-    std::list<RsGxsId> own_id_list ;
+			mDistantMessagingRegisteredIds.insert(id);
+		}
 
-    if(mIdService->getOwnIds(own_id_list))
-    {
+	for(auto it = mDistantMessagingRegisteredIds.begin(); it != mDistantMessagingRegisteredIds.end();)
+		if(wanted.find(*it) == wanted.end())
+		{
 #ifdef DEBUG_DISTANT_MSG
-        for(std::list<RsGxsId>::const_iterator it(own_id_list.begin());it!=own_id_list.end();++it)
-            std::cerr << (mShouldEnableDistantMessaging?"Enabling":"Disabling") << " distant messaging, with peer id = " << *it << std::endl;
+			std::cerr << "Disabling distant messaging, with peer id = " << *it << std::endl;
 #endif
+			mGRouter->unregisterKey(*it,GROUTER_CLIENT_ID_MESSAGES);
+			it = mDistantMessagingRegisteredIds.erase(it);
+		}
+		else
+			++it;
 
-        for(std::list<RsGxsId>::const_iterator it(own_id_list.begin());it!=own_id_list.end();++it)
-        {
-            if(mShouldEnableDistantMessaging)
-                mGRouter->registerKey(*it,GROUTER_CLIENT_ID_MESSAGES,"Messaging contact") ;
-            else
-                mGRouter->unregisterKey(*it,GROUTER_CLIENT_ID_MESSAGES) ;
-        }
-
-        RsStackMutex stack(mMsgMtx); /********** STACK LOCKED MTX ******/
-        mDistantMessagingEnabled = mShouldEnableDistantMessaging ;
-    }
+	RS_STACK_MUTEX(mMsgMtx);
+	mDistantMessagingEnabled = enable;
 }
 
 void p3MsgService::notifyDataStatus( const GRouterMsgPropagationId& id,
