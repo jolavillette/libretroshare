@@ -61,11 +61,12 @@ static bool congestionLogEnabled()
 //    GxsTunnel items of the tunnels we are an end of), plus what is ours end to end:
 //    direct mail, file transfer and file list items (see isEndToEndServiceItem()) and
 //    the items marked RsItem::keptWhenCongested() (the data of the tunnels we are an
-//    end of, our own search requests and results). Everything else, relayed turtle
-//    traffic included, is dropped, and is purged from the queue when congestion starts.
-//    Dropping our own end-to-end items stalled downloads for minutes (lost slices are
-//    asked again after 120 s), lost search results and blocked a file list sync for
-//    600 s.
+//    end of, our own search requests and results, the GXS sync items RsNxsItem).
+//    Everything else, relayed turtle traffic included, is dropped, and is purged from
+//    the queue when congestion starts. Dropping our own end-to-end items stalled
+//    downloads for minutes (lost slices are asked again after 120 s), lost search
+//    results and blocked a file list sync for 600 s; a lost GXS sync item leaves its
+//    transaction waiting for its 2000 s time-out on both sides.
 //  - the congestion lasts at least `hold` seconds, then ends once drain stayed below
 //    LEAVE_DRAIN for PERSISTENCE seconds in a row. Purging empties the queue at once, so
 //    without this the state would flip every few tens of seconds on a slow friend.
