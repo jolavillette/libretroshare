@@ -2117,14 +2117,19 @@ bool p3MsgService::MessageToTrash(const std::string& mid, bool bTrash)
     }
     else
     {
+        RsStackMutex stack(mMsgMtx); /********** STACK LOCKED MTX ******/
+
         auto mit = mTrashMessages.find(msgId);
 
         if(mit != mTrashMessages.end())
         {
             bFound = true;
 
+            // Back to the box the message was trashed from, told by its flags as loadList() does.
             if(mit->second->msg.msgFlags & RS_MSG_FLAGS_OUTGOING)
                 mSentMessages[mit->first] = mit->second;
+            else if(mit->second->msg.msgFlags & RS_MSG_FLAGS_DRAFT)
+                mDraftMessages[mit->first] = mit->second;
             else
                 mReceivedMessages[mit->first] = mit->second;
 
