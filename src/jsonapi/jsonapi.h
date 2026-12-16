@@ -30,6 +30,7 @@
 #include <functional>
 #include <vector>
 #include <atomic>
+#include <mutex>
 
 #include "util/rsthreads.h"
 #include "pqi/p3cfgmgr.h"
@@ -199,6 +200,10 @@ private:
 		return checkRsServicePtrReady(
 		            serviceInstance.get(), serviceName, ctx, session );
 	}
+
+	/// Registers the API calls in mResources, once, from run()
+	void registerResources();
+	std::once_flag mResourcesRegistered;
 
 	std::vector<std::shared_ptr<rb::Resource>> mResources;
 	std::set<
