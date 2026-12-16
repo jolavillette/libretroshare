@@ -1293,6 +1293,30 @@ bool 	ftController::FileCancel(const RsFileHash& hash)
 {
     mFtServer->activateTunnels(hash,TransferRequestFlags(0),false);
 
+	// A download whose final move failed waits among the completed ones, its
+	// file still in the partials folder: cancelling it drops it and deletes
+	// that file, as for a running download.
+	bool failedDropped = false;
+	{
+		RS_STACK_MUTEX(ctrlMutex);
+
+		auto cit = mCompleted.find(hash);
+		if(cit != mCompleted.end() && cit->second->mState == ftFileControl::ERROR_COMPLETION)
+		{
+			if(remove(cit->second->mCurrentPath.c_str()) != 0)
+				RsWarn() << "Cancel of \"" << cit->second->mName << "\": could not delete \"" << cit->second->mCurrentPath << "\"" << std::endl;
+
+			delete cit->second;
+			mCompleted.erase(cit);
+			failedDropped = true;
+		}
+	}
+	if(failedDropped)
+	{
+		IndicateConfigChanged();
+		return true;
+	}
+
 #ifdef CONTROL_DEBUG
 	std::cerr << "ftController::FileCancel" << std::endl;
 #endif
