@@ -991,7 +991,8 @@ void p3turtle::handleSearchRequest(RsTurtleSearchRequestItem *item)
 		return ;
 
 	// If search depth not too large, also forward this search request to all
-	// other peers, unless this node relays no search (setSearchRequestForwarding()).
+	// other peers, unless it comes from a friend and this node relays no search
+	// (setSearchRequestForwarding()): our own searches are always sent.
 	//
 	// We use a random factor on the depth test that is biased by a mix between the session id and the partial tunnel id
 	// to scramble a possible search-by-depth attack.
@@ -999,7 +1000,7 @@ void p3turtle::handleSearchRequest(RsTurtleSearchRequestItem *item)
 	bool random_bypass = (item->depth >= TURTLE_MAX_SEARCH_DEPTH && (((_random_bias ^ item->request_id)&0x7)==2)) ;
 	bool random_dshift = (item->depth == 1                       && (((_random_bias ^ item->request_id)&0x7)==6)) ;
 
-	if(_forward_search_requests && (item->depth < TURTLE_MAX_SEARCH_DEPTH || random_bypass))
+	if((_forward_search_requests || item->PeerId() == _own_id) && (item->depth < TURTLE_MAX_SEARCH_DEPTH || random_bypass))
 	{
 		std::set<RsPeerId> onlineIds ;
 		mServiceControl->getPeersConnected(_service_type, onlineIds);
