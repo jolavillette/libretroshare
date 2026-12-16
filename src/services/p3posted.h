@@ -59,6 +59,9 @@ virtual void receiveHelperChanges(std::vector<RsGxsNotify*>& changes)
 	/// @see RsPosted
 	std::error_condition resetSynchronization() override;
 
+	/// @see RsPosted
+	std::error_condition requestSynchronization() override;
+
 	bool getBoardAllContent(const RsGxsGroupId& groupId,
 	                        std::vector<RsPostedPost>& posts,
 	                        std::vector<RsGxsComment>& comments,

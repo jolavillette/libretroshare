@@ -68,6 +68,13 @@ std::error_condition p3Posted::resetSynchronization()
 	return RsGenExchange::netService()->resetSyncWithFriends();
 }
 
+std::error_condition p3Posted::requestSynchronization()
+{
+	auto errc = RsGenExchange::netService()->checkUpdatesNow();
+	if(errc) return errc;
+	return RsGenExchange::netService()->requestPull();
+}
+
 bool p3Posted::groupShareKeys(const RsGxsGroupId& groupId,const std::set<RsPeerId>& peers)
 {
         RsGenExchange::shareGroupPublishKey(groupId,peers) ;
