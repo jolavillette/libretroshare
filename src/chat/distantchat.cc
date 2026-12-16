@@ -34,6 +34,7 @@
 #include "rsitems/rsmsgitems.h"
 
 #include "retroshare/rsidentity.h"
+#include "retroshare/rsreputations.h"
 #include "retroshare/rsiface.h"
 
 #include "rsserver/p3face.h"
@@ -145,6 +146,12 @@ bool DistantChatService::acceptDataFromPeer(const RsGxsId& gxs_id,const RsGxsTun
         res = (rsIdentity!=NULL) && rsIdentity->isARegularContact(gxs_id) ;
     
     if(mDistantChatPermissions & RS_DISTANT_CHAT_CONTACT_PERMISSION_FLAG_FILTER_EVERYBODY)
+        res = false ;
+
+    // An identity banned by us is refused whatever the permissions: its
+    // messages are not passed on, as the "Your opinion" setting says.
+    if( res && rsReputations &&
+            rsReputations->overallReputationLevel(gxs_id) == RsReputationLevel::LOCALLY_NEGATIVE )
         res = false ;
     
     if(!res)
