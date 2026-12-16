@@ -141,6 +141,14 @@ public:
 	virtual bool isFriend(const RsPeerId& ssl_id) = 0;
     virtual bool isSslOnlyFriend(const RsPeerId &ssl_id)=0;
 
+	/* Friend nodes we do not call: no connection attempt and no DHT search
+	 * from our side. Their own connections are accepted, and the first one
+	 * takes the node out of the list. */
+	virtual bool addToNoDialList(const RsPeerId& sslId) = 0;
+	virtual bool removeFromNoDialList(const RsPeerId& sslId) = 0;
+	virtual bool isInNoDialList(const RsPeerId& sslId) = 0;
+	virtual void getNoDialList(std::set<RsPeerId>& sslIds) = 0;
+
 virtual bool 	getAssociatedPeers(const RsPgpId &gpg_id, std::list<RsPeerId> &ids) = 0;
 virtual bool 	removeAllFriendLocations(const RsPgpId &gpgid) = 0;
 
@@ -262,6 +270,11 @@ public:
 
     virtual bool	isFriend(const RsPeerId &ssl_id);
     virtual bool	isSslOnlyFriend(const RsPeerId &ssl_id);
+
+    bool addToNoDialList(const RsPeerId& sslId) override;
+    bool removeFromNoDialList(const RsPeerId& sslId) override;
+    bool isInNoDialList(const RsPeerId& sslId) override;
+    void getNoDialList(std::set<RsPeerId>& sslIds) override;
 
     virtual bool    getAssociatedPeers(const RsPgpId &gpg_id, std::list<RsPeerId> &ids);
     virtual bool    removeAllFriendLocations(const RsPgpId &gpgid);
@@ -420,6 +433,9 @@ private:
 
     std::map<RsPgpId, ServicePermissionFlags> mFriendsPermissionFlags ; // permission flags for each gpg key
     std::map<RsPgpId, PeerBandwidthLimits> mPeerBandwidthLimits ; // bandwidth limits for each gpg key
+
+    // Kept when the node leaves the friend list: discovery may add it again.
+    std::set<RsPeerId> mNoDialList;
 
     struct sockaddr_storage mProxyServerAddressTor;
     struct sockaddr_storage mProxyServerAddressI2P;
