@@ -774,6 +774,10 @@ bool ftController::completeFile(const RsFileHash& hash)
 				fc->mState = ftFileControl::ERROR_COMPLETION;
 		}
 
+		if(fc->mState == ftFileControl::ERROR_COMPLETION)
+			RsErr() << "Download of \"" << fc->mName << "\" is complete but the file could not be moved to \""
+			        << destination_file_name << "\": it is still at \"" << fc->mCurrentPath << "\"" << std::endl;
+
 		/* for extralist additions */
         path    = destination_file_name;
 		name    = fc->mName;
@@ -1223,6 +1227,15 @@ bool ftController::FileRequest(
 		/* add to ClientModule */
 		mDataplex->addTransferModule(tm, fc);
 		mDownloads[hash] = ftfc;
+
+		// A completed download of the same file that could not be moved to
+		// its destination is replaced by this new download.
+		auto cit = mCompleted.find(hash);
+		if(cit != mCompleted.end())
+		{
+			delete cit->second;
+			mCompleted.erase(cit);
+		}
 	}
 
     IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_NOW); /* completed transfer -> save */
@@ -1290,6 +1303,30 @@ bool ftController::getChunkStrategy(const RsFileHash& hash, FileChunksInfo::Chun
 bool 	ftController::FileCancel(const RsFileHash& hash)
 {
     mFtServer->activateTunnels(hash,TransferRequestFlags(0),false);
+
+	// A download whose final move failed waits among the completed ones, its
+	// file still in the partials folder: cancelling it drops it and deletes
+	// that file, as for a running download.
+	bool failedDropped = false;
+	{
+		RS_STACK_MUTEX(ctrlMutex);
+
+		auto cit = mCompleted.find(hash);
+		if(cit != mCompleted.end() && cit->second->mState == ftFileControl::ERROR_COMPLETION)
+		{
+			if(remove(cit->second->mCurrentPath.c_str()) != 0)
+				RsWarn() << "Cancel of \"" << cit->second->mName << "\": could not delete \"" << cit->second->mCurrentPath << "\"" << std::endl;
+
+			delete cit->second;
+			mCompleted.erase(cit);
+			failedDropped = true;
+		}
+	}
+	if(failedDropped)
+	{
+		IndicateConfigChanged();
+		return true;
+	}
 
 #ifdef CONTROL_DEBUG
 	std::cerr << "ftController::FileCancel" << std::endl;
@@ -1723,6 +1760,11 @@ bool 	ftController::FileDetails(const RsFileHash &hash, FileInfo &info)
 
 	if((!completed) && it->second->mTransfer->isCheckingHash())
 		info.downloadStatus = FT_STATE_CHECKING_HASH ;
+
+	// All the data was received, but the file could not be moved to its
+	// destination: it is still in the partials directory.
+	if(completed && it->second->mState == ftFileControl::ERROR_COMPLETION)
+		info.downloadStatus = FT_STATE_FAILED ;
 
 	info.tfRate = totalRate;
 	info.size = (it->second)->mSize;
