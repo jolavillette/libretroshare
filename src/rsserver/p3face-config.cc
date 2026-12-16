@@ -151,6 +151,9 @@ void RsServer::rsGlobalShutDown()
 		// kill all registered service threads
 		for(RsTickingThread* service: mRegisteredServiceThreads)
 			service->fullstop();
+
+		// The next start registers its own threads.
+		mRegisteredServiceThreads.clear();
 	}
 
 	fullstop();
@@ -169,6 +172,15 @@ void RsServer::rsGlobalShutDown()
 
     for(auto db:mRegisteredDataServices)
         delete db;
+
+    // The next start registers its own databases.
+    mRegisteredDataServices.clear();
+
+	// The configurations it holds belong to the services stopped and deleted
+	// above: nothing can be saved through it any more. The next start makes
+	// its own; until then configManager() answers that there is none.
+	delete mConfigMgr;
+	mConfigMgr = nullptr;
 
 	mShutdownCallback(0);
 }
