@@ -385,6 +385,9 @@ int	pqissllistenbase::acceptconnection()
 #endif
 /********************************** WINDOWS/UNIX SPECIFIC PART ******************/
 
+	// Not fatal: without it the link only runs with Nagle, as it always did.
+	unix_tcp_nodelay(fd);
+
     std::cerr << "(II) Checking incoming connection address: " << sockaddr_storage_iptostring(remote_addr) ;
         uint32_t check_result = RSBANLIST_CHECK_RESULT_UNKNOWN;
         uint32_t ban_reason = RSBANLIST_REASON_UNKNOWN;
