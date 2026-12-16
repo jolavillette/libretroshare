@@ -171,6 +171,17 @@ bool 		getWideFileHash(std::wstring filepath,                RsFileHash &hash, u
 
 FILE		*rs_fopen(const char* filename, const char* mode);
 
+#ifdef WINDOWS_SYS
+/**
+ * @brief Converts a UTF-8 path to the UTF-16 path given to the Windows file functions. An absolute path (drive letter or
+ *        \\server\share) of 248 characters or more is completed with GetFullPathNameW and written in its \\?\ form
+ *        (\\?\UNC\ for \\server\share), which the Windows file functions accept beyond MAX_PATH. Shorter paths,
+ *        relative paths and paths already in that form are only converted.
+ * @return false when the path is not valid UTF-8.
+ */
+bool		convertToWindowsPath(const std::string& path, std::wstring& wpath);
+#endif
+
 std::string convertPathToUnix(std::string path);
 bool        isDirectorySeparator(const char &c);
 

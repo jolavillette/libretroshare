@@ -300,12 +300,61 @@ int	RsDirUtil::breakupDirList(const std::string& path,
 	return 1;
 }
 
+#ifdef WINDOWS_SYS
+bool RsDirUtil::convertToWindowsPath(const std::string& path, std::wstring& wpath)
+{
+	if(!librs::util::ConvertUtf8ToUtf16(path, wpath))
+		return false;
+
+	/* The Windows file functions refuse a path of MAX_PATH (260) characters or
+	 * more, CreateDirectoryW one of 248 or more, unless the path starts with
+	 * \\?\. The system does not normalise such a path: it is made from the full
+	 * path computed by GetFullPathNameW, which has backslashes only and no "."
+	 * or ".." parts. */
+	static const size_t LEGACY_MAX_PATH = 248;
+
+	if(wpath.size() < LEGACY_MAX_PATH)
+		return true;
+
+	auto isSeparator = [](wchar_t c) { return c == L'\\' || c == L'/'; };
+
+	// already \\?\ or \\.\ (device path)
+	if( isSeparator(wpath[0]) && isSeparator(wpath[1]) &&
+	        (wpath[2] == L'?' || wpath[2] == L'.') && isSeparator(wpath[3]) )
+		return true;
+
+	bool drivePath = ( (wpath[0] >= L'A' && wpath[0] <= L'Z') || (wpath[0] >= L'a' && wpath[0] <= L'z') ) &&
+	        wpath[1] == L':' && isSeparator(wpath[2]);
+	bool uncPath = isSeparator(wpath[0]) && isSeparator(wpath[1]);
+
+	if(!drivePath && !uncPath)
+		return true;	// relative path, or relative to the current directory of a drive
+
+	DWORD size = GetFullPathNameW(wpath.c_str(), 0, NULL, NULL);	// includes the terminating null
+	if(size == 0)
+		return true;
+
+	std::wstring fullPath(size, L'\0');
+	DWORD length = GetFullPathNameW(wpath.c_str(), size, &fullPath[0], NULL);
+	if(length == 0 || length >= size)
+		return true;
+	fullPath.resize(length);
+
+	if(fullPath.size() > 2 && fullPath[0] == L'\\' && fullPath[1] == L'\\')
+		wpath = L"\\\\?\\UNC\\" + fullPath.substr(2);
+	else
+		wpath = L"\\\\?\\" + fullPath;
+
+	return true;
+}
+#endif
+
 /**** Copied and Tweaked from ftcontroller ***/
 bool RsDirUtil::fileExists(const std::string& filename)
 {
 #ifdef WINDOWS_SYS
 	std::wstring wfilename;
-	librs::util::ConvertUtf8ToUtf16(filename, wfilename);
+	convertToWindowsPath(filename, wfilename);
 	return ( _waccess( wfilename.c_str(), F_OK ) != -1 );
 #else
 	return ( access( filename.c_str(), F_OK ) != -1 );
@@ -366,7 +415,7 @@ bool RsDirUtil::removeFile(const std::string& filename)
 
 #ifdef WINDOWS_SYS
 	std::wstring filenameW;
-	librs::util::ConvertUtf8ToUtf16(filename,filenameW);
+	convertToWindowsPath(filename,filenameW);
 
 	if(0 != DeleteFileW(filenameW.c_str()))
 #else
@@ -386,8 +435,8 @@ bool RsDirUtil::copyFile(const std::string& source,const std::string& dest)
 #ifdef WINDOWS_SYS
         std::wstring sourceW;
         std::wstring destW;
-        librs::util::ConvertUtf8ToUtf16(source,sourceW);
-        librs::util::ConvertUtf8ToUtf16(dest,destW);
+        convertToWindowsPath(source,sourceW);
+        convertToWindowsPath(dest,destW);
 
         return (CopyFileW(sourceW.c_str(), destW.c_str(), FALSE) != 0);
 
@@ -450,7 +499,7 @@ bool	RsDirUtil::checkFile(const std::string& filename,uint64_t& file_size,bool d
 	mode_t st_mode;
 #ifdef WINDOWS_SYS
 	std::wstring wfilename;
-	librs::util::ConvertUtf8ToUtf16(filename, wfilename);
+	convertToWindowsPath(filename, wfilename);
 	struct _stat buf;
 	val = _wstat(wfilename.c_str(), &buf);
 	st_mode = buf.st_mode;
@@ -498,7 +547,7 @@ rstime_t RsDirUtil::lastWriteTime(
 #ifdef WINDOWS_SYS
 	struct _stati64 buf;
 	std::wstring wPath;
-	librs::util::ConvertUtf8ToUtf16(path, wPath);
+	convertToWindowsPath(path, wPath);
 	if ( 0 == _wstati64(wPath.c_str(), &buf))
 #else
 	struct stat64 buf;
@@ -530,7 +579,7 @@ bool RsDirUtil::checkDirectory(const std::string& dir)
 	// current working directory on drive C, not the root of the drive.
 	if (fixed.size() == 2 && fixed[1] == ':' && isalpha(fixed[0]))
 		fixed += '\\';
-	librs::util::ConvertUtf8ToUtf16(fixed, wdir);
+	convertToWindowsPath(fixed, wdir);
 	struct _stat buf;
 	val = _wstat(wdir.c_str(), &buf);
 	st_mode = buf.st_mode;
@@ -566,9 +615,10 @@ bool RsDirUtil::checkCreateDirectory(const std::string& dir)
 
 #ifdef WINDOWS_SYS
 	std::wstring wdir;
-	librs::util::ConvertUtf8ToUtf16(dir, wdir);
-	_WDIR *direc = _wopendir(wdir.c_str());
-	if (!direc)
+	convertToWindowsPath(dir, wdir);
+	// not _wopendir(), which works on paths of less than MAX_PATH characters only
+	DWORD attributes = GetFileAttributesW(wdir.c_str());
+	if (attributes == INVALID_FILE_ATTRIBUTES || !(attributes & FILE_ATTRIBUTE_DIRECTORY))
 #else
 	DIR *direc = opendir(dir.c_str());
 	if (!direc)
@@ -579,7 +629,7 @@ bool RsDirUtil::checkCreateDirectory(const std::string& dir)
 #ifndef WINDOWS_SYS // UNIX
 		if (-1 == mkdir(dir.c_str(), 0777))
 #else // WIN
-		if (-1 == _wmkdir(wdir.c_str()))
+		if (!CreateDirectoryW(wdir.c_str(), NULL))
 #endif
 /******************************** WINDOWS/UNIX SPECIFIC PART ******************/
 
@@ -604,9 +654,7 @@ bool RsDirUtil::checkCreateDirectory(const std::string& dir)
 	std::cerr <<std::endl<< "\tDir Exists:" <<dir<<std::endl;
 #endif
 
-#ifdef WINDOWS_SYS
-	_wclosedir(direc);
-#else
+#ifndef WINDOWS_SYS
 	closedir(direc) ;
 #endif
 
@@ -799,9 +847,9 @@ bool RsDirUtil::renameFile(const std::string& from, const std::string& to)
 
 #ifdef WINDOWS_SYS
 	std::wstring f;
-	librs::util::ConvertUtf8ToUtf16(from, f);
+	convertToWindowsPath(from, f);
 	std::wstring t;
-	librs::util::ConvertUtf8ToUtf16(to, t);
+	convertToWindowsPath(to, t);
 
 	while (!MoveFileEx(f.c_str(), t.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
 #else
@@ -893,7 +941,7 @@ FILE *RsDirUtil::rs_fopen(const char* filename, const char* mode)
 {
 #ifdef WINDOWS_SYS
 	std::wstring wfilename;
-	librs::util::ConvertUtf8ToUtf16(filename, wfilename);
+	convertToWindowsPath(filename, wfilename);
 	std::wstring wmode;
 	librs::util::ConvertUtf8ToUtf16(mode, wmode);
 
