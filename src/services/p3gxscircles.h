@@ -304,6 +304,12 @@ public:
 	virtual bool requestCircleMembership(const RsGxsId &own_gxsid, const RsGxsCircleId& circle_id) override;
 	virtual bool cancelCircleMembership(const RsGxsId &own_gxsid, const RsGxsCircleId& circle_id) override;
 
+	/// @see RsGxsCircles
+	std::error_condition requestSynchronization() override;
+
+	/// @see RsGxsCircles
+	std::error_condition resetSynchronization() override;
+
 	/**********************************************/
 
 	// needed for background processing.
