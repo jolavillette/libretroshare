@@ -92,6 +92,13 @@ struct RsItem : RsMemoryManagement::SmallObject, RsSerializable
 	inline uint8_t priority_level() const { return _priority_level ;}
 	inline void setPriorityLevel(uint8_t l) { _priority_level = l ;}
 
+	/** Items that are ours end to end (the data of a turtle tunnel we are an
+	 * end of, our own search requests and results): the congestion filter of
+	 * pqiQoSstreamer keeps them whatever their priority, it drops only what we
+	 * relay for other nodes. Not serialised. */
+	inline bool keptWhenCongested() const { return _kept_when_congested; }
+	inline void setKeptWhenCongested(bool k) { _kept_when_congested = k; }
+
 #ifdef RS_DEAD_CODE
 	/*
 	 * TODO: This default implementation should be removed and childs structs
@@ -111,6 +118,7 @@ protected:
 	uint32_t type;
 	RsPeerId peerId;
 	RsItemPriority _priority_level;
+	bool _kept_when_congested = false;
 };
 
 /// TODO: Do this make sense with the new serialization system?
