@@ -169,6 +169,16 @@ public class RetroShareServiceAndroid extends Service
             return Service.START_REDELIVER_INTENT;
         }
 
+        /* Debug probe, util/rssocketcensus.cc: a debuggable APK logs its
+         * sockets with the MobileLink traffic log, a release APK does not. */
+        if( (getApplicationInfo().flags &
+             android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0 )
+        {
+            try { android.system.Os.setenv("RS_SOCKET_CENSUS", "1", false); }
+            catch(android.system.ErrnoException e)
+            { Log.w(TAG, "RS_SOCKET_CENSUS not set: " + e); }
+        }
+
         int jsonApiPort = DEFAULT_JSON_API_PORT;
         String jsonApiBindAddress = DEFAULT_JSON_API_BINDING_ADDRESS;
 
