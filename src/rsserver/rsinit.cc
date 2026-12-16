@@ -1386,6 +1386,13 @@ int RsServer::StartupRetroShare()
 	 * a phone. The databases are opened in parallel, one thread each, while
 	 * the rest is set up; each service below takes its own. */
 	const std::string gxsDbDir = currGxsDir + "/";
+	/* sqlite3_initialize() marks SQLite initialised and releases its mutex
+	 * before it runs SQLCipher's own set-up (SQLITE_EXTRA_INIT): a database
+	 * keyed by another thread in between fails with "sqlcipher not
+	 * initialized" and its service starts without it. Initialised here, once,
+	 * before the threads start. */
+	if(sqlite3_initialize() != SQLITE_OK)
+		RsErr() << "SQLite initialisation failed" << std::endl;
 	auto openGxsDb = [&gxsDbDir](const char* dbName, RsServiceType serviceType)
 	{
 		return std::async( std::launch::async,
