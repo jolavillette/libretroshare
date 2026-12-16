@@ -115,7 +115,8 @@ class TurtleTrafficStatisticsInfo : public RsSerializable
 	public:
 		TurtleTrafficStatisticsInfo()
 		    : unknown_updn_Bps(0.0f), data_up_Bps(0.0f), data_dn_Bps(0.0f),
-		      tr_up_Bps(0.0f), tr_dn_Bps(0.0f), total_up_Bps(0.0f), total_dn_Bps(0.0f) {}
+		      tr_up_Bps(0.0f), tr_dn_Bps(0.0f), total_up_Bps(0.0f), total_dn_Bps(0.0f),
+		      tr_relay_budget(0.0f), tr_received(0.0f), tr_relayed_fraction(1.0f) {}
 
 		float unknown_updn_Bps ;	// unknown data transit bitrate (in Bytes per sec.)
 		float data_up_Bps ;			// upload (in Bytes per sec.)
@@ -126,6 +127,10 @@ class TurtleTrafficStatisticsInfo : public RsSerializable
 		float total_dn_Bps ;			// turtle network management bitrate (in Bytes per sec.)
 
 		std::vector<float> forward_probabilities ;	// probability to forward a TR as a function of depth.
+
+		float tr_relay_budget ;		// tunnel requests of other nodes that may be relayed per second: the limit per friend times the friends that get them
+		float tr_received ;			// tunnel requests of other nodes that came in to be relayed, per second
+		float tr_relayed_fraction ;	// share of them that is relayed, in [0,1]
 
 		/// @see RsSerializable::serial_process
 		void serial_process( RsGenericSerializer::SerializeJob j,
@@ -139,6 +144,9 @@ class TurtleTrafficStatisticsInfo : public RsSerializable
 			RS_SERIAL_PROCESS(total_up_Bps);
 			RS_SERIAL_PROCESS(total_dn_Bps);
 			RS_SERIAL_PROCESS(forward_probabilities);
+			RS_SERIAL_PROCESS(tr_relay_budget);
+			RS_SERIAL_PROCESS(tr_received);
+			RS_SERIAL_PROCESS(tr_relayed_fraction);
 		}
 };
 
@@ -224,16 +232,18 @@ public:
 		virtual bool isTurtlePeer(const RsPeerId& peer_id) const = 0 ;
 
 		/**
-		 * @brief Set max tunnel request forward rate
+		 * @brief Set how many tunnel requests of other nodes are relayed to
+		 * each friend per second. The requests of this node are not limited.
 		 * @jsonapi{development}
-		 * @param[in] max_tr_up_rate max rate
+		 * @param[in] max_tr_up_rate max rate per friend
 		 */
 		virtual void setMaxTRForwardRate(int max_tr_up_rate) = 0 ;
 
 		/**
-		 * @brief Get max tunnel request forward rate
+		 * @brief Get how many tunnel requests of other nodes are relayed to
+		 * each friend per second
 		 * @jsonapi{development}
-		 * @return max TR forward rate
+		 * @return max TR forward rate per friend
 		 */
         virtual int  getMaxTRForwardRate() const = 0 ;
 
