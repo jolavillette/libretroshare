@@ -164,4 +164,11 @@ private:
 
     RsGxsTunnelService *mGxsTunnels ;
     RsMutex mDistantChatMtx ;
+
+    // Chats this node started (initiateDistantChatConnexion) and has not
+    // closed: the only ones accepted without the permission check.
+    std::set<DistantChatPeerId> mStartedChats ;
+
+    // Last refusal sent on a tunnel this node opened, see acceptDataFromPeer()
+    std::map<DistantChatPeerId,rstime_t> mClientSideRefusals ;
 };
