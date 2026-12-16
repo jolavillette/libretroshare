@@ -135,6 +135,24 @@ public:
 	virtual bool getQuiet() = 0;
 
 	/**
+	 * @brief Set whether the homes go on waking the phone up for new messages
+	 *  in its forums, channels and boards while it is in background. Off by
+	 *  default: in background the phone then learns of them when the app is
+	 *  opened again. Not saved: the app sets it at each login.
+	 * @jsonapi{development}
+	 * @param[in] on true to be woken up in background too
+	 */
+	virtual void setGxsPushInBackground(bool on) = 0;
+
+	/**
+	 * @brief Whether the homes wake the phone up for new GXS messages while it
+	 *  is in background
+	 * @jsonapi{development}
+	 * @return true when they do
+	 */
+	virtual bool getGxsPushInBackground() = 0;
+
+	/**
 	 * @brief Set how often the phone sends a keep-alive while in background,
 	 *  so that the network address translators on the way keep its connection
 	 *  open. The phone's alarm calls keepAliveNow() at that interval. Saved.

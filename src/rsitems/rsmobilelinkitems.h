@@ -46,6 +46,7 @@ const uint8_t RS_PKT_SUBTYPE_MOBILE_LINK_HELD_END = 0x07;
 const uint8_t RS_PKT_SUBTYPE_MOBILE_LINK_HELD_ACK = 0x08;
 const uint8_t RS_PKT_SUBTYPE_MOBILE_LINK_FILES = 0x09;
 const uint8_t RS_PKT_SUBTYPE_MOBILE_LINK_GXS_PUSH = 0x0A;
+const uint8_t RS_PKT_SUBTYPE_MOBILE_LINK_GXS_PUSH_QUIET = 0x0B;
 
 class RsMobileLinkItem: public RsItem
 {
@@ -245,6 +246,23 @@ public:
 	{ RS_SERIAL_PROCESS(mOn); }
 
 	bool mOn = true;
+};
+
+/// Phone to home, sent with each STATE and when the setting changes: whether
+/// the home goes on waking the phone up for new GXS messages while the phone
+/// is in background. A home that does not know this item drops it and stops
+/// at the background as before.
+class RsMobileLinkGxsPushQuietItem: public RsMobileLinkItem
+{
+public:
+	RsMobileLinkGxsPushQuietItem():
+	    RsMobileLinkItem(RS_PKT_SUBTYPE_MOBILE_LINK_GXS_PUSH_QUIET) {}
+
+	void serial_process( RsGenericSerializer::SerializeJob j,
+	                     RsGenericSerializer::SerializeContext& ctx ) override
+	{ RS_SERIAL_PROCESS(mOn); }
+
+	bool mOn = false;
 };
 
 class RsMobileLinkSerialiser: public RsServiceSerializer
