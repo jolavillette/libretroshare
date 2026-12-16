@@ -740,7 +740,8 @@ bool p3ChatService::sendChat(ChatId destination, std::string msg)
 			privateOutgoingMap.insert(outMP::value_type(tId, ci));
 		}
 
-		IndicateConfigChanged();
+		// Saved within a minute: the line must still be sent if this node stops without a clean exit.
+		IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_OFTEN);
 		return false;
 	}
 
@@ -1879,11 +1880,27 @@ bool p3ChatService::loadList(std::list<RsItem*>& load)
                 _custom_status_string = mitem->status_string;
                 item_handled = true;
             }
+            // A line waiting for an offline friend, with that friend's id
+            RsPrivateChatMsgConfigItem* pci = dynamic_cast<RsPrivateChatMsgConfigItem *>(item);
+            if(pci) {
+                RsChatMsgItem* ci = new RsChatMsgItem();
+                pci->get(ci);
+                if(ci->PeerId().isNull())
+                    delete ci;
+                else
+                {
+                    RS_STACK_MUTEX(mChatMtx);
+                    privateOutgoingMap.insert(outMP::value_type(RSRandom::random_u64(), ci));
+                }
+                item_handled = true;
+            }
+            // The former list of waiting lines does not keep the friend's id (RsChatMsgItem does not serialise
+            // it): those lines can not be sent to anyone.
             PrivateOugoingMapItem* om = dynamic_cast<PrivateOugoingMapItem *>(item);
             if(om) {
-                RS_STACK_MUTEX(mChatMtx);
-                for( auto& pair : om->store )
-                    privateOutgoingMap.insert(outMP::value_type(pair.first, new RsChatMsgItem(pair.second)));
+                if(!om->store.empty())
+                    RsWarn() << "p3ChatService::loadList(): " << om->store.size()
+                             << " chat lines saved without their friend's id are dropped";
                 item_handled = true;
             }
         }
@@ -1938,10 +1955,13 @@ bool p3ChatService::saveList(bool& cleanup, std::list<RsItem*>& list)
 
     /* 3. Status and messages */
     list.push_back(locked_makeOwnCustomStateStringItem());
-    PrivateOugoingMapItem* om = new PrivateOugoingMapItem;
+    // The lines waiting for an offline friend, each with that friend's id
     for( auto& pair : privateOutgoingMap )
-        om->store.insert(std::map<uint64_t, RsChatMsgItem>::value_type(pair.first, *pair.second));
-    list.push_back(om);
+    {
+        RsPrivateChatMsgConfigItem* pci = new RsPrivateChatMsgConfigItem();
+        pci->set(pair.second, pair.second->PeerId(), 0);
+        list.push_back(pci);
+    }
 
     /* 4. Parent Relays */
     DistributedChatService::addToSaveList(list);
@@ -2009,7 +2029,7 @@ void p3ChatService::statusChange(const std::list<pqiServicePeer> &plist)
 			}
 
 			if (changed)
-				IndicateConfigChanged();
+				IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_OFTEN);
 
 			/* AVATAR Handshake on connection */
 			if(_own_avatar != nullptr && _own_avatar->_image_size > 0)
