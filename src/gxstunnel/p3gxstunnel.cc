@@ -367,8 +367,12 @@ void p3GxsTunnelService::handleIncomingItem(const RsGxsTunnelId& tunnel_id,RsGxs
     delete item ;
 }
 
-void p3GxsTunnelService::handleRecvTunnelDataAckItem(const RsGxsTunnelId &/*id*/,RsGxsTunnelDataAckItem *item)
+void p3GxsTunnelService::handleRecvTunnelDataAckItem(const RsGxsTunnelId &id,RsGxsTunnelDataAckItem *item)
 {
+    RsGxsTunnelDataItem *acked_item = NULL ;
+    RsGxsTunnelClientService *service = NULL ;
+
+    {
     RS_STACK_MUTEX(mGxsTunnelMtx); /********** STACK LOCKED MTX ******/
     
 #ifdef DEBUG_GXS_TUNNEL    
@@ -386,8 +390,21 @@ void p3GxsTunnelService::handleRecvTunnelDataAckItem(const RsGxsTunnelId &/*id*/
         return ;
     }
     
-    delete it->second.data_item ;
+    acked_item = it->second.data_item ;
     pendingGxsTunnelDataItems.erase(it) ;
+
+    std::map<uint32_t,RsGxsTunnelClientService *>::const_iterator sit = mRegisteredServices.find(acked_item->service_id) ;
+
+    if(sit != mRegisteredServices.end())
+        service = sit->second ;
+    }
+
+    // Off the mutex, like the other client notifications: the service may call the tunnel service back.
+
+    if(service != NULL)
+        service->notifyDataDelivered(id,acked_item->data,acked_item->data_size) ;
+
+    delete acked_item ;
 }
 
 void p3GxsTunnelService::handleRecvTunnelDataItem(const RsGxsTunnelId& tunnel_id,RsGxsTunnelDataItem *item) 
