@@ -761,6 +761,12 @@ private:
     ClientGrpMap mClientGrpUpdateMap;
     GrpConfigMap mServerGrpConfigMap;
 
+    /// For each peer and group, the time stamp of the oldest message list
+    /// from that peer whose messages were asked for and have not arrived yet.
+    /// The messages come with the peer's time stamp of the moment it sends
+    /// them, which can already cover messages written after the list.
+    std::map<RsPeerId, std::map<RsGxsGroupId, uint32_t> > mPendingMsgListTS;
+
     RsGxsServerGrpUpdate mGrpServerUpdate;
     RsServiceInfo mServiceInfo;
     
