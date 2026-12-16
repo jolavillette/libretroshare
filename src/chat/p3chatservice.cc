@@ -1292,6 +1292,7 @@ void p3ChatService::initChatMessage(RsChatMsgItem *c, ChatMessage &m)
     if(lobbyItem != NULL)
     {
         m.lobby_peer_gxs_id = lobbyItem->signature.keyId ;
+        m.peer_alternate_nickname = lobbyItem->nick ;	// the name given by the sender, shown while its identity is not known yet
         m.chat_id = ChatId(lobbyItem->lobby_id);
         return;
     }
