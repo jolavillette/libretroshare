@@ -47,7 +47,7 @@
 static const rstime_t UPLOAD_CHUNK_MAPS_TIME = 20 ;	// time to ask for a new chunkmap from uploaders in seconds.
 
 ftFileProvider::ftFileProvider(const std::string& path, uint64_t size, const RsFileHash& hash)
-	: mSize(size), hash(hash), file_name(path), fd(NULL), ftcMutex("ftFileProvider"), mReadMtx("ftFileProvider read")
+	: mSize(size), hash(hash), file_name(path), fd(NULL), ftcMutex("ftFileProvider"), mFileMtx("ftFileProvider file")
 {
 	RsStackMutex stack(ftcMutex); /********** STACK LOCKED MTX ******/
 
@@ -58,8 +58,8 @@ ftFileProvider::ftFileProvider(const std::string& path, uint64_t size, const RsF
 
 ftFileProvider::~ftFileProvider()
 {
-	RS_STACK_MUTEX(mReadMtx); // no read in progress on fd
 	RsStackMutex stack(ftcMutex); /********** STACK LOCKED MTX ******/
+	RS_STACK_MUTEX(mFileMtx); // no read or write in progress on fd
 #ifdef DEBUG_FT_FILE_PROVIDER
 	std::cout << "ftFileProvider::~ftFileProvider(): Destroying file provider for " << hash << std::endl ;
 #endif
@@ -74,7 +74,7 @@ ftFileProvider::~ftFileProvider()
 
 bool	ftFileProvider::fileOk()
 {
-	RsStackMutex stack(ftcMutex); /********** STACK LOCKED MTX ******/
+	RS_STACK_MUTEX(mFileMtx);
 	return (fd != NULL);
 }
 
@@ -166,64 +166,41 @@ void ftFileProvider::getAvailabilityMap(CompressedChunkMap& cmap)
 
 bool ftFileProvider::getFileData(const RsPeerId& peer_id,uint64_t offset, uint32_t &chunk_size, void *data, bool /*allow_unverified*/)
 {
-	/* dodgey checking outside of mutex...
-	 * much check again inside FileAttrs().
-	 */
-	if (fd == NULL)
-		if (!initializeFileAttrs())
-			return false;
-
-	/* The disk read of a plain provider is done without ftcMutex: on a slow or
+	/* The disk read is done under mFileMtx only, without ftcMutex: on a slow or
 	 * busy disk it lasts seconds, and FileDetails(), purgeOldPeers() and the
 	 * chunk map calls, which the GUI and the main loop reach through
-	 * ftDataMultiplex, must not wait for it. A file that is also written
-	 * through fd (ftFileCreator) keeps its reads under ftcMutex. */
+	 * ftDataMultiplex and the transfer modules, must not wait for it. This
+	 * holds for a file being downloaded too (ftFileCreator), whose writes are
+	 * done under mFileMtx as well. mSize does not change. */
 
-	const bool read_under_ftc_mutex = fileIsWrittenTo();
-	uint32_t data_size = 0;
-	FILE *read_fd = NULL;
-
+	if(offset >= mSize)
 	{
-		RsStackMutex stack(ftcMutex); /********** STACK LOCKED MTX ******/
+		std::cerr << "ftFileProvider::getFileData(): request (" << offset << ") exceeds file size (" << mSize << "! " << std::endl;
+		return false ;
+	}
 
-		if(offset >= mSize)
-		{
-			std::cerr << "ftFileProvider::getFileData(): request (" << offset << ") exceeds file size (" << mSize << "! " << std::endl;
-			return false ;
-		}
+	uint32_t data_size = chunk_size;
 
-		data_size = chunk_size;
+	if (offset + data_size > mSize)
+	{
+		data_size = mSize - offset;
+		chunk_size = mSize - offset;
+		std::cerr <<"Chunk Size greater than total file size, adjusting chunk size " << data_size << std::endl;
+	}
 
-		if (offset + data_size > mSize)
-		{
-			data_size = mSize - offset;
-			chunk_size = mSize - offset;
-			std::cerr <<"Chunk Size greater than total file size, adjusting chunk size " << data_size << std::endl;
-		}
-
-		if(data_size == 0 || data == NULL)
-		{
-			std::cerr << "No data to read, or NULL buffer used" << std::endl;
-			return false;
-		}
-
-		if(read_under_ftc_mutex)
-		{
-			if(!locked_readFile(fd, offset, data_size, data))
-				return false;
-
-			// This creates the peer info, and updates it (for GUI display).
-			uploading_peers[peer_id].updateStatus(offset,data_size,time(NULL)) ;
-			return true;
-		}
-
-		read_fd = fd; // set once by initializeFileAttrs(), closed by the destructor only
+	if(data_size == 0 || data == NULL)
+	{
+		std::cerr << "No data to read, or NULL buffer used" << std::endl;
+		return false;
 	}
 
 	{
-		RS_STACK_MUTEX(mReadMtx);
+		RS_STACK_MUTEX(mFileMtx);
 
-		if(!locked_readFile(read_fd, offset, data_size, data))
+		if (!initializeFileAttrs())
+			return false;
+
+		if(!locked_readFile(fd, offset, data_size, data))
 			return false;
 	}
 
@@ -248,8 +225,7 @@ bool ftFileProvider::getFileData(const RsPeerId& peer_id,uint64_t offset, uint32
 }
 
 /* Reads data_size bytes at offset into data, which the caller allocated and
- * frees. Called with the mutex that protects the position of the file held:
- * mReadMtx for a plain provider, ftcMutex for a file creator. */
+ * frees. Called with mFileMtx held. */
 bool ftFileProvider::locked_readFile(FILE *file, uint64_t offset, uint32_t data_size, void *data)
 {
 	if(file == NULL)
@@ -331,7 +307,6 @@ int ftFileProvider::initializeFileAttrs()
 	std::cerr << "ftFileProvider::initializeFileAttrs() Filename: " << file_name << std::endl;
 #endif
 
-	RsStackMutex stack(ftcMutex); /********** STACK LOCKED MTX ******/
 	if (fd)
 		return 1;
 
