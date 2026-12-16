@@ -94,6 +94,9 @@ list(APPEND RS_PUBLIC_HEADERS
 	retroshare/rsgxsifacetypes.h
 	retroshare/rstypes.h
 	retroshare/rsgxsforums.h
+	retroshare/rsmobilelink.h
+	retroshare/rsmobilepush.h
+	retroshare/rsdistantrooms.h
 	retroshare/rsevents.h
 	retroshare/rsfiles.h
 	retroshare/rsinit.h
@@ -141,6 +144,7 @@ if(RS_BITDHT)
 		dht/p3bitdht_peernet.cc
 		dht/p3bitdht_peers.cc
 		dht/p3bitdht_relay.cc
+		dht/p3bitdht_rscensus.cc
 	)
 
 	list(APPEND RS_IMPLEMENTATION_HEADERS
@@ -148,6 +152,7 @@ if(RS_BITDHT)
 		dht/p3bitdht_size.h
 		dht/p3bitdht.h
 		dht/stunaddrassist.h
+		dht/p3bitdht_rscensus.h
 	)
 endif(RS_BITDHT)
 
@@ -424,6 +429,9 @@ list(APPEND RS_SOURCES
 	rsitems/rsfiletransferitems.cc
 	rsitems/rsgxscommentitems.cc
 	rsitems/rsgxsforumitems.cc
+	rsitems/rsmobilelinkitems.cc
+	rsitems/rsmobilepushitems.cc
+	rsitems/rsdistantroomitems.cc
 	rsitems/rsgxsiditems.cc
 	rsitems/rsgxsrecognitems.cc
 	rsitems/rsgxsreputationitems.cc
@@ -458,6 +466,9 @@ list(APPEND RS_IMPLEMENTATION_HEADERS
 	rsitems/rsgxscircleitems.h
 	rsitems/rsgxscommentitems.h
 	rsitems/rsgxsforumitems.h
+	rsitems/rsmobilelinkitems.h
+	rsitems/rsmobilepushitems.h
+	rsitems/rsdistantroomitems.h
 	rsitems/rsgxsiditems.h
 	rsitems/rsgxsitems.h
 	rsitems/rsgxsrecognitems.h
@@ -570,6 +581,11 @@ list(APPEND RS_SOURCES
 	services/p3idservice.cc
 	services/p3gxschannels.cc
 	services/p3gxsforums.cc
+	services/p3mobilelink.cc
+	services/p3mobilepush.cc
+	services/distantroomrouter.cc
+	services/distantroomstate.cc
+	services/p3distantrooms.cc
 )
 
 list(APPEND RS_IMPLEMENTATION_HEADERS
@@ -580,6 +596,11 @@ list(APPEND RS_IMPLEMENTATION_HEADERS
 	services/p3gxscircles.h
 	services/p3gxscommon.h
 	services/p3gxsforums.h
+	services/p3mobilelink.h
+	services/p3mobilepush.h
+	services/distantroomrouter.h
+	services/distantroomstate.h
+	services/p3distantrooms.h
 	services/p3gxsreputation.h
 	services/p3heartbeat.h
 	services/p3idservice.h
@@ -608,6 +629,26 @@ if(RS_USE_CALENDAR)
 		services/p3gxscalendar.h
 	)
 endif(RS_USE_CALENDAR)
+
+# VOIP service (option RS_VOIP in the top-level CMakeLists.txt, which also adds
+# the RS_VOIP compile definition used in rsserver/rsinit.cc).
+if(RS_VOIP)
+	list(APPEND RS_SOURCES
+		rsitems/rsvoipitems.cc
+		services/p3voip.cc
+		services/voiptunnelbridge.cc
+	)
+
+	list(APPEND RS_IMPLEMENTATION_HEADERS
+		rsitems/rsvoipitems.h
+		services/p3voip.h
+		services/voiptunnelbridge.h
+	)
+
+	list(APPEND RS_PUBLIC_HEADERS
+		retroshare/rsvoip.h
+	)
+endif(RS_VOIP)
 
 if(RS_GXSWIKIPOS)
 	list(APPEND RS_SOURCES
@@ -716,10 +757,12 @@ endif(RS_BITDHT_STUNNER)
 list(APPEND RS_SOURCES
 	turtle/rsturtleitem.cc
 	turtle/p3turtle.cc
+	turtle/turtlejournal.cc
 )
 
 list(APPEND RS_IMPLEMENTATION_HEADERS
 	turtle/p3turtle.h
+	turtle/turtlejournal.h
 	turtle/rsturtleitem.h
 	turtle/turtleclientservice.h
 	turtle/turtlestatistics.h
@@ -809,26 +852,17 @@ list(APPEND RS_IMPLEMENTATION_HEADERS
 	util/stacktrace.h
 )
 
-if(RS_FORUM_DEEP_INDEX)
+if(RS_FORUM_CONTENT_SEARCH)
 	list(APPEND RS_SOURCES
-		deep_search/commonutils.cpp
-		deep_search/forumsindex.cpp
+		content_search/forumcontentindex.cpp
+		content_search/htmltext.cpp
 	)
 
 	list(APPEND RS_IMPLEMENTATION_HEADERS
-		deep_search/commonutils.hpp
-		deep_search/forumsindex.hpp
+		content_search/forumcontentindex.hpp
+		content_search/htmltext.hpp
 	)
-endif(RS_FORUM_DEEP_INDEX)
-
-
-#./deep_search/filesflacindexer.hpp
-#./deep_search/filesoggindexer.hpp
-#./deep_search/filestaglibindexer.hpp
-#./deep_search/filesindex.cpp
-#./deep_search/filesindex.hpp
-#./deep_search/channelsindex.cpp
-#./deep_search/channelsindex.hpp
+endif(RS_FORUM_CONTENT_SEARCH)
 
 list(APPEND RS_SOURCES
 	gossipdiscovery/gossipdiscoveryitems.cc
@@ -855,6 +889,11 @@ endif(RS_MINIUPNPC)
 #./rs_upnp/UPnPBase.cpp
 #./rs_upnp/upnphandler_libupnp.cc
 #./rs_upnp/upnptest.cc
+
+if(CMAKE_SYSTEM_NAME STREQUAL "iOS")
+	list(APPEND RS_SOURCES rs_ios/rsios.cpp)
+	list(APPEND RS_PUBLIC_HEADERS rs_ios/rsios.h)
+endif()
 
 if(RS_ANDROID)
 	list(APPEND RS_SOURCES
