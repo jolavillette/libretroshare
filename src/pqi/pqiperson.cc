@@ -583,6 +583,21 @@ void pqiperson::getRates(RsBwRates &rates)
 {
 	RS_STACK_MUTEX(mPersonMtx);
 
+	/* The totals count all the traffic with this friend since start, over
+	 * each of its connections (TCP, UDP, proxy: one streamer each), whether a
+	 * link is up now or not. Taken from the active link alone, they would be
+	 * 0 while the friend is offline: most of the time on a phone, whose one or
+	 * two friends come and go. */
+	uint64_t totalIn = 0;
+	uint64_t totalOut = 0;
+	for (const auto& kid : kids)
+	{
+		totalIn += kid.second->getTotalRead();
+		totalOut += kid.second->getTotalSent();
+	}
+	rates.mTotalIn = totalIn;
+	rates.mTotalOut = totalOut;
+
 	/* Check if the peer connection is established and active */
 	if ((!active) || (activepqi == NULL))
 	{
@@ -597,6 +612,10 @@ void pqiperson::getRates(RsBwRates &rates)
 
 	/* Debug to confirm the relay layer receives cumulative totals */
 	//RsDbg() << "BWSUM Relay [Person] Peer: " << PeerId() << " | In: " << rates.mTotalIn << " | Out: " << rates.mTotalOut;
+
+	/* The active streamer gave its own totals: back to the friend's. */
+	rates.mTotalIn = totalIn;
+	rates.mTotalOut = totalOut;
 }
 
 int pqiperson::gatherStatistics(std::list<RSTrafficClue>& out_lst,
