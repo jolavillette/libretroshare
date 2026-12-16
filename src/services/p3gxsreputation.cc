@@ -1088,7 +1088,17 @@ bool p3GxsReputation::setOwnOpinion(
     
 	// Switched to periodic save due to scale of data.
 	IndicateConfigChanged();		
-    
+
+	// The reputation is part of the identity's details: the pages that show this identity or its posts draw them
+	// again (a board page shows the posts of a banned author redacted).
+	if(rsEvents)
+	{
+		auto ev = std::make_shared<RsGxsIdentityEvent>();
+		ev->mIdentityEventCode = RsGxsIdentityEventCode::UPDATED_IDENTITY;
+		ev->mIdentityId = RsGxsGroupId(gxsid);
+		rsEvents->postEvent(ev);
+	}
+
 	return true;
 }
 
