@@ -20,6 +20,7 @@
  *                                                                             *
  *******************************************************************************/
 #include <stdexcept>
+#include <algorithm>
 #include <sstream>
 #include <iostream>
 #include <iomanip>
@@ -199,6 +200,11 @@ RNPPGPHandler::RNPPGPHandler(const std::string& pubring, const std::string& secr
 
         rnp_identifier_iterator_destroy(it);
     }
+
+    // The trust levels and last use times of the keys are read with the keyrings: the keys have them from the start,
+    // and the first sync does not take the file for a change on disk.
+    locked_readPrivateTrustDatabase() ;
+    _trustdb_last_update_time = time(NULL) ;
 
 #ifdef TODO
         const ops_keydata_t *keydata ;
@@ -463,6 +469,11 @@ RNPPGPHandler::~RNPPGPHandler()
 #ifdef DEBUG_PGPHANDLER
     RsErr() << "Freeing OpenPGPSDKHandler. Deleting keyrings." ;
 #endif
+
+    std::lock_guard<std::mutex> lock(mPreloadMtx);
+
+    if(mPreloadedPubring != nullptr)
+        rnp_ffi_destroy(mPreloadedPubring);
 }
 
 #ifdef TO_REMOVE
@@ -1239,7 +1250,15 @@ bool RNPPGPHandler::LoadCertificate(const unsigned char *data,uint32_t data_len,
 
     initCertificateInfo(key_handle) ;
 
-    _pubring_changed = true;
+    // What the import did to the keyring decides what is saved: a new key is added at the end of the
+    // keyring file, a key that was already there and did not change needs no save at all, and anything
+    // else (a key updated with new signatures, a status we do not know) saves the whole keyring.
+
+    if(resultstr.find("\"public\":\"new\"") != std::string::npos)
+        _new_public_keys.insert(id);
+    else if(resultstr.find("\"public\":\"unchanged\"") == std::string::npos)
+        _pubring_changed = true;
+
     return true;
 }
 
@@ -1761,11 +1780,322 @@ bool RNPPGPHandler::locked_writeKeyringToDisk(bool secret, const std::string& ke
         RsErr() << "failed to save keyring" ;
         return false;
     }
+    if(!secret)
+        _new_public_keys.clear();	// the file has every key now
+    return true;
+}
+
+bool RNPPGPHandler::locked_serialiseKeyring(bool secret, std::string& data)
+{
+    RNP_OUTPUT_STRUCT(keyring_output);
+
+    data.clear();
+
+    if (rnp_output_to_memory(&keyring_output, 0) != RNP_SUCCESS)
+    {
+        RsErr() << "failed to initialize keyring serialising structure" ;
+        return false;
+    }
+    if (rnp_save_keys(mRnpFfi, "GPG", keyring_output, secret?RNP_LOAD_SAVE_SECRET_KEYS:RNP_LOAD_SAVE_PUBLIC_KEYS) != RNP_SUCCESS)
+    {
+        RsErr() << "failed to serialise keyring" ;
+        return false;
+    }
+
+    uint8_t *buf = nullptr;
+    size_t size = 0;
+
+    // The buffer belongs to keyring_output, which is released when this function returns: copy it.
+    if (rnp_output_memory_get_buf(keyring_output, &buf, &size, false) != RNP_SUCCESS || buf == nullptr || size == 0)
+    {
+        RsErr() << "failed to get the serialised keyring" ;
+        return false;
+    }
+    data.assign((const char*)buf, size);
+
+    if(!secret)
+        _new_public_keys.clear();	// the caller writes every key
+    return true;
+}
+
+bool RNPPGPHandler::locked_serialiseNewKeys(std::string& data)
+{
+    data.clear();
+
+    if(_new_public_keys.empty())
+        return false;
+
+    std::set<RsPgpId> keys;
+    keys.swap(_new_public_keys);
+
+    // On any failure the whole keyring is saved at the next sync instead: no key is lost.
+
+    RNP_OUTPUT_STRUCT(keys_output);
+
+    if (rnp_output_to_memory(&keys_output, 0) != RNP_SUCCESS)
+    {
+        RsErr() << "failed to initialize new keys serialising structure" ;
+        _pubring_changed = true;
+        return false;
+    }
+
+    for(const RsPgpId& id : keys)
+    {
+        RNP_KEY_HANDLE_STRUCT(key_handle);
+
+        if(rnp_locate_key(mRnpFfi,"keyid",id.toStdString().c_str(),&key_handle) != RNP_SUCCESS || key_handle == nullptr)
+            continue;	// removed from the keyring since it was imported
+
+        // Not armoured: the same packets as rnp_save_keys() writes for this key.
+        if(rnp_key_export(key_handle, keys_output, RNP_KEY_EXPORT_PUBLIC | RNP_KEY_EXPORT_SUBKEYS) != RNP_SUCCESS)
+        {
+            RsErr() << "failed to serialise new key " << id ;
+            _pubring_changed = true;
+            return false;
+        }
+    }
+
+    uint8_t *buf = nullptr;
+    size_t size = 0;
+
+    if (rnp_output_memory_get_buf(keys_output, &buf, &size, false) != RNP_SUCCESS)
+    {
+        RsErr() << "failed to get the serialised new keys" ;
+        _pubring_changed = true;
+        return false;
+    }
+    if(buf == nullptr || size == 0)
+        return false;	// every new key was removed meanwhile
+
+    data.assign((const char*)buf, size);
+    return true;
+}
+
+// What a key is made of: its user ids and subkeys, and the signatures of the key, of each user id and of each
+// subkey, a signature known by its issuer, creation time and type. Sorted, so that two copies of a key compare
+// whatever the order of their packets.
+static bool rnpSignatureText(rnp_signature_handle_t sig, std::string& text)
+{
+    RNP_BUFFER_STRUCT(keyid);
+    RNP_BUFFER_STRUCT(type);
+    uint32_t creation = 0;
+
+    if(rnp_signature_get_keyid(sig,&keyid) != RNP_SUCCESS || rnp_signature_get_creation(sig,&creation) != RNP_SUCCESS
+            || rnp_signature_get_type(sig,&type) != RNP_SUCCESS)
+        return false;
+
+    text = std::string(keyid != nullptr ? keyid : "") + " " + std::to_string(creation) + " " + std::string(type != nullptr ? type : "");
+    return true;
+}
+
+static bool rnpKeySignatures(rnp_key_handle_t key, const std::string& prefix, std::vector<std::string>& content)
+{
+    size_t count = 0;
+    if(rnp_key_get_signature_count(key,&count) != RNP_SUCCESS)
+        return false;
+
+    for(size_t i=0;i<count;++i)
+    {
+        RNP_SIGNATURE_HANDLE_STRUCT(sig);
+        std::string text;
+
+        if(rnp_key_get_signature_at(key,i,&sig) != RNP_SUCCESS || !rnpSignatureText(sig,text))
+            return false;
+        content.push_back(prefix + "sig " + text);
+    }
+    return true;
+}
+
+static bool rnpKeyContent(rnp_key_handle_t key, std::vector<std::string>& content)
+{
+    content.clear();
+
+    if(!rnpKeySignatures(key,"key ",content))
+        return false;
+
+    size_t uids = 0;
+    if(rnp_key_get_uid_count(key,&uids) != RNP_SUCCESS)
+        return false;
+
+    for(size_t i=0;i<uids;++i)
+    {
+        RNP_BUFFER_STRUCT(uid_text);
+        RNP_UID_HANDLE_STRUCT(uid);
+        size_t count = 0;
+
+        if(rnp_key_get_uid_at(key,i,&uid_text) != RNP_SUCCESS || rnp_key_get_uid_handle_at(key,i,&uid) != RNP_SUCCESS
+                || rnp_uid_get_signature_count(uid,&count) != RNP_SUCCESS)
+            return false;
+
+        const std::string prefix = "uid " + std::string(uid_text != nullptr ? uid_text : "") + " ";
+        content.push_back(prefix);
+
+        for(size_t j=0;j<count;++j)
+        {
+            RNP_SIGNATURE_HANDLE_STRUCT(sig);
+            std::string text;
+
+            if(rnp_uid_get_signature_at(uid,j,&sig) != RNP_SUCCESS || !rnpSignatureText(sig,text))
+                return false;
+            content.push_back(prefix + "sig " + text);
+        }
+    }
+
+    size_t subkeys = 0;
+    if(rnp_key_get_subkey_count(key,&subkeys) != RNP_SUCCESS)
+        return false;
+
+    for(size_t i=0;i<subkeys;++i)
+    {
+        RNP_KEY_HANDLE_STRUCT(subkey);
+        RNP_BUFFER_STRUCT(fprint);
+
+        if(rnp_key_get_subkey_at(key,i,&subkey) != RNP_SUCCESS || rnp_key_get_fprint(subkey,&fprint) != RNP_SUCCESS)
+            return false;
+
+        const std::string prefix = "subkey " + std::string(fprint != nullptr ? fprint : "") + " ";
+        content.push_back(prefix);
+
+        if(!rnpKeySignatures(subkey,prefix,content))
+            return false;
+    }
+    std::sort(content.begin(),content.end());
+    return true;
+}
+
+void RNPPGPHandler::preloadPublicKeyring(const std::string& keyring_file, rstime_t file_time)
+{
+    // Written in the current second: it may be written again within the same second, which its modification
+    // time would not show. Read whole under the mutex.
+    if(file_time >= time(NULL))
+        return;
+
+    rnp_ffi_t ffi = nullptr;
+    FFI_CREATE(ffi);
+
+    if(ffi == nullptr)
+        return;
+
+    {
+        RNP_INPUT_STRUCT(input);
+
+        // The same flags as a reload under the mutex: the keys are parsed (their key material loaded) here.
+        if(rnp_input_from_path(&input,keyring_file.c_str()) != RNP_SUCCESS
+                || rnp_import_keys(ffi, input, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_PERMISSIVE, nullptr) != RNP_SUCCESS)
+        {
+            rnp_ffi_destroy(ffi);
+            return;	// read whole under the mutex
+        }
+    }
+
+    std::lock_guard<std::mutex> lock(mPreloadMtx);
+
+    if(mPreloadedPubring != nullptr)
+        rnp_ffi_destroy(mPreloadedPubring);
+
+    mPreloadedPubring = ffi;
+    mPreloadedPubringPath = keyring_file;
+    mPreloadedPubringTime = file_time;
+}
+
+bool RNPPGPHandler::locked_importPreloadedPubring(const std::string& keyring_file)
+{
+    rnp_ffi_t preloaded = nullptr;
+    rstime_t preloaded_time = 0;
+    {
+        std::lock_guard<std::mutex> lock(mPreloadMtx);
+
+        if(mPreloadedPubring == nullptr || mPreloadedPubringPath != keyring_file)
+            return false;
+
+        preloaded = mPreloadedPubring;
+        preloaded_time = mPreloadedPubringTime;
+        mPreloadedPubring = nullptr;
+    }
+    rnp_ffi_autodelete preloaded_destructor(preloaded);
+
+    // Written again since it was read: read the file whole.
+    rstime_t file_time = 0;
+    if(!fileModificationTime(keyring_file,file_time) || file_time > preloaded_time)
+        return false;
+
+    RNP_OUTPUT_STRUCT(output);
+    if(rnp_output_to_memory(&output,0) != RNP_SUCCESS)
+        return false;
+
+    rnp_identifier_iterator_t it = nullptr;
+    if(rnp_identifier_iterator_create(preloaded,&it,"fingerprint") != RNP_SUCCESS)
+        return false;
+
+    uint32_t new_keys = 0;
+    uint32_t changed_keys = 0;
+    bool ok = true;
+    const char *fingerprint = nullptr;
+
+    while(rnp_identifier_iterator_next(it,&fingerprint) == RNP_SUCCESS && fingerprint != nullptr)
+    {
+        RNP_KEY_HANDLE_STRUCT(key);
+        bool subkey = false;
+
+        if(rnp_locate_key(preloaded,"fingerprint",fingerprint,&key) != RNP_SUCCESS || key == nullptr
+                || rnp_key_is_sub(key,&subkey) != RNP_SUCCESS)
+        {
+            ok = false;
+            break;
+        }
+        if(subkey)
+            continue;	// exported with its primary key
+
+        RNP_KEY_HANDLE_STRUCT(current);
+        rnp_locate_key(mRnpFfi,"fingerprint",fingerprint,&current);
+
+        // Nothing on disk that the keyring does not have: keys and signatures added in memory and not
+        // saved yet make no difference.
+        std::vector<std::string> disk_content, current_content;
+
+        if(current != nullptr && rnpKeyContent(key,disk_content) && rnpKeyContent(current,current_content)
+                && std::includes(current_content.begin(),current_content.end(),disk_content.begin(),disk_content.end()))
+            continue;
+
+        if(rnp_key_export(key,output,RNP_KEY_EXPORT_PUBLIC | RNP_KEY_EXPORT_SUBKEYS) != RNP_SUCCESS)
+        {
+            ok = false;
+            break;
+        }
+        if(current == nullptr)
+            ++new_keys;
+        else
+            ++changed_keys;
+    }
+    rnp_identifier_iterator_destroy(it);
+
+    if(!ok)
+        return false;
+
+    if(new_keys + changed_keys == 0)
+        return true;
+
+    uint8_t *buf = nullptr;
+    size_t size = 0;
+    RNP_INPUT_STRUCT(input);
+    RNP_BUFFER_STRUCT(result);
+
+    if(rnp_output_memory_get_buf(output,&buf,&size,false) != RNP_SUCCESS
+            || rnp_input_from_memory(&input,buf,size,false) != RNP_SUCCESS
+            || rnp_import_keys(mRnpFfi, input, RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_PERMISSIVE, &result) != RNP_SUCCESS)
+        return false;
+
+    RsInfo() << "Public keyring changed on disk: " << new_keys << " new and " << changed_keys
+             << " changed keys imported (the file was read without the keyring mutex)" ;
     return true;
 }
 
 bool RNPPGPHandler::locked_updateKeyringFromDisk(bool secret, const std::string& keyring_file)
 {
+    // A copy of the file read and parsed without the mutex, when it is still the current file.
+    if(!secret && locked_importPreloadedPubring(keyring_file))
+        return true;
+
     RNP_INPUT_STRUCT(input);
 
     rnp_input_from_path(&input,keyring_file.c_str());
