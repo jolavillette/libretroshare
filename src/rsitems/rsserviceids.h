@@ -94,6 +94,9 @@ enum class RsServiceType : uint16_t
 	PLUGIN_QCHESS_ID           = 0x2002,
 	PLUGIN_FEEDREADER          = 0x2003,
 
+	/// Audio and video calls, the id the VOIP plugin used
+	VOIP                       = 0xa021,
+
 	/// GXS distant sync and search do not confuse with @see GXS_TUNNEL
 	GXS_DISTANT                = 0x2233,
 
