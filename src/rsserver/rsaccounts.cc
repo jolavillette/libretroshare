@@ -466,6 +466,20 @@ bool	RsAccountsDetail::storePreferredAccount()
 	std::string initfile = mBaseDirectory + "/";
 	initfile += kFilenamePreferredAccount;
 
+	// Called at every login: the file is rewritten only when the selected
+	// account changes, since a file being written when the machine stops
+	// can be found empty or full of zeros at the next start.
+	const std::string line = mPreferredId.toStdString() + "\n";
+	FILE *current = RsDirUtil::rs_fopen(initfile.c_str(), "r");
+	if (current != NULL)
+	{
+		char path[1024];
+		const bool unchanged = fgets(path, sizeof(path), current) != NULL && line == path;
+		fclose(current);
+		if (unchanged)
+			return true;
+	}
+
 	// open and read in the lines.
 	FILE *ifd = RsDirUtil::rs_fopen(initfile.c_str(), "w");
 
