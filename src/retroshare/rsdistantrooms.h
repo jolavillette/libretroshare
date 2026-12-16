@@ -35,10 +35,15 @@
  * Distant rooms: group conversations whose content only members read, carried
  * by GXS tunnels, so that friends who are not members may relay them.
  *
- * Version 0 is a hosted room. The node that creates the room conducts it under
- * a room identity made for it; every member keeps one GXS tunnel to that
- * identity and the conductor forwards each item to the other members, keeping
- * it for the members who are away.
+ * A hosted room (version 0) has a conductor: the node that creates the room
+ * conducts it under a room identity made for it; every member keeps one GXS
+ * tunnel to that identity and the conductor forwards each item to the other
+ * members, keeping it for the members who are away.
+ *
+ * A mesh room has none: each member keeps a few tunnels to other members (a
+ * ring in the order of the identities, plus chords) and passes every new item
+ * on; neighbours compare what they hold when a tunnel comes up and every HELLO
+ * period, and send each other what is missing.
  *
  * Every message and every change of the room (creation, invitation, join,
  * leave, role, expulsion, settings) is signed by its author, so that a member
@@ -73,6 +78,13 @@ enum class RsDistantRoomListVisibility : uint8_t
 	NOBODY = 2	/// only the owner sees it; members see the count
 };
 
+/// How the items of a room travel; fixed when the room is created.
+enum class RsDistantRoomRouting : uint8_t
+{
+	HOSTED = 0,	/// one conductor, one tunnel per member to it
+	MESH   = 1	/// no conductor, a few tunnels per member to other members
+};
+
 /** Room rules: data of the signed change log, checked by every member. */
 struct RsDistantRoomPolicy : RsSerializable
 {
@@ -85,6 +97,11 @@ struct RsDistantRoomPolicy : RsSerializable
 	uint32_t mRetentionSecs = 86400;
 	/// how long members keep the history on disk, in seconds; 0 = not kept
 	uint32_t mHistorySecs = 30*86400;
+	/// fixed at creation: a change of settings keeps the routing of the room
+	RsDistantRoomRouting mRouting = RsDistantRoomRouting::HOSTED;
+	/// mesh: rings in a shuffled order on top of the sorted one, each one up
+	/// to two more tunnels per member; 0 = the sorted ring only. Fixed at creation.
+	uint8_t mMeshChords = 1;
 
 	void serial_process( RsGenericSerializer::SerializeJob j,
 	                     RsGenericSerializer::SerializeContext& ctx ) override
@@ -94,6 +111,8 @@ struct RsDistantRoomPolicy : RsSerializable
 		RS_SERIAL_PROCESS(mListVisibility);
 		RS_SERIAL_PROCESS(mRetentionSecs);
 		RS_SERIAL_PROCESS(mHistorySecs);
+		RS_SERIAL_PROCESS(mRouting);
+		RS_SERIAL_PROCESS(mMeshChords);
 	}
 };
 
@@ -101,11 +120,14 @@ struct RsDistantRoomMember : RsSerializable
 {
 	RsGxsId mId;
 	RsDistantRoomRole mRole = RsDistantRoomRole::NONE;
-	/// conductor side: a tunnel to this member is up; member side: unknown
+	/// conductor, or mesh room: a tunnel to this member is up; hosted room, member side: unknown
 	bool mReachable = false;
 	/// nickname the member signed in its last change event, else the one of
 	/// the identity if this node knows it; empty if neither
 	std::string mName;
+	/// mesh room: the member announced itself lately (we always are); hosted
+	/// room: as mReachable
+	bool mOnline = false;
 
 	void serial_process( RsGenericSerializer::SerializeJob j,
 	                     RsGenericSerializer::SerializeContext& ctx ) override
@@ -114,6 +136,7 @@ struct RsDistantRoomMember : RsSerializable
 		RS_SERIAL_PROCESS(mRole);
 		RS_SERIAL_PROCESS(mReachable);
 		RS_SERIAL_PROCESS(mName);
+		RS_SERIAL_PROCESS(mOnline);
 	}
 };
 
@@ -129,12 +152,19 @@ struct RsDistantRoomInfo : RsSerializable
 	/// members this node may see under the policy (all of them on the conductor)
 	std::vector<RsDistantRoomMember> mMembers;
 	uint32_t mMemberCount = 0;
-	/// member side: the tunnel to the conductor is up
+	/// hosted room, member side: the tunnel to the conductor is up; mesh room:
+	/// at least one tunnel to another member is up
 	bool mConductorReachable = false;
 	/// member side: our identity was expelled; the room keeps its history until we leave it
 	bool mRemoved = false;
+	/// the owner closed the room: it keeps its history, read only, until we leave it
+	bool mClosed = false;
 	uint32_t mEventCount = 0;	/// length of the change log held here
 	uint32_t mMessageCount = 0;	/// messages held here
+	uint32_t mLinks = 0;		/// tunnels of this room that carry data now
+	/// mesh: members heard of lately (presence announces), us included; 0 if
+	/// we have heard of nobody, and then every member counts as online
+	uint32_t mPresent = 0;
 
 	void serial_process( RsGenericSerializer::SerializeJob j,
 	                     RsGenericSerializer::SerializeContext& ctx ) override
@@ -152,6 +182,9 @@ struct RsDistantRoomInfo : RsSerializable
 		RS_SERIAL_PROCESS(mRemoved);
 		RS_SERIAL_PROCESS(mEventCount);
 		RS_SERIAL_PROCESS(mMessageCount);
+		RS_SERIAL_PROCESS(mLinks);
+		RS_SERIAL_PROCESS(mPresent);
+		RS_SERIAL_PROCESS(mClosed);
 	}
 };
 
@@ -190,6 +223,17 @@ struct RsDistantRoomStats : RsSerializable
 	uint32_t mForwarded = 0;			/// conductor: copies sent to members
 	uint32_t mQueued = 0;				/// conductor: copies waiting for an absent member
 	uint32_t mLinksUp = 0;				/// tunnels of the rooms that carry data now
+	/// tunnels the rooms need that carry no data now: dug for, or waited for
+	uint32_t mLinksWanted = 0;
+	uint32_t mLinksRequested = 0;		/// tunnel requests made since the start
+	uint32_t mHelloSent = 0;			/// HELLO items sent
+	uint64_t mHelloBytes = 0;			/// their size, in bytes
+	uint32_t mPresenceSent = 0;			/// mesh: presence announces sent, ours and passed on
+	/// mesh: copies of items already held, dropped before checking their signature
+	uint32_t mDuplicatesDropped = 0;
+	/// rooms we left whose departure no other node is known to hold yet
+	/// (not the rooms we closed)
+	uint32_t mRoomsLeaving = 0;
 
 	void serial_process( RsGenericSerializer::SerializeJob j,
 	                     RsGenericSerializer::SerializeContext& ctx ) override
@@ -203,6 +247,13 @@ struct RsDistantRoomStats : RsSerializable
 		RS_SERIAL_PROCESS(mForwarded);
 		RS_SERIAL_PROCESS(mQueued);
 		RS_SERIAL_PROCESS(mLinksUp);
+		RS_SERIAL_PROCESS(mLinksWanted);
+		RS_SERIAL_PROCESS(mLinksRequested);
+		RS_SERIAL_PROCESS(mHelloSent);
+		RS_SERIAL_PROCESS(mHelloBytes);
+		RS_SERIAL_PROCESS(mPresenceSent);
+		RS_SERIAL_PROCESS(mDuplicatesDropped);
+		RS_SERIAL_PROCESS(mRoomsLeaving);
 	}
 };
 
@@ -214,7 +265,8 @@ public:
 	 * @jsonapi{development}
 	 * @param[in] name room name, seen by members and invitees
 	 * @param[in] ownerId own identity that owns the room
-	 * @param[in] policy room rules
+	 * @param[in] policy room rules; mRouting MESH makes a room without a
+	 *	conductor
 	 * @param[out] roomId id of the new room
 	 * @return false if the owner identity is not ours or the room identity
 	 *	could not be made
@@ -336,6 +388,12 @@ public:
 
 	/**
 	 * @brief Leave a room and forget it
+	 * The room is gone from this API at once. A member's departure is sent
+	 * again, on every link that comes up, until it comes back from the host
+	 * or a member (then the room is forgotten here), for a week at most.
+	 * The owner closes the room: every member keeps it read only, and the
+	 * host (mesh: every member) hands the closing to the members who come
+	 * back, for a week. A member of a closed room just forgets it.
 	 * @jsonapi{development}
 	 * @param[in] roomId room
 	 * @return false if the room is unknown
