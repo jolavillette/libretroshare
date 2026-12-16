@@ -48,6 +48,9 @@ enum class RsServiceType : uint16_t
 	GWEMAIL_MAIL               = 0x0025,
 	SERVICE_CONTROL            = 0x0026,
 	DISTANT_CHAT               = 0x0027,
+	/// Distant rooms, carried by GXS tunnels only (items never go to friends).
+	/// 0x0029 and 0x002A are taken by MobileLink and MobilePush (combo).
+	DISTANT_ROOM               = 0x002B,
 
 	/// For GXS identity authenticated tunnels, do not confuse with @GXS_DISTANT
 	GXS_TUNNEL                 = 0x0028,
