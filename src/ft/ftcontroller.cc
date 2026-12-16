@@ -523,6 +523,9 @@ void ftController::setQueueSize(uint32_t s)
 		for(uint32_t p=std::min(s,old_s);p<=std::max(s,old_s);++p)
 			if(p < mDownloadQueue.size())
 				locked_checkQueueElement(p);
+
+		if(s != old_s)
+			IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_OFTEN);	// saved by saveList()
 	}
 	else
 		std::cerr << "ftController::setQueueSize(): cannot set queue to size " << s << std::endl ;
