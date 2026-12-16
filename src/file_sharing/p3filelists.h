@@ -113,9 +113,10 @@ class p3FileDatabase: public p3Service, public p3Config, public ftSearch //, pub
         * \brief forceSyncWithPeers
         *
         * Forces the synchronisation of the database with connected peers. This is triggered when e.g. a new group of friend is created, or when
-        * a friend was added/removed from a group.
+        * a friend was added/removed from a group. Each friend gets the root of our shared directories again at his next sync request,
+        * filtered with the current groups.
         */
-        void forceSyncWithPeers() { NOT_IMPLEMENTED() ; }
+        void forceSyncWithPeers() ;
 
 		// derived from p3Service
 		//

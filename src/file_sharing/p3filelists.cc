@@ -1869,6 +1869,23 @@ void p3FileDatabase::tickSend()
     // go through the list of out requests and send them to the corresponding friends, if they are online.
 }
 
+void p3FileDatabase::forceSyncWithPeers()
+{
+    // A friend asks for the root of our shared directories every few minutes, and gets its content again only when the
+    // recursive modification time of the root has changed. Moving the root's own time forward changes it (once the
+    // directory updater has recomputed the recursive times), so every friend gets the root again, filtered with the
+    // groups as they are now: a directory he may no longer browse leaves his list, one he may now browse enters it.
+
+    RS_STACK_MUTEX(mFLSMtx) ;
+
+    rstime_t now = time(NULL) ;
+    rstime_t root_TS = 0 ;
+
+    mLocalSharedDirs->getDirectoryRecursModTime(0,root_TS) ;
+    mLocalSharedDirs->setDirectoryLocalModTime(0,(root_TS >= now)? root_TS+1 : now) ;	// a file dated in the future can hold the root time
+    mLocalSharedDirs->notifyTSChanged() ;
+}
+
 void p3FileDatabase::handleDirSyncRequest(RsFileListsSyncRequestItem *item)
 {
 	RsFileListsSyncResponseItem* ritem = new RsFileListsSyncResponseItem;
