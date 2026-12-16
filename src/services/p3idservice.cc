@@ -656,8 +656,26 @@ void p3IdService::notifyChanges(std::vector<RsGxsNotify *> &changes)
 
                     switch(groupChange->getType())
                     {
-					case RsGxsNotify::TYPE_PROCESSED:	break ; // Happens when the group is subscribed. This is triggered by RsGenExchange::subscribeToGroup, so better not
+					case RsGxsNotify::TYPE_PROCESSED:	// Happens when the group is subscribed. This is triggered by RsGenExchange::subscribeToGroup, so better not
                         										// call it again from here!!
+                    {
+                        // Also comes when a service string is written: the one of an identity whose profile signature
+                        // pgphash_process() has just verified changes what the GUI shows of it.
+                        bool checked = false;
+                        {
+                            RS_STACK_MUTEX(mIdMtx);
+                            checked = mIdsVerifiedToNotify.erase(RsGxsId(gid)) > 0;
+                        }
+
+                        if(checked && rsEvents)
+                        {
+                            auto ev = std::make_shared<RsGxsIdentityEvent>();
+                            ev->mIdentityId = gid;
+                            ev->mIdentityEventCode = RsGxsIdentityEventCode::UPDATED_IDENTITY;
+                            rsEvents->postEvent(ev);
+                        }
+                    }
+                        break;
 
                     case RsGxsNotify::TYPE_GROUP_AUTH_REJECTED:
                         mRejectedIdentities.insert(RsGxsId(groupChange->mGroupId));
@@ -3926,6 +3944,9 @@ bool p3IdService::pgphash_process()
 		ssdata.pgp.validatedSignature = true;
 		ssdata.pgp.pgpId = pgpId;
 
+		// told to the GUI once the new service string is written (TYPE_PROCESSED in notifyChanges())
+		RS_STACK_MUTEX(mIdMtx);
+		mIdsVerifiedToNotify.insert(RsGxsId(pg.mMeta.mGroupId));
 	}
     else if(error)
     {
