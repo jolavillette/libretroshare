@@ -4782,9 +4782,11 @@ void p3IdService::handleResponse(uint32_t token, uint32_t req_type
 		break;
 	case GXSIDREQ_PGPHASH:
 		if (status == RsTokenService::COMPLETE) pgphash_handlerequest(token);
+		else CacheArbitrationDone(BG_PGPHASH);	// cancelled or failed: the next run must be able to start
 		break;
 	case GXSIDREQ_RECOGN:
 		if (status == RsTokenService::COMPLETE) recogn_handlerequest(token);
+		else CacheArbitrationDone(BG_RECOGN);	// cancelled or failed: the next run must be able to start
 		break;
 	case GXSIDREQ_CACHETEST:
 		if (status == RsTokenService::COMPLETE) cachetest_handlerequest(token);
@@ -4794,6 +4796,7 @@ void p3IdService::handleResponse(uint32_t token, uint32_t req_type
 		break;
     case GXSIDREQ_LOAD_PGPIDDATA:
         if (status == RsTokenService::COMPLETE) pgphash_load_group_data(token);
+        else CacheArbitrationDone(BG_PGPHASH);	// cancelled or failed: the next run must be able to start
             break;
 	case GXSIDREQ_SERIALIZE_TO_MEMORY:
 		if (status == RsTokenService::COMPLETE) handle_get_serialized_grp(token);
