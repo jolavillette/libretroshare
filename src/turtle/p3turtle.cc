@@ -933,6 +933,7 @@ void p3turtle::handleSearchRequest(RsTurtleSearchRequestItem *item)
         {
             (*it)->request_id = item->request_id ;
             (*it)->PeerId(item->PeerId()) ;
+            (*it)->setKeptWhenCongested(true) ;	// our own results
 
 #ifdef P3TURTLE_DEBUG
 			std::cerr << "  sending back search result for request " << item->request_id << " to back to peer " << item->PeerId() << std::endl ;
@@ -1007,6 +1008,9 @@ void p3turtle::handleSearchRequest(RsTurtleSearchRequestItem *item)
 					++(fwd_item->depth) ;
 
 				fwd_item->PeerId(*it) ;
+
+				if(item->PeerId() == _own_id)
+					fwd_item->setKeptWhenCongested(true) ;	// our own search
 
 				sendItem(fwd_item) ;
 			}
@@ -1480,6 +1484,7 @@ void p3turtle::sendTurtleData(const RsPeerId& virtual_peer_id,RsTurtleGenericTun
 	TurtleTunnel& tunnel(it2->second) ;
 
 	item->tunnel_id = tunnel_id ;	// we should randomly select a tunnel, or something more clever.
+	item->setKeptWhenCongested(true) ;	// we are an end of this tunnel
 
 	uint32_t ss = RsTurtleSerialiser().size(item);
 

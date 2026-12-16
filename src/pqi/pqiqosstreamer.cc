@@ -58,9 +58,14 @@ static bool congestionLogEnabled()
 //  - drain above ENTER_DRAIN for PERSISTENCE seconds in a row: the friend is congested.
 //    Only items of priority MIN_PRIORITY and above are queued (heartbeats, bandwidth
 //    control, chat, the tunnel requests/results we start or answer ourselves and the
-//    GxsTunnel items of the tunnels we are an end of), plus direct mail (see
-//    isDirectMailItem()); everything else, relayed turtle traffic included, is dropped,
-//    and is purged from the queue when congestion starts.
+//    GxsTunnel items of the tunnels we are an end of), plus what is ours end to end:
+//    direct mail, file transfer and file list items (see isEndToEndServiceItem()) and
+//    the items marked RsItem::keptWhenCongested() (the data of the tunnels we are an
+//    end of, our own search requests and results). Everything else, relayed turtle
+//    traffic included, is dropped, and is purged from the queue when congestion starts.
+//    Dropping our own end-to-end items stalled downloads for minutes (lost slices are
+//    asked again after 120 s), lost search results and blocked a file list sync for
+//    600 s.
 //  - the congestion lasts at least `hold` seconds, then ends once drain stayed below
 //    LEAVE_DRAIN for PERSISTENCE seconds in a row. Purging empties the queue at once, so
 //    without this the state would flip every few tens of seconds on a slow friend.
@@ -90,19 +95,23 @@ static bool isTurtleTunnelRequestOrResult(const void *data,uint32_t size)
 	return p[1] == 0x00 && p[2] == 0x14 && (p[3] == 0x03 || p[3] == 0x04) ;
 }
 
-// Direct mail between friends (service 0x0013, see rsitems/rsserviceids.h). p3MsgService
-// removes a direct mail from its outbox as soon as it is handed to us, with no receipt:
-// dropped here, it would be lost. It is therefore never refused nor purged when the friend
-// is congested. It keeps its low priority, so it only uses what chat and the other
-// priority 8+ items leave of the link, and it keeps the drain up until it is sent.
-static bool isDirectMailItem(const void *data,uint32_t size)
+// Items of the services that talk to the friend itself, never relayed (see
+// rsitems/rsserviceids.h): direct mail (0x0013), file transfer (0x0017) and file
+// lists (0x0019). They are never refused nor purged when the friend is congested:
+//  - p3MsgService removes a direct mail from its outbox as soon as it is handed to us,
+//    with no receipt: dropped here, it would be lost;
+//  - a dropped file data slice is asked again only after 120 s, a dropped file list
+//    answer blocks that directory for 600 s.
+// They keep their priority, so they only use what chat and the other priority 8+ items
+// leave of the link, and they keep the drain up until they are sent.
+static bool isEndToEndServiceItem(const void *data,uint32_t size)
 {
 	if(size < 8)
 		return false ;
 
 	const unsigned char *p = (const unsigned char *)data ;
 
-	return p[1] == 0x00 && p[2] == 0x13 ;
+	return p[1] == 0x00 && (p[2] == 0x13 || p[2] == 0x17 || p[2] == 0x19) ;
 }
 
 const float    pqiQoSstreamer::PQI_QOS_STREAMER_ALPHA      = 2.0f ;
@@ -209,7 +218,7 @@ void pqiQoSstreamer::locked_updateCongestion(float out_rate_kBps)
 			_seconds_below = 0 ;
 
 			uint32_t bytes = 0 ;
-			uint32_t n = pqiQoS::removeLowPriorityItems(PQI_QOS_CONGESTION_MIN_PRIORITY,isDirectMailItem,_refused_per_priority,bytes) ;
+			uint32_t n = pqiQoS::removeLowPriorityItems(PQI_QOS_CONGESTION_MIN_PRIORITY,isEndToEndServiceItem,_refused_per_priority,bytes) ;
 
 			_total_item_size -= std::min(bytes,_total_item_size) ;
 			_total_item_count -= std::min(n,_total_item_count) ;
@@ -289,7 +298,10 @@ int pqiQoSstreamer::getQueueSize(bool in)
 
 void pqiQoSstreamer::locked_storeInOutputQueue(void *ptr,int size,int priority)
 {
-	if(_congested && priority < PQI_QOS_CONGESTION_MIN_PRIORITY && !isDirectMailItem(ptr,size))	// see locked_updateCongestion()
+	const bool kept_when_congested = mOutItemKeptWhenCongested ;	// set by queue_outpqi_locked()
+
+	if( _congested && priority < PQI_QOS_CONGESTION_MIN_PRIORITY && !kept_when_congested &&
+	        !isEndToEndServiceItem(ptr,size) )	// see locked_updateCongestion()
 	{
 		++_refused_per_priority[std::min(std::max(priority,0),(int)_refused_per_priority.size()-1)] ;
 		_refused_bytes += size ;
@@ -300,7 +312,7 @@ void pqiQoSstreamer::locked_storeInOutputQueue(void *ptr,int size,int priority)
 	_total_item_size += size ;
 	++_total_item_count ;
 
-	pqiQoS::in_rsItem(ptr,size,priority) ;
+	pqiQoS::in_rsItem(ptr,size,priority,kept_when_congested) ;
 }
 
 void pqiQoSstreamer::locked_clear_out_queue()

@@ -92,7 +92,7 @@ uint32_t pqiQoS::removeLowPriorityItems(uint32_t min_priority,ItemFilter keep,st
 
 	for(uint32_t i=0;i<_item_queues.size() && i<min_priority;++i)
 		for(std::list<ItemRecord>::iterator it(_item_queues[i]._items.begin());it!=_item_queues[i]._items.end();)
-			if(it->current_offset == 0 && !(keep && keep(it->data,it->size)))
+			if(it->current_offset == 0 && !it->kept_when_congested && !(keep && keep(it->data,it->size)))
 			{
 				if(i < removed_per_priority.size())
 					++removed_per_priority[i] ;
@@ -119,7 +119,7 @@ void pqiQoS::print() const
 	std::cerr << std::endl;
 }
 
-void pqiQoS::in_rsItem(void *ptr,int size,int priority)
+void pqiQoS::in_rsItem(void *ptr,int size,int priority,bool kept_when_congested)
 {
 	if(uint32_t(priority) >= _item_queues.size())
 	{
@@ -127,7 +127,7 @@ void pqiQoS::in_rsItem(void *ptr,int size,int priority)
 		priority = _item_queues.size()-1 ;
 	}
 
-	_item_queues[priority].push(ptr,size,_id_counter++) ;
+	_item_queues[priority].push(ptr,size,_id_counter++,kept_when_congested) ;
 	++_nb_items ;
     
     	if(_id_counter >= MAX_PACKET_COUNTER_VALUE)

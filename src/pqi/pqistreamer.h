@@ -96,6 +96,10 @@ class pqistreamer: public PQInterface
 		// These methods are redefined in pqiQoSstreamer
 		//
 		virtual void locked_storeInOutputQueue(void *ptr, int size, int priority) ;
+
+		// RsItem::keptWhenCongested() of the item queue_outpqi_locked() is storing,
+		// read by pqiQoSstreamer::locked_storeInOutputQueue().
+		bool mOutItemKeptWhenCongested = false ;
 		virtual int locked_out_queue_size() const ;
 		virtual void locked_clear_out_queue() ;
 		virtual int locked_compute_out_pkt_size() const ;

@@ -53,6 +53,7 @@ public:
 		uint32_t size ;
 		uint32_t id ;
 		rstime_t queued_at ;	// when the item entered the queue
+		bool kept_when_congested ;	// ours end to end: never removed by removeLowPriorityItems()
 	};
 
 	class ItemQueue 
@@ -125,7 +126,7 @@ public:
 			return mem ;
 		}
 
-		void push(void *item,uint32_t size,uint32_t id) 
+		void push(void *item,uint32_t size,uint32_t id,bool kept_when_congested)
 		{
 			ItemRecord rec ;
 
@@ -134,6 +135,7 @@ public:
 			rec.size = size ;
 			rec.id = id ;
 			rec.queued_at = time(NULL) ;
+			rec.kept_when_congested = kept_when_congested ;
 
 			_items.push_back(rec) ;
 		}
@@ -153,7 +155,7 @@ public:
 
 	// This function is used to queue items.
 	//
-	void in_rsItem(void *item, int size, int priority) ;
+	void in_rsItem(void *item, int size, int priority, bool kept_when_congested = false) ;
 
 	void print() const ;
 	uint64_t qos_queue_size() const { return _nb_items ; }
@@ -168,7 +170,7 @@ public:
 	uint32_t removeOldItems(rstime_t now,rstime_t max_age,ItemFilter filter,uint32_t& removed_bytes,rstime_t& max_age_seen) ;
 
 	// Removes the items of priority lower than min_priority that did not start to be sent,
-	// except those matching keep (if not null).
+	// except those queued as kept_when_congested and those matching keep (if not null).
 	// removed_per_priority[p] is increased by the number of items removed at priority p.
 	// Returns the number of items removed; removed_bytes gets their total size.
 	uint32_t removeLowPriorityItems(uint32_t min_priority,ItemFilter keep,std::vector<uint32_t>& removed_per_priority,uint32_t& removed_bytes) ;
