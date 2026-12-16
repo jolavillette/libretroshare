@@ -2664,6 +2664,17 @@ void RsGxsNetService::locked_processCompletedIncomingTrans(NxsTransaction* tr)
             RsPeerId peerFrom = tr->mTransaction->PeerId();
             uint32_t updateTS = tr->mTransaction->updateTS;
 
+            // The time stamp of the group list these groups were asked from, if it
+            // is older than the one that came with them: groups made by the peer
+            // after that list are not in this transaction.
+            auto pit = mPendingGrpListTS.find(peerFrom);
+
+            if(pit != mPendingGrpListTS.end())
+            {
+                updateTS = std::min(updateTS, pit->second);
+                mPendingGrpListTS.erase(pit);
+            }
+
 #ifdef NXS_NET_DEBUG_0
             ClientGrpMap::iterator it = mClientGrpUpdateMap.find(peerFrom);
 #endif
@@ -3318,7 +3329,15 @@ void RsGxsNetService::locked_genReqGrpTransaction(NxsTransaction* tr)
     }
 
     if(!reqList.empty())
+    {
         locked_pushGrpTransactionFromList(reqList, tr->mTransaction->PeerId(), transN);
+
+        // Keep the time stamp of this list for when the groups arrive.
+        auto pit = mPendingGrpListTS.find(tr->mTransaction->PeerId());
+
+        if(pit == mPendingGrpListTS.end() || tr->mTransaction->updateTS < pit->second)
+            mPendingGrpListTS[tr->mTransaction->PeerId()] = tr->mTransaction->updateTS;
+    }
     else
 	{
 		// Normally the client grp updateTS is set after the transaction, but if no transaction is to happen, we have to set it here.

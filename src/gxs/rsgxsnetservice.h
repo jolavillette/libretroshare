@@ -671,6 +671,10 @@ private:
     /// them, which can already cover messages written after the list.
     std::map<RsPeerId, std::map<RsGxsGroupId, uint32_t> > mPendingMsgListTS;
 
+    /// The same for the groups: for each peer, the time stamp of the oldest
+    /// group list whose groups were asked for and have not arrived yet.
+    std::map<RsPeerId, uint32_t> mPendingGrpListTS;
+
     RsGxsServerGrpUpdate mGrpServerUpdate;
     RsServiceInfo mServiceInfo;
     
