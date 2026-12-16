@@ -76,6 +76,7 @@
 #include <fcntl.h>
 
 #include "gxstunnel/p3gxstunnel.h"
+#include "services/p3distantrooms.h"
 #include "retroshare/rsgxsdistsync.h"
 #include "file_sharing/p3filelists.h"
 #include "util/rssteptimer.h"
@@ -1881,6 +1882,11 @@ int RsServer::StartupRetroShare()
 	ftserver->connectToTurtleRouter(tr) ;
     ftserver->connectToFileDatabase(fdb) ;
     chatSrv->connectToGxsTunnelService(mGxsTunnels) ;
+
+	p3DistantRooms* distantRooms = new p3DistantRooms(mGxsIdService);
+	distantRooms->connectToGxsTunnelService(mGxsTunnels);
+	rsDistantRooms = distantRooms;
+
     gr->connectToTurtleRouter(tr) ;
 #ifdef ENABLE_GROUTER
 	msgSrv->connectToGlobalRouter(gr) ;
@@ -2072,6 +2078,7 @@ int RsServer::StartupRetroShare()
     mConfigMgr->addConfiguration("authssl.cfg"     , dynamic_cast<p3Config*>(&AuthSSL::instance()));
 	mConfigMgr->addConfiguration("msgs.cfg"        , msgSrv);
 	mConfigMgr->addConfiguration("chat.cfg"        , chatSrv);
+	mConfigMgr->addConfiguration("distantrooms.cfg", distantRooms);
 	mConfigMgr->addConfiguration("p3History.cfg"   , mHistoryMgr);
 	mConfigMgr->addConfiguration("p3Status.cfg"    , mStatusSrv);
 	mConfigMgr->addConfiguration("turtle.cfg"      , tr);
@@ -2332,6 +2339,8 @@ int RsServer::StartupRetroShare()
 #	endif // def RS_GXS_TRANS
 
 #endif // RS_ENABLE_GXS
+
+	startServiceThread(distantRooms, "distant rooms");
 
 #ifdef RS_BROADCAST_DISCOVERY
     if(broadcastDiscoveryService)
