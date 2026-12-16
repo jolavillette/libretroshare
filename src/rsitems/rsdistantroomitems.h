@@ -39,7 +39,8 @@
  * Every item starts with a version byte (RS_DISTANT_ROOM_ITEM_VERSION). Fields
  * are only ever appended: a node reads what it knows of a newer item.
  *
- * RsDistantRoomMsgItem and RsDistantRoomEventItem are signed by their author:
+ * RsDistantRoomMsgItem, RsDistantRoomEventItem and RsDistantRoomPresenceItem
+ * are signed by their author:
  * the signature covers the item serialised without it
  * (RsSerializationFlags::SIGNATURE). They are kept and forwarded as they are.
  */
@@ -51,6 +52,7 @@ static const uint8_t RS_PKT_SUBTYPE_DISTANT_ROOM_EVENT      = 0x02;
 static const uint8_t RS_PKT_SUBTYPE_DISTANT_ROOM_HELLO      = 0x03;
 static const uint8_t RS_PKT_SUBTYPE_DISTANT_ROOM_INVITATION = 0x04;
 static const uint8_t RS_PKT_SUBTYPE_DISTANT_ROOM_CONFIG     = 0x05;
+static const uint8_t RS_PKT_SUBTYPE_DISTANT_ROOM_PRESENCE   = 0x06;
 
 /// Kinds of change events, the room state is the result of the log.
 enum class RsDistantRoomEventKind : uint8_t
@@ -61,7 +63,8 @@ enum class RsDistantRoomEventKind : uint8_t
 	LEAVE    = 4,	/// by the member leaving
 	ROLE     = 5,	/// target gets mRole
 	EXPEL    = 6,	/// target expelled
-	SETTINGS = 7	/// new policy
+	SETTINGS = 7,	/// new policy
+	CLOSE    = 8	/// by the owner, who leaves: the room ends, nothing is accepted after it
 };
 
 /** Bytes of a serialised item, kept as they were received or made. */
@@ -118,7 +121,8 @@ public:
 	RsGxsId mAuthor;
 	uint64_t mCounter = 0;	/// author's counter, shared with its messages
 	uint64_t mSendTime = 0;
-	/// hashes of the events this one follows; v0 always one (none for CREATE)
+	/// hashes of the events this one follows (none for CREATE): hosted room,
+	/// the last event its author held; mesh room, every head of its log
 	std::vector<Sha1CheckSum> mPrev;
 	/// group key epoch; always 0 in v0, kept for a decentralised version
 	uint32_t mEpoch = 0;
@@ -128,7 +132,7 @@ public:
 	std::string mName;				/// CREATE
 	RsGxsId mTarget;				/// INVITE, ROLE, EXPEL; CREATE: conductor id
 	RsDistantRoomRole mRole = RsDistantRoomRole::NONE;	/// ROLE
-	RsDistantRoomPolicy mPolicy;	/// CREATE, SETTINGS
+	RsDistantRoomPolicy mPolicy;	/// CREATE, SETTINGS; routing fields appended, mesh rooms only
 	RsTlvPublicRSAKey mKey;			/// CREATE: owner key; JOIN: joiner key
 	RsTlvPublicRSAKey mTargetKey;	/// CREATE: conductor key
 	Sha1CheckSum mRef;				/// JOIN: hash of its INVITE
@@ -140,6 +144,7 @@ public:
  * Not signed, not kept. Member to conductor: what the member holds, so that the
  * conductor sends what is missing. Conductor to member: answers with the same
  * item when it has nothing to send, so that the member knows it is up to date.
+ * Mesh room: between neighbours, both ways; each sends the other what it lacks.
  */
 class RsDistantRoomHelloItem : public RsDistantRoomItem
 {
@@ -155,6 +160,33 @@ public:
 	Sha1CheckSum mLastEvent;
 	/// highest message counter held per author
 	std::map<RsGxsId, uint64_t> mHighWater;
+
+	/* Appended, mesh rooms. */
+	/// events of the log no other event follows
+	std::vector<Sha1CheckSum> mHeads;
+	/// per author: bit k set if the message of counter mHighWater - k is held
+	/// (k < 64), so that a neighbour sends what missed a flood
+	std::map<RsGxsId, uint64_t> mRecent;
+	/// mHighWater and mRecent name only the authors whose messages changed
+	/// lately here: an author left out says nothing of what we hold of it
+	bool mPartial = false;
+};
+
+/**
+ * Mesh room: a member says it is online. Every member passes on the latest
+ * one of each author, and links to the members heard of lately only.
+ */
+class RsDistantRoomPresenceItem : public RsDistantRoomItem
+{
+public:
+	RsDistantRoomPresenceItem() : RsDistantRoomItem(RS_PKT_SUBTYPE_DISTANT_ROOM_PRESENCE) {}
+
+	void serial_process( RsGenericSerializer::SerializeJob j,
+	                     RsGenericSerializer::SerializeContext& ctx ) override;
+
+	RsGxsId mAuthor;
+	uint64_t mSeq = 0;	/// milliseconds since the epoch, author's clock: the latest one counts
+	RsTlvKeySignature mSignature;
 };
 
 /** Handed over out of band (base64); everything the invitee needs to join. */
@@ -171,6 +203,11 @@ public:
 	RsTlvPublicRSAKey mConductorKey;
 	RsGxsId mInvitee;
 	Sha1CheckSum mInviteEvent;	/// hash of the INVITE event in the log
+
+	/* Appended, mesh rooms. */
+	RsDistantRoomRouting mRouting = RsDistantRoomRouting::HOSTED;
+	/// members the invitee links to first, to send its JOIN and get the log
+	std::vector<RsGxsId> mContacts;
 };
 
 /** One room in distantrooms.cfg: role of this node, keys, log and messages. */
@@ -195,6 +232,15 @@ public:
 	std::vector<RsDistantRoomBlob> mOutbox;
 	/// per author: counters at or below this one are known (dropped by retention)
 	std::map<RsGxsId, uint64_t> mFloors;
+
+	/* Appended, mesh rooms. */
+	RsDistantRoomRouting mRouting = RsDistantRoomRouting::HOSTED;
+	/// contacts of the invitation, until our JOIN takes effect
+	std::vector<RsGxsId> mContacts;
+
+	/* Appended, rooms we left. */
+	/// when we left, ms; 0: we are in the room
+	uint64_t mLeftAtMs = 0;
 };
 
 struct RsDistantRoomSerialiser : RsServiceSerializer
