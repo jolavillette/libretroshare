@@ -33,6 +33,7 @@
 #include "util/rsdebug.h"
 
 #include "util/extaddrfinder.h"
+#include "util/rssteptimer.h"
 #include "util/dnsresolver.h"
 
 
@@ -230,8 +231,10 @@ void p3NetMgrIMPL::netReset()
 	std::cerr << "p3NetMgrIMPL::netReset() Called" << std::endl;
 #endif
 	rslog(RSL_ALERT, p3netmgrzone, "p3NetMgr::netReset() Called");
+	RsStepTimer timer("NET-RESET-TIMING");
 
 	shutdown(); /* blocking shutdown call */
+	timer.step("shutdown");
 	{
 		RS_STACK_MUTEX(mNetMtx); /****** STACK LOCK MUTEX *******/
 		mNetStatus = RS_NET_UNKNOWN;
@@ -251,6 +254,7 @@ void p3NetMgrIMPL::netReset()
 		std::cerr << "p3NetMgrIMPL::netReset() ExtAddrFinder Disabled" << std::endl;
 #endif
 	}
+	timer.step("ext addr finder");
 
 #ifdef NETMGR_DEBUG_RESET
 	std::cerr << "p3NetMgrIMPL::netReset() resetting NetStatus" << std::endl;
@@ -282,6 +286,7 @@ void p3NetMgrIMPL::netReset()
 #endif
 		}
 	}
+	timer.step("listeners");
 
 	{
 		RS_STACK_MUTEX(mNetMtx); /****** STACK LOCK MUTEX *******/
@@ -289,6 +294,7 @@ void p3NetMgrIMPL::netReset()
 	}
 
 	updateNetStateBox_reset();
+	timer.step("state box");
 
 #ifdef NETMGR_DEBUG_RESET
 	std::cerr << "p3NetMgrIMPL::netReset() done" << std::endl;
@@ -316,8 +322,11 @@ bool p3NetMgrIMPL::shutdown() /* blocking shutdown call */
 		mNetInitTS = time(NULL);
 		netStatusReset_locked();
 	}
+	RsStepTimer timer("NET-RESET-TIMING shutdown");
 	netAssistFirewallShutdown();
+	timer.step("firewall assist (upnp)");
 	netAssistConnectShutdown();
+	timer.step("connect assist (dht)");
 
 	return true;
 }
