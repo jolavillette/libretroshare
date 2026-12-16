@@ -82,6 +82,7 @@ const uint8_t RS_PKT_SUBTYPE_CHAT_LOBBY_INVITE_DEPRECATED = 0x1A ;	// to be remo
 
 const uint8_t RS_PKT_SUBTYPE_CHAT_LOBBY_INVITE            = 0x1B ;
 const uint8_t RS_PKT_SUBTYPE_OUTGOING_MAP                 = 0x1C ;
+const uint8_t RS_PKT_SUBTYPE_CHAT_RECEIPT                 = 0x24 ;	// 0x20 to 0x23 are taken by the lobby history items of another branch
 
 const uint8_t RS_PKT_SUBTYPE_SUBSCRIBED_CHAT_LOBBY_CONFIG = 0x1D ;
 const uint8_t RS_PKT_SUBTYPE_CHAT_AVATAR_INFO             = 0x1E ;
@@ -134,6 +135,10 @@ public:
 
     /* not serialised */
     uint32_t recvTime;
+
+    // Set by p3ChatService::sendChat() on a distant chat message and copied into each slice of it, so that
+    // DistantChatService knows which message a slice acknowledged by the tunnel belongs to.
+    RsChatMsgRef delivery_ref;
 };
 
 // This class contains the info to bounce an object throughout a lobby, while
@@ -347,6 +352,35 @@ class RsChatStatusItem: public RsChatItem
 
 		uint32_t flags ;
 		std::string status_string;
+};
+
+// Receipts for chat messages: the message reached the distant node (DELIVERED), its reader displayed it (READ).
+// HELLO tells the peer that this node understands receipts, and with RS_CHAT_RECEIPT_FLAG_SENDS_READ that it sends
+// read receipts. Fields are only ever appended to this item: a node reads the fields it knows and ignores the rest.
+//
+const uint8_t  RS_CHAT_RECEIPT_VERSION           = 1 ;
+
+const uint8_t  RS_CHAT_RECEIPT_KIND_HELLO        = 0 ;
+const uint8_t  RS_CHAT_RECEIPT_KIND_DELIVERED    = 1 ;
+const uint8_t  RS_CHAT_RECEIPT_KIND_READ         = 2 ;
+
+const uint32_t RS_CHAT_RECEIPT_FLAG_SENDS_READ   = 0x0001 ;
+const uint32_t RS_CHAT_RECEIPT_FLAG_REPLY        = 0x0002 ;	// a HELLO answering a HELLO, not answered
+
+const uint32_t RS_CHAT_RECEIPT_MAX_MSGS          = 256 ;	// per item, more are sent in several items
+
+class RsChatReceiptItem: public RsChatItem
+{
+public:
+	RsChatReceiptItem() : RsChatItem(RS_PKT_SUBTYPE_CHAT_RECEIPT), version(RS_CHAT_RECEIPT_VERSION), kind(RS_CHAT_RECEIPT_KIND_HELLO), flags(0) {}
+	virtual ~RsChatReceiptItem() {}
+
+	void serial_process(RsGenericSerializer::SerializeJob j,RsGenericSerializer::SerializeContext& ctx);
+
+	uint8_t version ;
+	uint8_t kind ;
+	uint32_t flags ;
+	std::vector<RsChatMsgRef> msgs ;
 };
 
 // This class contains avatar images in Qt format.
