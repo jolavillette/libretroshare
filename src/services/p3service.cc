@@ -199,6 +199,7 @@ int p3FastService::sendItem(RsItem *si)
 			std::cerr << "************************************************************" << std::endl;
 		}
 		raw->setPriorityLevel(si->priority_level()) ;
+		raw->setKeptWhenCongested(si->keptWhenCongested()) ;	// read by the congestion filter of pqiQoSstreamer
 
 #ifdef SERV_DEBUG
 		std::cerr << "p3Service::send() returning RawItem.";
