@@ -2010,6 +2010,52 @@ bool RsGxsNetService::locked_processTransac(RsNxsTransacItem *item)
         return false;
 }
 
+void RsGxsNetService::checkWithheldAuthors()
+{
+	// The look-ups of the identities are made without mNxsMutex: the identity service can take its own locks.
+
+	std::map<RsGxsId, std::map<RsGxsGroupId,uint32_t> > withheld;
+	{
+		RS_STACK_MUTEX(mNxsMutex) ;
+		withheld = mWithheldAuthors;
+	}
+
+	std::list<std::pair<RsGxsId,RsGxsGroupId> > passed;
+
+	for(const auto& author: withheld)
+	{
+		RsIdentityDetails details;
+
+		if(!rsIdentity->getIdDetails(author.first,details))
+			continue;
+
+		for(const auto& group: author.second)
+			if( (details.mFlags & RS_IDENTITY_FLAGS_IS_OWN_ID)
+			        || !(details.mReputation.mOverallReputationLevel < minReputationForForwardingMessages(group.second, details.mFlags)) )
+				passed.push_back(std::make_pair(author.first,group.first));
+	}
+
+	if(passed.empty())
+		return;
+
+	RS_STACK_MUTEX(mNxsMutex) ;
+
+	for(const auto& p: passed)
+	{
+		locked_stampMsgServerUpdateTS(p.second);
+
+		auto it = mWithheldAuthors.find(p.first);
+
+		if(it != mWithheldAuthors.end())
+		{
+			it->second.erase(p.second);
+
+			if(it->second.empty())
+				mWithheldAuthors.erase(it);
+		}
+	}
+}
+
 void RsGxsNetService::threadTick()
 {
     static const double timeDelta = 0.5;
@@ -2023,6 +2069,7 @@ void RsGxsNetService::threadTick()
 #ifdef TO_REMOVE
             updateClientSyncTS();
 #endif
+            checkWithheldAuthors();
             mUpdateCounter = 1;
         }
         else
@@ -4523,6 +4570,11 @@ void RsGxsNetService::handleRecvSyncMessage(RsNxsSyncMsgReqItem *item,bool item_
 					                     || !(details.mReputation.mOverallReputationLevel < minReputationForForwardingMessages(grpMeta->mSignFlags, details.mFlags)) );
 
 					ait = author_can_be_forwarded.insert(std::make_pair(m->mAuthorId,can_forward)).first;
+
+					// The friend that asked takes the group as up to date without these posts. If the author passes
+					// again later, checkWithheldAuthors() makes the group's list new, so that friends ask for it again.
+					if(!can_forward && mWithheldAuthors.size() < 1000)
+						mWithheldAuthors[m->mAuthorId][item->grpId] = grpMeta->mSignFlags;
 				}
 
 				if(!ait->second)
