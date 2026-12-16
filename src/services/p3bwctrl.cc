@@ -31,6 +31,9 @@
 
 #include <sys/time.h>
 
+/// Debug probe, util/rssocketcensus.cc.
+bool rsSocketCensusOn();
+
 /****
  * #define DEBUG_BWCTRL		1
  ****/
@@ -115,6 +118,16 @@ bool p3BandwidthControl::checkAvailableBandwidth()
 	//RsDbg() << "OUTQUEUEBYTES [p3bwctrl] checkAvailableBandwidth: triggering ExtractRates";
 
 	mPg->ExtractRates(rateMap, total);
+
+	// Debug probe (bugs.md #1), once a minute: what the connections gave.
+	{
+		static int probeCount = 0;
+		if(rsSocketCensusOn() && ++probeCount % 12 == 1)
+			RsInfo() << "Socket census: bandwidth check " << rateMap.size()
+			         << " connections, total in " << total.mTotalIn
+			         << " B out " << total.mTotalOut << " B, rate in "
+			         << total.mRateIn << " out " << total.mRateOut << " kB/s";
+	}
 	std::map<RsPeerId, RsBwRates>::iterator it;
 	std::map<RsPeerId, BwCtrlData>::iterator bit;
 
