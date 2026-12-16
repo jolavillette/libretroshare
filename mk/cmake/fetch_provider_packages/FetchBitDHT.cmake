@@ -29,15 +29,16 @@ set(FETCH_BitDHT_GIT_TAG "" CACHE STRING
 )
 mark_as_advanced(FETCH_BitDHT_GIT_TAG)
 if(NOT FETCH_BitDHT_GIT_TAG)
-	# TODO: track official BitDHT master once #3 is merged
+	# combo-ncs of our BitDHT fork: dbear's bdboot-embed (43646852a) with the
+	# BitDHT branches of combo merged on top.
 	set(FETCH_BitDHT_GIT_TAG
-		43646852a6d41aba8804c20d1bab2474775c8015
+		c919366ebf412e25a44181cdb3c036db81ab0879
 	)
 endif()
 
 include(FetchContent)
 FetchContent_Declare(BitDHT
-	GIT_REPOSITORY "https://github.com/dbear496/RetroShare_BitDHT.git"
+	GIT_REPOSITORY "https://github.com/jolavillette/BitDHT.git"
 	GIT_TAG ${FETCH_BitDHT_GIT_TAG}
 	GIT_PROGRESS TRUE
 	EXCLUDE_FROM_ALL
