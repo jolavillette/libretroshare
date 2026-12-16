@@ -1559,6 +1559,8 @@ bool ftController::setDestinationDirectory(const RsFileHash& hash,const std::str
 
 	std::cerr << "(II) ...to " << it->second->mDestination << std::endl;
 
+	IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_NOW) ;	// else a restart takes the download back to its old folder
+
 	return true ;
 }
 bool ftController::setDestinationName(const RsFileHash& hash,const std::string& dest_name)
@@ -1578,6 +1580,8 @@ bool ftController::setDestinationName(const RsFileHash& hash,const std::string& 
 	it->second->mName = dest_name ;
 
 	std::cerr << "(II) ...to " << it->second->mDestination << std::endl;
+
+	IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_NOW) ;	// else a restart takes the download back to its old name
 
 	return true ;
 }
