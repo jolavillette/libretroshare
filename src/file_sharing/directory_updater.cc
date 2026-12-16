@@ -199,6 +199,24 @@ bool LocalDirectoryUpdater::sweepSharedDirectories(bool& some_files_not_ready)
 		}
 	}
 
+	/* The root is not a directory on the disk: no modification time tells
+	 * that a shared directory or a single shared file was added or removed.
+	 * Friends ask again for the root only when its recursive modification
+	 * time changes, which an entry whose files are not the newest of the
+	 * shares does not do. So the root's own time is set to now whenever its
+	 * list of entries changes. */
+	const auto rootEntries = [this]()
+	{
+		std::pair<std::set<std::string>, std::set<std::string>> entries;
+		const auto tRoot = mSharedDirectories->root();
+		for(DirectoryStorage::DirIterator it(mSharedDirectories, tRoot); it; ++it)
+			entries.first.insert(it.name());
+		for(DirectoryStorage::FileIterator it(mSharedDirectories, tRoot); it; ++it)
+			entries.second.insert(it.name());
+		return entries;
+	};
+	const auto rootEntriesBefore = rootEntries();
+
 	{
 		const auto tRoot = mSharedDirectories->root();
 		std::map<std::string, DirectoryStorage::FileTS> needsUpdate;
@@ -225,6 +243,10 @@ bool LocalDirectoryUpdater::sweepSharedDirectories(bool& some_files_not_ready)
 	 * real_dir_it, and in the same order. */
 	mSharedDirectories->updateSubDirectoryList(
 	            mSharedDirectories->root(), sub_dir_list, mHashSalt );
+
+	if(rootEntries() != rootEntriesBefore)
+		mSharedDirectories->setDirectoryLocalModTime(
+		            mSharedDirectories->root(), time(nullptr) );
 
 	// now for each of them, go recursively and match both files and dirs
 	std::set<std::string> existing_dirs;
