@@ -280,6 +280,18 @@ public:
 	static void version( uint32_t& major, uint32_t& minor, uint32_t& mini,
 	                     std::string& extra, std::string& human );
 
+	/**
+	 * @brief Say which program runs libretroshare, so that direct friends see
+	 *  it together with the libretroshare version. For a program that only
+	 *  talks to the JSON API; to be called before the login.
+	 *  @see RsInit::setAppVersion()
+	 * @jsonapi{development,unauthenticated}
+	 * @param[in] appVersion name and version of the program, for example
+	 *  "RetroShare mobile 350-g03a0acbcb"; empty to announce the plain
+	 *  version again
+	 */
+	static void setAppVersion(const std::string& appVersion);
+
 	virtual ~RsJsonApi() = default;
 };
 
