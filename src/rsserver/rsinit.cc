@@ -72,6 +72,7 @@
 #include "gxstunnel/p3gxstunnel.h"
 #include "retroshare/rsgxsdistsync.h"
 #include "file_sharing/p3filelists.h"
+#include "util/rssteptimer.h"
 
 #define ENABLE_GROUTER
 
@@ -934,6 +935,7 @@ void RsControl::earlyInitNotificationSystem()
 
 int RsServer::StartupRetroShare()
 {
+	RsStepTimer loginTimer("LOGIN-TIMING startup");
 	RsPeerId ownId = AuthSSL::getAuthSSL()->OwnId();
 
     std::cerr << "========================================================================" << std::endl;
@@ -1014,6 +1016,8 @@ int RsServer::StartupRetroShare()
 #ifdef DEBUG
 	std::cerr << "setup classes / structures" << std::endl;
 #endif
+
+	loginTimer.step("config managers");
 
 	/* History Manager */
 	mHistoryMgr = new p3HistoryMgr();
@@ -1601,6 +1605,7 @@ int RsServer::StartupRetroShare()
 
 	// remove pword from memory
 	rsInitConfig->gxs_passwd = "";
+	loginTimer.step("gxs services and databases");
 
 #endif // RS_ENABLE_GXS.
 
@@ -1901,6 +1906,7 @@ int RsServer::StartupRetroShare()
 	mPluginsManager->addConfigurations(mConfigMgr) ;
 
 	ftserver->addConfiguration(mConfigMgr);
+	loginTimer.step("services setup");
 
 	/**************************************************************************/
 	/* (2) Load configuration files */
@@ -1908,6 +1914,7 @@ int RsServer::StartupRetroShare()
 	std::cerr << "(2) Load configuration files" << std::endl;
 
 	mConfigMgr->loadConfiguration();
+	loginTimer.step("configuration files");
 
 	/**************************************************************************/
 	/* trigger generalConfig loading for classes that require it */
@@ -2033,6 +2040,8 @@ int RsServer::StartupRetroShare()
 	/* Force Any Last Configuration Options */
 	/**************************************************************************/
 
+	loginTimer.step("network setup");
+
 	/**************************************************************************/
 	/* Start up Threads */
 	/**************************************************************************/
@@ -2154,6 +2163,8 @@ int RsServer::StartupRetroShare()
 		mGeneralConfig->saveConfiguration();
 	}
 
+	loginTimer.step("service threads");
+
 	/* Startup this thread! */
 	start("rs main") ;
 
@@ -2231,7 +2242,9 @@ RsInit::LoadCertificateStatus RsLoginHelper::attemptLogin(const RsPeerId& accoun
             RsLoginHelper::cachePgpPassphrase(password);
         }
         std::string _ignore_lockFilePath;
+        RsStepTimer loginTimer("LOGIN-TIMING login");
         RsInit::LoadCertificateStatus ret = RsInit::LockAndLoadCertificates(false, _ignore_lockFilePath);
+        loginTimer.step("keys and certificate");
 
         RsLoginHelper::clearPgpPassphrase() ;
 
