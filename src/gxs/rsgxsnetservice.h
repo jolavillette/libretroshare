@@ -35,6 +35,7 @@
 #include "rsgxsnetutils.h"
 #include "pqi/p3cfgmgr.h"
 #include "rsgixs.h"
+#include "retroshare/rsevents.h"
 
 enum class RsGxsNetServiceSyncFlags:uint32_t {
     NONE                    = 0x0000,
@@ -500,6 +501,9 @@ private:
     void locked_doMsgUpdateWork(const RsNxsTransacItem* nxsTrans, const RsGxsGroupId& grpId);
 
     void updateServerSyncTS();
+
+    /// Node group changes can allow friends to get groups restricted to a node group: see the .cc
+    void handleFriendListEvent(std::shared_ptr<const RsEvent> event);
 #ifdef TO_REMOVE
     void updateClientSyncTS();
 #endif
@@ -690,4 +694,6 @@ private:
     rstime_t mLastCacheReloadTS ;
 
     bool mUseMetaCache;
+
+    RsEventsHandlerId_t mFriendListEventHandlerId = 0;
 };

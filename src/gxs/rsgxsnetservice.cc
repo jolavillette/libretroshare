@@ -395,6 +395,37 @@ RsGxsNetService::RsGxsNetService(uint16_t servType, RsGeneralDataService *gds,
 		std::cerr << "(WW) in GXS service \"" << getServiceInfo().mServiceName << "\":  too large message sync period will be set to message store period." << std::endl;
 		mDefaultMsgSyncPeriod = mDefaultMsgStorePeriod ;
 	}
+
+	if(rsEvents)
+		rsEvents->registerEventsHandler(
+		            [this](std::shared_ptr<const RsEvent> event) { handleFriendListEvent(event); },
+		            mFriendListEventHandlerId, RsEventType::FRIEND_LIST );
+}
+
+void RsGxsNetService::handleFriendListEvent(std::shared_ptr<const RsEvent> event)
+{
+	const RsFriendListEvent *e = dynamic_cast<const RsFriendListEvent*>(event.get());
+
+	if(!e)
+		return;
+
+	switch(e->mEventCode)
+	{
+	case RsFriendListEventCode::GROUP_ADDED:
+	case RsFriendListEventCode::GROUP_REMOVED:
+	case RsFriendListEventCode::GROUP_CHANGED:
+	{
+		// A group restricted to a node group is sent only to the friends of that node group, and a friend
+		// that asked before it was added got our time stamp with an answer that left the group out: it asks
+		// again only when the time stamp moves. Move it, so that every friend gets the group list again.
+
+		RS_STACK_MUTEX(mNxsMutex) ;
+		mGrpServerUpdate.grpUpdateTS = static_cast<uint32_t>(time(nullptr));
+		break;
+	}
+	default:
+		break;
+	}
 }
 
 void RsGxsNetService::getItemNames(std::map<uint8_t,std::string>& names) const
@@ -416,6 +447,9 @@ void RsGxsNetService::getItemNames(std::map<uint8_t,std::string>& names) const
 
 RsGxsNetService::~RsGxsNetService()
 {
+    if(rsEvents && mFriendListEventHandlerId)
+        rsEvents->unregisterEventsHandler(mFriendListEventHandlerId);
+
     RS_STACK_MUTEX(mNxsMutex) ;
 
     for(TransactionsPeerMap::iterator it = mTransactions.begin();it!=mTransactions.end();++it)
