@@ -1979,7 +1979,9 @@ void RsGenExchange::publishMsg(uint32_t& token, RsGxsMsgItem *msgItem)
 
 uint32_t RsGenExchange::getDefaultSyncPeriod()
 {
-	RS_STACK_MUTEX(mGenMtx) ;
+	// No mGenMtx, here and in getSyncPeriod() and getStoragePeriod(): mNetService is set once at startup and the
+	// network service guards its group configs with its own mutex. The GUI calls these, and mGenMtx is held for
+	// seconds while received messages are stored.
 
 	if(mNetService != NULL)
         return mNetService->getDefaultSyncAge();
@@ -1997,7 +1999,7 @@ RsReputationLevel RsGenExchange::minReputationForForwardingMessages(
 }
 uint32_t RsGenExchange::getSyncPeriod(const RsGxsGroupId& grpId)
 {
-	RS_STACK_MUTEX(mGenMtx) ;
+	// No mGenMtx: see getDefaultSyncPeriod().
 
 	if(mNetService != NULL)
         return mNetService->getSyncAge(grpId);
@@ -2020,7 +2022,7 @@ void     RsGenExchange::setSyncPeriod(const RsGxsGroupId& grpId,uint32_t age_in_
 
 uint32_t RsGenExchange::getStoragePeriod(const RsGxsGroupId& grpId)
 {
-	RS_STACK_MUTEX(mGenMtx) ;
+	// No mGenMtx: see getDefaultSyncPeriod().
 
 	if(!mNetService)
 	{
