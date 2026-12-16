@@ -3158,6 +3158,27 @@ void RsGxsNetService::locked_doMsgUpdateWork(const RsNxsTransacItem *nxsTrans, c
 
     RsGxsMsgUpdate& mui(mClientMsgUpdateMap[peerFrom]) ;
 
+    // The time stamp of the message list these messages were asked from, if
+    // it is older than the one that came with them: messages written by the
+    // peer after that list are not in this transaction.
+
+    uint32_t update_ts = nxsTrans->updateTS;
+    auto pit = mPendingMsgListTS.find(peerFrom);
+
+    if(pit != mPendingMsgListTS.end())
+    {
+        auto git = pit->second.find(grpId);
+
+        if(git != pit->second.end())
+        {
+            update_ts = std::min(update_ts, git->second);
+            pit->second.erase(git);
+
+            if(pit->second.empty())
+                mPendingMsgListTS.erase(pit);
+        }
+    }
+
     // now update the peer's entry for this grp id
 
     if(mPartialMsgUpdates[peerFrom].find(grpId) != mPartialMsgUpdates[peerFrom].end())
@@ -3171,7 +3192,7 @@ void RsGxsNetService::locked_doMsgUpdateWork(const RsNxsTransacItem *nxsTrans, c
 #ifdef NXS_NET_DEBUG_0
         GXSNETDEBUG_PG(nxsTrans->PeerId(),grpId) << "  this is a full update. Updating time stamp." << std::endl;
 #endif
-        mui.msgUpdateInfos[grpId].time_stamp = nxsTrans->updateTS;
+        mui.msgUpdateInfos[grpId].time_stamp = update_ts;
         IndicateConfigChanged();
     }
 }
@@ -3489,6 +3510,15 @@ void RsGxsNetService::locked_genReqMsgTransaction(NxsTransaction* tr)
         GXSNETDEBUG_PG(item->PeerId(),grpId) << "  Request list: " << reqList.size() << " elements." << std::endl;
 #endif
         locked_pushMsgTransactionFromList(reqList, tr->mTransaction->PeerId(), transN);
+
+        // Keep the time stamp of this list for when the messages arrive.
+        {
+            std::map<RsGxsGroupId, uint32_t>& pending(mPendingMsgListTS[pid]);
+            auto pit = pending.find(grpId);
+
+            if(pit == pending.end() || tr->mTransaction->updateTS < pit->second)
+                pending[grpId] = tr->mTransaction->updateTS;
+        }
 
         if(reqListSizeExceeded)
         {
