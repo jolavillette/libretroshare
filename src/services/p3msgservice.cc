@@ -2592,6 +2592,16 @@ bool p3MsgService::receiveGxsTransMail( const RsGxsId& authorId,
 	Dbg2() << __PRETTY_FUNCTION__ << " " << authorId << ", " << recipientId
 	       << ",, " << dataSize << std::endl;
 
+	// Same permission check as the global router path does before
+	// receiveGRouterData(): "accept distant messages from contacts only" or
+	// "from nobody" applies to GxsTrans mail too.
+	if(!acceptDataFromPeer(authorId))
+	{
+		RsInfo() << __PRETTY_FUNCTION__ << " mail from " << authorId
+		         << " refused by the distant messaging permissions." << std::endl;
+		return true;
+	}
+
 	Sha1CheckSum hash = RsDirUtil::sha1sum(data, dataSize);
 
 	{
