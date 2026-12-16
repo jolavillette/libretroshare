@@ -1744,6 +1744,7 @@ int	ftServer::tick()
 		last_law_priority_tasks_handling_time = now ;
 
 		mFtDataplex->deleteUnusedServers() ;
+		mFtDataplex->deleteUnsharedServers() ;
 		mFtDataplex->handlePendingCrcRequests() ;
 		mFtDataplex->dispatchReceivedChunkCheckSum() ;
 		cleanTimedOutSearches();

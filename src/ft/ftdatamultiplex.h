@@ -114,6 +114,7 @@ class ftDataMultiplex: public ftDataRecv, public RsQueueThread
 
         void deleteUnusedServers() ;
         bool deleteServer(const RsFileHash& hash);	// deletes FtServers for the given hash. Used when removing an extra file from shares.
+        void deleteUnsharedServers() ;				// deletes the FtServers of the files that are not shared anymore.
         void handlePendingCrcRequests() ;
 
 		/*************** SEND INTERFACE (calls ftDataSend) *******************/
