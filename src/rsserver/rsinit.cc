@@ -70,6 +70,7 @@
 #include <dirent.h>
 #include <sys/types.h>
 #include <sys/stat.h>
+#include <future>
 #include <openssl/rand.h>
 #include <openssl/err.h>
 #include <fcntl.h>
@@ -1555,6 +1556,42 @@ int RsServer::StartupRetroShare()
 		std::string currGxsDir = RsAccounts::AccountDirectory() + "/gxs";
         RsDirUtil::checkCreateDirectory(currGxsDir);
 
+	/* Opening an encrypted database derives its key first (SQLCipher 4:
+	 * PBKDF2-HMAC-SHA512, 256000 rounds), about 0.2 s of CPU per database on
+	 * a phone. The databases are opened in parallel, one thread each, while
+	 * the rest is set up; each service below takes its own. */
+	const std::string gxsDbDir = currGxsDir + "/";
+	auto openGxsDb = [&gxsDbDir](const char* dbName, RsServiceType serviceType)
+	{
+		return std::async( std::launch::async,
+		                   [&gxsDbDir, dbName, serviceType]()
+		{
+			return static_cast<RsGeneralDataService*>( new RsDataService(
+			            gxsDbDir, dbName, static_cast<uint16_t>(serviceType), nullptr,
+			            rsInitConfig->gxs_passwd ) );
+		} );
+	};
+	auto gxsidDb = openGxsDb("gxsid_db", RsServiceType::GXSID);
+	auto gxscirclesDb = openGxsDb("gxscircles_db", RsServiceType::GXSCIRCLE);
+	auto postedDb = openGxsDb("posted_db", RsServiceType::POSTED);
+#ifdef RS_USE_WIKI
+	auto wikiDb = openGxsDb("wiki_db", RsServiceType::WIKI);
+#endif
+	auto gxsforumsDb = openGxsDb("gxsforums_db", RsServiceType::FORUMS);
+	auto gxschannelsDb = openGxsDb("gxschannels_db", RsServiceType::CHANNELS);
+#ifdef RS_USE_CALENDAR
+	auto calendarDb = openGxsDb("calendar_db", RsServiceType::CALENDAR);
+#endif
+#ifdef RS_USE_PHOTO
+	auto photoDb = openGxsDb("photoV2_db", RsServiceType::PHOTO);
+#endif
+#ifdef RS_USE_WIRE
+	auto wireDb = openGxsDb("wire_db", RsServiceType::WIRE);
+#endif
+#ifdef RS_GXS_TRANS
+	auto gxstransDb = openGxsDb("gxstrans_db", RsServiceType::GXS_TRANS);
+#endif
+
         RsNxsNetMgr* nxsMgr =  new RsNxsNetMgrImpl(serviceCtrl);
 
         /**** GXS Dist sync service ****/
@@ -1568,16 +1605,14 @@ int RsServer::StartupRetroShare()
 
         /**** Identity service ****/
 
-        RsGeneralDataService* gxsid_ds = new RsDataService(currGxsDir + "/", "gxsid_db",
-                        RS_SERVICE_GXS_TYPE_GXSID, NULL, rsInitConfig->gxs_passwd);
+        RsGeneralDataService* gxsid_ds = gxsidDb.get();
 
         // init gxs services
 	PgpAuxUtils *pgpAuxUtils = new PgpAuxUtilsImpl();
         p3IdService *mGxsIdService = new p3IdService(gxsid_ds, NULL, pgpAuxUtils);
 
         // circles created here, as needed by Ids.
-        RsGeneralDataService* gxscircles_ds = new RsDataService(currGxsDir + "/", "gxscircles_db",
-                        RS_SERVICE_GXS_TYPE_GXSCIRCLE, NULL, rsInitConfig->gxs_passwd);
+        RsGeneralDataService* gxscircles_ds = gxscirclesDb.get();
 
 	// create GxsCircles - early, as IDs need it.
         p3GxsCircles *mGxsCircles = new p3GxsCircles(gxscircles_ds, NULL, mGxsIdService, pgpAuxUtils);
@@ -1617,9 +1652,7 @@ int RsServer::StartupRetroShare()
 
         RsSystemEvent::sendStartupStep(RsStartupStep::OPENING_BOARDS);
 
-        RsGeneralDataService* posted_ds = new RsDataService(currGxsDir + "/", "posted_db",
-                        RS_SERVICE_GXS_TYPE_POSTED,
-			NULL, rsInitConfig->gxs_passwd);
+        RsGeneralDataService* posted_ds = postedDb.get();
 
         p3Posted *mPosted = new p3Posted(posted_ds, NULL, mGxsIdService);
 
@@ -1635,9 +1668,7 @@ int RsServer::StartupRetroShare()
         /**** Wiki GXS service ****/
 
 #ifdef RS_USE_WIKI
-        RsGeneralDataService* wiki_ds = new RsDataService(currGxsDir + "/", "wiki_db",
-                        RS_SERVICE_GXS_TYPE_WIKI,
-                        NULL, rsInitConfig->gxs_passwd);
+        RsGeneralDataService* wiki_ds = wikiDb.get();
 
         p3Wiki *mWiki = new p3Wiki(wiki_ds, NULL, mGxsIdService);
         // create GXS wiki service
@@ -1654,9 +1685,7 @@ int RsServer::StartupRetroShare()
 
 	RsSystemEvent::sendStartupStep(RsStartupStep::OPENING_FORUMS);
 
-	RsGeneralDataService* gxsforums_ds = new RsDataService(
-	            currGxsDir + "/", "gxsforums_db", RS_SERVICE_GXS_TYPE_FORUMS,
-	            nullptr, rsInitConfig->gxs_passwd );
+	RsGeneralDataService* gxsforums_ds = gxsforumsDb.get();
 
     p3GxsForums* mGxsForums = new p3GxsForums( gxsforums_ds, nullptr, mGxsIdService );
 
@@ -1671,8 +1700,7 @@ int RsServer::StartupRetroShare()
 
         RsSystemEvent::sendStartupStep(RsStartupStep::OPENING_CHANNELS);
 
-        RsGeneralDataService* gxschannels_ds = new RsDataService(currGxsDir + "/", "gxschannels_db",
-                                                            RS_SERVICE_GXS_TYPE_CHANNELS, NULL, rsInitConfig->gxs_passwd);
+        RsGeneralDataService* gxschannels_ds = gxschannelsDb.get();
 
         p3GxsChannels *mGxsChannels = new p3GxsChannels(gxschannels_ds, NULL, mGxsIdService);
 
@@ -1694,8 +1722,7 @@ int RsServer::StartupRetroShare()
 #ifdef RS_USE_CALENDAR
         /**** Calendar GXS service ****/
 
-        RsGeneralDataService* calendar_ds = new RsDataService(currGxsDir + "/", "calendar_db",
-                                                            static_cast<uint16_t>(RsServiceType::CALENDAR), NULL, rsInitConfig->gxs_passwd);
+        RsGeneralDataService* calendar_ds = calendarDb.get();
 
         p3GxsCalendar *mGxsCalendar = new p3GxsCalendar(calendar_ds, NULL, mGxsIdService);
 
@@ -1713,8 +1740,7 @@ int RsServer::StartupRetroShare()
 
 #ifdef RS_USE_PHOTO
         /**** Photo service ****/
-        RsGeneralDataService* photo_ds = new RsDataService(currGxsDir + "/", "photoV2_db",
-                        RS_SERVICE_GXS_TYPE_PHOTO, NULL, rsInitConfig->gxs_passwd);
+        RsGeneralDataService* photo_ds = photoDb.get();
 
         // init gxs services
         p3PhotoService *mPhoto = new p3PhotoService(photo_ds, NULL, mGxsIdService);
@@ -1731,8 +1757,7 @@ int RsServer::StartupRetroShare()
 
 #ifdef RS_USE_WIRE
         /**** Wire GXS service ****/
-        RsGeneralDataService* wire_ds = new RsDataService(currGxsDir + "/", "wire_db",
-                        RS_SERVICE_GXS_TYPE_WIRE, NULL, rsInitConfig->gxs_passwd);
+        RsGeneralDataService* wire_ds = wireDb.get();
 
         p3Wire *mWire = new p3Wire(wire_ds, NULL, mGxsIdService);
 
@@ -1767,9 +1792,7 @@ int RsServer::StartupRetroShare()
 	RsSystemEvent::sendStartupStep(RsStartupStep::OPENING_MAIL);
 
 #	ifdef RS_GXS_TRANS
-	RsGeneralDataService* gxstrans_ds = new RsDataService(
-	            currGxsDir + "/", "gxstrans_db", RS_SERVICE_TYPE_GXS_TRANS,
-	            NULL, rsInitConfig->gxs_passwd );
+	RsGeneralDataService* gxstrans_ds = gxstransDb.get();
 	mGxsTrans = new p3GxsTrans(gxstrans_ds, NULL, *mGxsIdService);
 
 	RsGxsNetService* gxstrans_ns = new RsGxsNetService(
