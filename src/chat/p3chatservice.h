@@ -150,6 +150,7 @@ public:
     virtual uint32_t getDistantChatPermissionFlags() override;
     virtual bool getDistantChatStatus(const DistantChatPeerId& pid,DistantChatPeerInfo& info) override;
     virtual bool closeDistantChatConnexion(const DistantChatPeerId &pid) override;
+    virtual void setDistantChatIdlePause(uint32_t seconds) override;
 
 	/*!
 		 * send to all peers online
