@@ -533,6 +533,17 @@ uint32_t ftController::getQueueSize()
 	return _max_active_downloads ;
 }
 
+void ftController::indicateTransfersChanged()
+{
+	bool downloading = false;
+	{
+		RS_STACK_MUTEX(ctrlMutex);
+		downloading = !mDownloads.empty() || !mPendingRequests.empty();
+	}
+	if(downloading)
+		IndicateConfigChanged();	// SAVE_WHEN_CLOSING: written by the final save
+}
+
 void ftController::moveInQueue(const RsFileHash& hash,QueueMove mv)
 {
 	RsStackMutex mtx(ctrlMutex) ;

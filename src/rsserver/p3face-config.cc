@@ -21,6 +21,7 @@
  *******************************************************************************/
 
 #include "rsserver/p3face.h"
+#include "ft/ftcontroller.h"
 
 #include <iostream>
 #include "pqi/authssl.h"
@@ -62,8 +63,10 @@
 
 void RsServer::ConfigFinalSave()
 {
-	//TODO: force saving of transfers
-	//ftserver->saveFileTransferStatus();
+	/* The progress of the downloads is saved every few minutes: what was
+	 * downloaded since then is saved now with the rest of the configuration. */
+	if(mFtServer && mFtServer->getController())
+		mFtServer->getController()->indicateTransfersChanged();
 
 #ifdef RS_AUTOLOGIN
 	if(!RsInit::getAutoLogin()) RsInit::RsClearAutoLogin();

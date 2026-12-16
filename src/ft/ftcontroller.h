@@ -171,6 +171,10 @@ public:
 		void setQueueSize(uint32_t size) ;
 		uint32_t getQueueSize() ;
 
+		/// The progress of the downloads is saved every few minutes only: marks it for the final save at quit,
+		/// so that a restart takes the downloads back where they stopped.
+		void indicateTransfersChanged();
+
 		/* get Details of File Transfers */
         void FileDownloads(std::list<RsFileHash> &hashs);
 
