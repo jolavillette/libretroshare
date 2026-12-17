@@ -1722,6 +1722,37 @@ bool DistributedChatService::getChatLobbyInfo(const ChatLobbyId& id,ChatLobbyInf
 
 void DistributedChatService::invitePeerToLobby(const ChatLobbyId& lobby_id, const RsPeerId& peer_id,bool connexion_challenge) 
 {
+	/* The item for a friend who is not connected would be dropped: the invitation is kept and sent when he
+	 * connects (sendPendingLobbyInvites). */
+	if(!connexion_challenge && !mServControl->isPeerConnected(mServType, peer_id))
+	{
+		RS_STACK_MUTEX(mDistributedChatMtx);
+		if(_chat_lobbys.find(lobby_id) != _chat_lobbys.end())
+			_pending_lobby_invites[peer_id].insert(lobby_id) ;
+		return ;
+	}
+
+	sendLobbyInviteItems(lobby_id, peer_id, connexion_challenge) ;
+}
+
+void DistributedChatService::sendPendingLobbyInvites(const RsPeerId& peer_id)
+{
+	std::set<ChatLobbyId> lobbies ;
+	{
+		RS_STACK_MUTEX(mDistributedChatMtx);
+		auto it = _pending_lobby_invites.find(peer_id) ;
+		if(it == _pending_lobby_invites.end())
+			return ;
+		lobbies.swap(it->second) ;
+		_pending_lobby_invites.erase(it) ;
+	}
+
+	for(const ChatLobbyId& lobby_id : lobbies)
+		sendLobbyInviteItems(lobby_id, peer_id, false) ;	// a lobby left meanwhile is skipped there
+}
+
+void DistributedChatService::sendLobbyInviteItems(const ChatLobbyId& lobby_id, const RsPeerId& peer_id,bool connexion_challenge)
+{
 #ifdef DEBUG_CHAT_LOBBIES
 	if(connexion_challenge)
 		std::cerr << "Sending connection challenge accept to peer " << peer_id << " for lobby "<< std::hex << lobby_id << std::dec << std::endl;
