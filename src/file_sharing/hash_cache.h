@@ -85,6 +85,12 @@ public:
 	void togglePauseHashingProcess() ;
 	bool hashingProcessPaused();
 
+	/// Writes the hash database if it changed since its last write. The
+	/// hashing thread writes it at most every
+	/// MIN_INTERVAL_BETWEEN_HASH_CACHE_SAVE seconds: called once that thread
+	/// is stopped, so that the files hashed since are not hashed again.
+	void saveChanges();
+
 	void threadTick() override; /// @see RsTickingThread
 
     friend std::ostream& operator<<(std::ostream& o,const HashStorageInfo& info) ;
