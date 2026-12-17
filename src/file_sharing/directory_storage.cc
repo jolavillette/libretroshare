@@ -331,20 +331,6 @@ void DirectoryStorage::checkSave()
 	   }
 	}
 }
-
-void DirectoryStorage::saveChanges()
-{
-    {
-        RS_STACK_MUTEX(mDirStorageMtx) ;
-
-        if(!mChanged)
-            return ;
-
-        mLastSavedTime = time(NULL) ;
-        mChanged = false ;
-    }
-    save(mFileName) ;
-}
 /******************************************************************************************************************/
 /*                                           Local Directory Storage                                              */
 /******************************************************************************************************************/
