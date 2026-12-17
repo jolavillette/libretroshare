@@ -42,6 +42,7 @@ RsItem *RsChatSerialiser::create_item(uint16_t service_id,uint8_t item_sub_id) c
 	case RS_PKT_SUBTYPE_DEFAULT: return new RsChatMsgItem();
 	case RS_PKT_SUBTYPE_PRIVATECHATMSG_CONFIG: return new RsPrivateChatMsgConfigItem();
 	case RS_PKT_SUBTYPE_CHAT_STATUS: return new RsChatStatusItem();
+	case RS_PKT_SUBTYPE_CHAT_RECEIPT: return new RsChatReceiptItem();
 	case RS_PKT_SUBTYPE_CHAT_AVATAR: return new RsChatAvatarItem();
 	case RS_PKT_SUBTYPE_CHAT_LOBBY_SIGNED_MSG: return new RsChatLobbyMsgItem();
 	case RS_PKT_SUBTYPE_CHAT_LOBBY_INVITE: return new RsChatLobbyInviteItem();
@@ -162,6 +163,14 @@ void RsChatStatusItem::serial_process(RsGenericSerializer::SerializeJob j,RsGene
 {
     RsTypeSerializer::serial_process(j,ctx,flags,"flags") ;
     RsTypeSerializer::serial_process(j,ctx,TLV_TYPE_STR_MSG,status_string,"status_string") ;
+}
+
+void RsChatReceiptItem::serial_process(RsGenericSerializer::SerializeJob j,RsGenericSerializer::SerializeContext& ctx)
+{
+    RS_SERIAL_PROCESS(version) ;
+    RS_SERIAL_PROCESS(kind) ;
+    RS_SERIAL_PROCESS(flags) ;
+    RS_SERIAL_PROCESS(msgs) ;
 }
 
 void RsChatAvatarItem::serial_process(RsGenericSerializer::SerializeJob j,RsGenericSerializer::SerializeContext& ctx)
