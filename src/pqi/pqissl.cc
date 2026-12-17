@@ -1902,8 +1902,20 @@ int pqissl::readdata(void *data, int len)
 				out += "pqissl::readdata() " + PeerId().toStdString();
 				rs_sprintf_append(out, " SSL_read() SSL_ERROR_ZERO_RETURN : nReadZero: %d", n_read_zero);
 
-				if ((PQISSL_MAX_READ_ZERO_COUNT < n_read_zero)
-					&& (time(NULL) - mReadZeroTS > PQISSL_MAX_READ_ZERO_TIME)) 
+				/* Case (2) with the peer's TLS close_notify in hand: it closed
+				 * the link on purpose and sends nothing more on it. Reset now,
+				 * so that it counts as offline at once and what we send next
+				 * waits for the next link instead of going into this one. The
+				 * count is kept for a zero read without a close_notify. */
+				const bool closeNotify =
+				        SSL_get_shutdown(ssl_connection) & SSL_RECEIVED_SHUTDOWN;
+				if (closeNotify)
+					RsInfo() << "pqissl: " << PeerId() << " at "
+					         << sockaddr_storage_tostring(remote_addr)
+					         << " closed the connection (TLS close_notify)";
+
+				if (closeNotify || ((PQISSL_MAX_READ_ZERO_COUNT < n_read_zero)
+					&& (time(NULL) - mReadZeroTS > PQISSL_MAX_READ_ZERO_TIME)))
 				{
 					out += " Count passed Limit, shutting down!";
 					rs_sprintf_append(out, " ReadZero Age: %ld", time(NULL) - mReadZeroTS);
