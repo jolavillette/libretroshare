@@ -39,6 +39,8 @@ RsItem* RsMobileLinkSerialiser::create_item(uint16_t service, uint8_t subtype) c
 	case RS_PKT_SUBTYPE_MOBILE_LINK_HELD_ACK: return new RsMobileLinkHeldAckItem();
 	case RS_PKT_SUBTYPE_MOBILE_LINK_FILES: return new RsMobileLinkFilesItem();
 	case RS_PKT_SUBTYPE_MOBILE_LINK_GXS_PUSH: return new RsMobileLinkGxsPushItem();
+	case RS_PKT_SUBTYPE_MOBILE_LINK_GXS_PUSH_QUIET:
+		return new RsMobileLinkGxsPushQuietItem();
 	default: return nullptr;
 	}
 }
