@@ -53,11 +53,22 @@ bool pqiIpAddress::validAddress() const
 }
 
 
-bool 	pqiIpAddrList::updateIpAddressList(const pqiIpAddress &addr)  
+bool 	pqiIpAddrList::updateIpAddressList(const pqiIpAddress &addrIn)
 {
 	std::list<pqiIpAddress>::iterator it;
 	bool add = false;
 	bool newAddr = true;
+
+	/* An address already in the list keeps the sources it has: they are
+	 * added to the ones of the new entry, whichever of the two is kept. */
+	pqiIpAddress addr(addrIn);
+	for(it = mAddrs.begin(); it != mAddrs.end(); ++it)
+		if (it->sameAddress(addr))
+		{
+			it->mSrc |= addr.mSrc;
+			addr.mSrc = it->mSrc;
+			break;
+		}
 
 #ifdef IPADDR_DEBUG
 	std::cerr << "pqiIpAddrList::updateIpAddressList()";
