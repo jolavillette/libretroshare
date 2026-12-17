@@ -26,6 +26,7 @@
 #include <string>
 #include <list>
 #include <set>
+#include <system_error>
 
 #include "retroshare/rstypes.h"
 #include "retroshare/rstokenservice.h"
@@ -36,6 +37,11 @@
 
 
 class RsGxsCircles;
+
+/// Defined when RsGxsCircles::requestSynchronization() and
+/// RsGxsCircles::resetSynchronization() exist, for the code that builds
+/// against several versions of the library.
+#define RS_GXS_CIRCLES_SYNCHRONIZATION 1
 
 /**
  * Pointer to global instance of RsGxsCircles service implementation
@@ -428,6 +434,26 @@ public:
 	 */
 	virtual bool cancelCircleMembership(
 	        const RsGxsId& ownGxsId, const RsGxsCircleId& circleId ) = 0;
+
+	/**
+	 * @brief Ask the friends online for their new circles and membership
+	 *  messages now, as when the user refreshes the list of circles.
+	 *  Synchronization happens by itself otherwise: call it only on a request
+	 *  of the user.
+	 * @jsonapi{development}
+	 * @return success or error details
+	 */
+	virtual std::error_condition requestSynchronization() = 0;
+
+	/**
+	 * @brief Forget when each friend last sent circle news, and ask the
+	 *  friends online again at once: they send their whole lists, and what
+	 *  this node lacks comes, a circle it could not read until now included.
+	 *  It costs data: call it only on a request of the user.
+	 * @jsonapi{development}
+	 * @return success or error details
+	 */
+	virtual std::error_condition resetSynchronization() = 0;
 
 	/// default base URL used for circle links @see exportCircleLink
 	static const std::string DEFAULT_CIRCLE_BASE_URL;
