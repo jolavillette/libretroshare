@@ -48,13 +48,15 @@ class p3ServiceInfo: public p3Service, public pqiMonitor
 		virtual int   tick();
 		virtual int   status();
 
+		/// Handles the service list of a friend in the thread that reads its link
+		virtual bool  recvItem(RsItem *item) override;
+
 		/*************** pqiMonitor callback ***********************/
 		virtual void statusChange(const std::list<pqipeer> &plist);
 
 	private:
 
 		bool    sendPackets();
-		bool 	processIncoming();
 
 		bool 	recvServiceInfoList(RsServiceInfoListItem *item);
 		int 	sendServiceInfoList(const RsPeerId &peerid);
