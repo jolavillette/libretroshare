@@ -43,6 +43,10 @@
 #include "retroshare/rsevents.h"
 #include "retroshare/rsversion.h"
 
+/// Debug probe, util/rssocketcensus.cc: counts what each event stream sends.
+void rsCountJsonApiEvent(
+        uint32_t stream, int streamType, const std::string& message );
+
 // Generated at compile time
 #include "jsonapi/jsonapi-includes.inl"
 
@@ -452,7 +456,7 @@ JsonApiServer::JsonApiServer(): configMutex("JsonApiServer config"),
 			const std::weak_ptr<rb::Session> weakSession(session);
 			RsEventsHandlerId_t hId = rsEvents->generateUniqueHandlerId();
 			std::function<void(std::shared_ptr<const RsEvent>)> multiCallback =
-			        [weakSession, weakService, hId](
+			        [weakSession, weakService, hId, eventType](
 			        std::shared_ptr<const RsEvent> event )
 			{
 				auto lService = weakService.lock();
@@ -462,7 +466,7 @@ JsonApiServer::JsonApiServer(): configMutex("JsonApiServer config"),
 					return;
 				}
 
-				lService->schedule( [weakSession, hId, event]()
+				lService->schedule( [weakSession, hId, event, eventType]()
 				{
 					auto session = weakSession.lock();
 					if(!session || session->is_closed())
@@ -479,6 +483,8 @@ JsonApiServer::JsonApiServer(): configMutex("JsonApiServer config"),
 					std::stringstream message;
 					message << "data: " << compactJSON << ctx.mJson << "\n\n";
 
+					rsCountJsonApiEvent(
+					            hId, static_cast<int>(eventType), message.str() );
 					session->yield(message.str());
 				} );
 			};
