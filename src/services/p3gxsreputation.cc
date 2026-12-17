@@ -362,6 +362,13 @@ void p3GxsReputation::updateStaticIdentityFlags()
     }
 }
 
+// True when no own opinion was ever set for this identity: setOwnOpinion() always stamps mOwnOpinionTs, for a neutral
+// opinion too.
+static bool ownOpinionNeverSet(const Reputation& rep)
+{
+	return rep.mOwnOpinionTs == 0 && rep.mOwnOpinion == static_cast<int32_t>(RsOpinion::NEUTRAL);
+}
+
 void p3GxsReputation::cleanup()
 {
 	// remove opinions from friends that havn't been seen online for more than the specified delay
@@ -393,11 +400,11 @@ void p3GxsReputation::cleanup()
                 should_delete = true;
             }
 
-            // Delete slots with basically no information
+            // Delete slots with basically no information. A neutral opinion set by the user is kept: a contact
+            // without an entry would take the automatic positive opinion again.
 
 			if( it->second.mOpinions.empty() &&
-			        it->second.mOwnOpinion ==
-			            static_cast<int32_t>(RsOpinion::NEUTRAL) &&
+			        ownOpinionNeverSet(it->second) &&
 			        it->second.mOwnerNode.isNull() )
             {
 #ifdef DEBUG_REPUTATION
@@ -459,6 +466,8 @@ void p3GxsReputation::cleanup()
 	// Note: the call to rsIdentity->isARegularContact() is done off-mutex, in order to avoid a cross-deadlock, as
 	// normally, p3GxsReputation gets called by p3dentity and not te reverse. That explains the weird implementation
 	// of these two loops.
+	// Only a contact whose own opinion was never set takes the automatic positive opinion: a neutral opinion the user
+	// chose stays.
 	{
         std::list<RsGxsId> should_set_to_positive_candidates ;
 
@@ -467,14 +476,13 @@ void p3GxsReputation::cleanup()
 			RsStackMutex stack(mReputationMtx); /****** LOCKED MUTEX *******/
 
 			for(std::map<RsGxsId,Reputation>::iterator it(mReputations.begin());it!=mReputations.end();++it)
-				if( it->second.mOwnOpinion ==
-				        static_cast<int32_t>(RsOpinion::NEUTRAL) )
+				if(ownOpinionNeverSet(it->second))
 					should_set_to_positive_candidates.push_back(it->first) ;
 		}
 
 		for(std::list<RsGxsId>::const_iterator it(should_set_to_positive_candidates.begin());it!=should_set_to_positive_candidates.end();++it)
 			if(rsIdentity->isARegularContact(*it))
-				    setOwnOpinion(*it, RsOpinion::POSITIVE);
+				    applyAutoPositiveOpinion(*it);
 	}
 }
 
@@ -1028,8 +1036,18 @@ bool p3GxsReputation::getOwnOpinion(
     return true;
 }
 
-bool p3GxsReputation::setOwnOpinion(
-        const RsGxsId& gxsid, RsOpinion opinion )
+bool p3GxsReputation::setOwnOpinion(const RsGxsId& gxsid, RsOpinion opinion)
+{
+	return storeOwnOpinion(gxsid, opinion, false);
+}
+
+bool p3GxsReputation::applyAutoPositiveOpinion(const RsGxsId& gxsid)
+{
+	return storeOwnOpinion(gxsid, RsOpinion::POSITIVE, true);
+}
+
+bool p3GxsReputation::storeOwnOpinion(
+        const RsGxsId& gxsid, RsOpinion opinion, bool only_if_never_set )
 {
 #ifdef DEBUG_REPUTATION
     std::cerr << "setOwnOpinion(): for GXS id " << gxsid << " to " << opinion << std::endl;
@@ -1046,6 +1064,12 @@ bool p3GxsReputation::setOwnOpinion(
 
 	/* find matching Reputation */
 	rit = mReputations.find(gxsid);
+
+	// The automatic positive opinion of a contact: given only when the option is on and no own opinion was ever set,
+	// checked under the same lock as the change, so that an opinion the user sets meanwhile is never replaced.
+	if( only_if_never_set && ( !mAutoSetPositiveOptionToContacts ||
+	        (rit != mReputations.end() && !ownOpinionNeverSet(rit->second)) ) )
+		return false;
     
 	if (rit == mReputations.end())
 	{

@@ -119,6 +119,7 @@ public:
 
 	virtual void setAutoPositiveOpinionForContacts(bool b) ;
 	virtual bool autoPositiveOpinionForContacts() ;
+	virtual bool applyAutoPositiveOpinion(const RsGxsId& id) ;
 
 	virtual void setRememberBannedIdThreshold(uint32_t days) ;
 	virtual uint32_t rememberBannedIdThreshold() ;
@@ -143,6 +144,7 @@ public:
     virtual bool loadList(std::list<RsItem*>& load) ;
 
 private:
+	bool storeOwnOpinion(const RsGxsId& gxsid, RsOpinion opinion, bool only_if_never_set);
 	bool getIdentityFlagsAndOwnerId(const RsGxsId& gxsid, uint32_t& identity_flags, RsPgpId &owner_id);
 
     bool 	processIncoming();
