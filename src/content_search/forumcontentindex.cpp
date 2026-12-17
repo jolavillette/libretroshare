@@ -25,15 +25,18 @@
 #include "util/rsdebug.h"
 #include "util/rsurl.h"
 
+#include <algorithm>
+#include <chrono>
 #include <filesystem>
 
 namespace
 {
-/* Bump when the table definition changes: the table is then dropped,
+/* Bump when the table definitions change: the tables are then dropped,
  * re-created and filled again from the GXS database.
  * 1: FTS4, unicode61 tokenizer, newest first.
- * 2: whole posts extracted from their HTML, whatever their number of tags. */
-constexpr int FORUM_INDEX_SCHEMA_VERSION = 2;
+ * 2: whole posts extracted from their HTML, whatever their number of tags.
+ * 3: forum_index_docs, the forum of every row. */
+constexpr int FORUM_INDEX_SCHEMA_VERSION = 3;
 
 /* Columns, in this order:
  *  0 group_id   forum id
@@ -49,6 +52,22 @@ const char* const CREATE_TABLE_SQL =
         "group_id, msg_id, title, content, publish_ts, "
         "notindexed=group_id, notindexed=msg_id, notindexed=publish_ts, "
         "tokenize=unicode61 \"remove_diacritics=1\", prefix=\"2,3\");";
+
+/* The forum of every row of forum_index, by docid. FTS does not index
+ * group_id, and a WHERE on it reads every row of the index with its content:
+ * removing one forum took about a minute on a big profile, with the index
+ * mutex held. This table finds the rows of a forum through its index. */
+const char* const CREATE_DOCS_TABLE_SQL =
+        "CREATE TABLE forum_index_docs("
+        "docid INTEGER PRIMARY KEY, group_id TEXT NOT NULL);";
+const char* const CREATE_DOCS_INDEX_SQL =
+        "CREATE INDEX forum_index_docs_group ON forum_index_docs(group_id);";
+
+/* Rows removed per step when a forum leaves the index, the mutex released
+ * between two steps: removing a row from FTS reads and tokenizes its content
+ * again, so a big forum takes seconds and a search must not wait for all of
+ * it. */
+constexpr size_t FORUM_REMOVAL_BATCH = 200;
 
 /* User input is reduced to plain words before reaching the FTS query parser,
  * so FTS operators and syntax errors can not come from it, not even from the
@@ -98,6 +117,9 @@ struct Statement
 	}
 	int64_t columnInt64(int i) { return sqlite3_column_int64(mStmt, i); }
 
+	/// Ready to run again, the bindings are kept until bound again
+	void reset() { sqlite3_reset(mStmt); }
+
 private:
 	sqlite3* mDb;
 	sqlite3_stmt* mStmt;
@@ -110,7 +132,12 @@ ForumContentIndex::ForumContentIndex(
     mUsable(false), mNeedsFullReindex(false)
 {
 	RS_STACK_MUTEX(mIndexMtx);
+	const auto start = std::chrono::steady_clock::now();
 	removeOldIndexes();
+	const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+	            std::chrono::steady_clock::now() - start ).count();
+	if(ms >= 500)
+		RsInfo() << "ForumContentIndex: old indexes checked in " << ms << " ms";
 	openDatabase();
 }
 
@@ -147,17 +174,69 @@ bool ForumContentIndex::exec(const char* sql)
 	return false;
 }
 
+void ForumContentIndex::useWriteAheadLog()
+{
+	/* With the default rollback journal a commit syncs the journal and the
+	 * file to the disk: each post indexed took 0.9 s to commit on a hard disk
+	 * (morkitu), under mIndexMtx and in the forums service tick. In WAL mode
+	 * with synchronous=NORMAL a commit only appends to the -wal file; the
+	 * disk is synced at checkpoints, every 1000 pages. The file stays
+	 * consistent after a power loss, which may lose the last commits: those
+	 * posts are then missing from the search results until the next full
+	 * re-index. journal_size_limit cuts the -wal file back after a
+	 * checkpoint, as a full re-index fills it with the whole index. */
+	std::string mode;
+	{
+		Statement wal(mDb->getSqlHandle(), "PRAGMA journal_mode = WAL;");
+		if(wal.ok() && wal.step() == SQLITE_ROW) mode = wal.columnText(0);
+	}
+	if(mode != "wal")
+		RsWarn() << "ForumContentIndex: journal mode \"" << mode
+		         << "\" instead of wal, each commit syncs the disk";
+
+	exec("PRAGMA synchronous = NORMAL;");
+	exec("PRAGMA journal_size_limit = 16777216;");
+}
+
 std::error_condition ForumContentIndex::openDatabase()
 {
-	mDb = std::make_unique<RetroDb>(
-	            mDbPath, RetroDb::OPEN_READWRITE_CREATE, mDbKey );
-	if(!mDb->isOpen())
+	/* The steps of the opening are logged when it takes 500 ms or more: it
+	 * runs on the startup path, under mIndexMtx. */
+	using Clock = std::chrono::steady_clock;
+	const auto start = Clock::now();
+	auto last = start;
+	std::string steps;
+	auto lap = [&last, &steps](const char* name)
 	{
+		const auto now = Clock::now();
+		steps += std::string(steps.empty() ? "" : ", ") + name + " " +
+		        std::to_string( std::chrono::duration_cast<
+		                        std::chrono::milliseconds>(now - last).count() )
+		        + " ms";
+		last = now;
+	};
+	std::error_code walError;
+	const auto walSize = std::filesystem::file_size(
+	            std::filesystem::u8path(mDbPath + "-wal"), walError );
+
+	auto open = [this, &lap]()
+	{
+		mDb = std::make_unique<RetroDb>(
+		            mDbPath, RetroDb::OPEN_READWRITE_CREATE, mDbKey );
+		lap("SQLCipher open");
+		if(mDb->isOpen())
+		{
+			useWriteAheadLog();
+			lap("journal mode");
+			return true;
+		}
+
 		RsErr() << "ForumContentIndex: cannot open " << mDbPath
 		        << ", forum content search disabled";
 		mDb.reset();
-		return std::errc::io_error;
-	}
+		return false;
+	};
+	if(!open()) return std::errc::io_error;
 
 	int version = -1;
 	{
@@ -165,6 +244,7 @@ std::error_condition ForumContentIndex::openDatabase()
 		if(st.ok() && st.step() == SQLITE_ROW)
 			version = static_cast<int>(st.columnInt64(0));
 	}
+	lap("user_version");
 
 	/* The version is written only once a full re-index has completed, so an
 	 * interrupted re-index is started again from scratch at next startup. */
@@ -173,15 +253,42 @@ std::error_condition ForumContentIndex::openDatabase()
 		RsInfo() << "ForumContentIndex: creating the forum index (schema "
 		         << version << " -> " << FORUM_INDEX_SCHEMA_VERSION << ")";
 
+		/* The index is filled again from the GXS database anyway, so a new
+		 * file replaces the old one. Dropping the old tables instead rewrites
+		 * the encrypted file page by page, and this runs on the startup path:
+		 * 66 s for 15000 posts. The DROPs below are left for a file that could
+		 * not be removed. */
+		mDb.reset();
+		namespace fs = std::filesystem;
+		std::error_code ec;
+		fs::remove(fs::u8path(mDbPath), ec);
+		if(ec)
+			RsWarn() << "ForumContentIndex: cannot remove " << mDbPath << ": "
+			         << ec.message() << ", the old index is dropped instead";
+		else for(const char* suffix : { "-journal", "-wal", "-shm" })
+			fs::remove(fs::u8path(mDbPath + suffix), ec);
+		if(!open()) return std::errc::io_error;
+
 		if( !exec("DROP TABLE IF EXISTS forum_index;") ||
-		        !exec(CREATE_TABLE_SQL) )
+		        !exec("DROP TABLE IF EXISTS forum_index_docs;") ||
+		        !exec(CREATE_TABLE_SQL) || !exec(CREATE_DOCS_TABLE_SQL) ||
+		        !exec(CREATE_DOCS_INDEX_SQL) )
 		{
 			RsErr() << "ForumContentIndex: the SQLite library has no usable "
 			        << "FTS4 support, forum content search disabled";
 			return std::errc::function_not_supported;
 		}
 		mNeedsFullReindex = true;
+		lap("new index");
 	}
+
+	const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+	            Clock::now() - start ).count();
+	if(ms >= 500)
+		RsInfo() << "ForumContentIndex: index opened in " << ms << " ms ("
+		         << steps << "), -wal file found at start: "
+		         << (walError ? std::string("none")
+		                      : std::to_string(walSize) + " bytes");
 
 	mUsable = true;
 	return std::error_condition();
@@ -300,27 +407,65 @@ std::error_condition ForumContentIndex::indexDocument(
 	RS_STACK_MUTEX(mIndexMtx);
 	if(!mUsable) return std::errc::function_not_supported;
 
+	const auto start = std::chrono::steady_clock::now();
+
 	/* FTS tables have no unique constraint: replace by docid, derived from
 	 * the ids, so indexing the same forum or post twice keeps a single row. */
 	const int64_t id = docId(grpId, msgId);
 
-	Statement del(mDb->getSqlHandle(),
-	              "DELETE FROM forum_index WHERE docid = ?1;");
-	if(!del.ok()) return std::errc::io_error;
-	del.bindInt64(1, id);
-	if(del.step() != SQLITE_DONE) return std::errc::io_error;
+	/* The three statements share one savepoint: alone, each one was a
+	 * transaction of its own, so every post indexed cost three commits and
+	 * their writes to the disk (5.4 s under this mutex, in the forums service
+	 * tick, on a busy hard disk). A savepoint, not BEGIN: a full re-index
+	 * holds the transaction of the connection, and a savepoint nests in it. */
+	if(!exec("SAVEPOINT forum_index_document;")) return std::errc::io_error;
+	auto undo = [this]()
+	{
+		exec("ROLLBACK TO forum_index_document;");
+		exec("RELEASE forum_index_document;");
+		return std::errc::io_error;
+	};
 
-	Statement ins(mDb->getSqlHandle(),
-	              "INSERT INTO forum_index(docid, group_id, msg_id, title, "
-	              "content, publish_ts) VALUES(?1, ?2, ?3, ?4, ?5, ?6);");
-	if(!ins.ok()) return std::errc::io_error;
-	ins.bindInt64(1, id);
-	ins.bindText(2, grpId.toStdString());
-	ins.bindText(3, msgId.isNull() ? std::string() : msgId.toStdString());
-	ins.bindText(4, title);
-	ins.bindText(5, content);
-	ins.bindInt64(6, static_cast<int64_t>(publishTs));
-	if(ins.step() != SQLITE_DONE) return std::errc::io_error;
+	{
+		Statement del(mDb->getSqlHandle(),
+		              "DELETE FROM forum_index WHERE docid = ?1;");
+		if(!del.ok()) return undo();
+		del.bindInt64(1, id);
+		if(del.step() != SQLITE_DONE) return undo();
+
+		Statement ins(mDb->getSqlHandle(),
+		              "INSERT INTO forum_index(docid, group_id, msg_id, title, "
+		              "content, publish_ts) VALUES(?1, ?2, ?3, ?4, ?5, ?6);");
+		if(!ins.ok()) return undo();
+		ins.bindInt64(1, id);
+		ins.bindText(2, grpId.toStdString());
+		ins.bindText(3, msgId.isNull() ? std::string() : msgId.toStdString());
+		ins.bindText(4, title);
+		ins.bindText(5, content);
+		ins.bindInt64(6, static_cast<int64_t>(publishTs));
+		if(ins.step() != SQLITE_DONE) return undo();
+
+		Statement doc(mDb->getSqlHandle(),
+		              "INSERT OR REPLACE INTO forum_index_docs(docid, group_id) "
+		              "VALUES(?1, ?2);");
+		if(!doc.ok()) return undo();
+		doc.bindInt64(1, id);
+		doc.bindText(2, grpId.toStdString());
+		if(doc.step() != SQLITE_DONE) return undo();
+	}
+
+	const auto written = std::chrono::steady_clock::now();
+	if(!exec("RELEASE forum_index_document;")) return undo();
+
+	const auto end = std::chrono::steady_clock::now();
+	const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+	            end - start ).count();
+	if(ms >= 1000)
+		RsInfo() << "ForumContentIndex: document of " << grpId << " indexed in "
+		         << ms << " ms, of which "
+		         << std::chrono::duration_cast<std::chrono::milliseconds>(
+		                end - written ).count()
+		         << " ms to commit";
 
 	return std::error_condition();
 }
@@ -352,14 +497,62 @@ std::error_condition ForumContentIndex::removeForumFromIndex(
 {
 	if(grpId.isNull()) return std::errc::invalid_argument;
 
-	RS_STACK_MUTEX(mIndexMtx);
-	if(!mUsable) return std::errc::function_not_supported;
+	const auto start = std::chrono::steady_clock::now();
+	std::vector<int64_t> docIds;
+	{
+		RS_STACK_MUTEX(mIndexMtx);
+		if(!mUsable) return std::errc::function_not_supported;
 
-	Statement st(mDb->getSqlHandle(),
-	             "DELETE FROM forum_index WHERE group_id = ?1;");
-	if(!st.ok()) return std::errc::io_error;
-	st.bindText(1, grpId.toStdString());
-	if(st.step() != SQLITE_DONE) return std::errc::io_error;
+		Statement st(mDb->getSqlHandle(),
+		             "SELECT docid FROM forum_index_docs WHERE group_id = ?1;");
+		if(!st.ok()) return std::errc::io_error;
+		st.bindText(1, grpId.toStdString());
+
+		int rc;
+		while((rc = st.step()) == SQLITE_ROW) docIds.push_back(st.columnInt64(0));
+		if(rc != SQLITE_DONE) return std::errc::io_error;
+	}
+
+	/* A savepoint, not BEGIN: a full re-index may hold the transaction of the
+	 * connection, and a savepoint nests in it. */
+	for(size_t first = 0; first < docIds.size(); first += FORUM_REMOVAL_BATCH)
+	{
+		RS_STACK_MUTEX(mIndexMtx);
+		if(!mUsable) return std::errc::function_not_supported;
+
+		if(!exec("SAVEPOINT forum_removal;")) return std::errc::io_error;
+		auto undo = [this]()
+		{
+			exec("ROLLBACK TO forum_removal;");
+			exec("RELEASE forum_removal;");
+			return std::errc::io_error;
+		};
+
+		Statement delRow(mDb->getSqlHandle(),
+		                 "DELETE FROM forum_index WHERE docid = ?1;");
+		Statement delDoc(mDb->getSqlHandle(),
+		                 "DELETE FROM forum_index_docs WHERE docid = ?1;");
+		if(!delRow.ok() || !delDoc.ok()) return undo();
+
+		const size_t end = std::min(first + FORUM_REMOVAL_BATCH, docIds.size());
+		for(size_t i = first; i < end; ++i)
+		{
+			delRow.bindInt64(1, docIds[i]);
+			delDoc.bindInt64(1, docIds[i]);
+			if(delRow.step() != SQLITE_DONE || delDoc.step() != SQLITE_DONE)
+				return undo();
+			delRow.reset();
+			delDoc.reset();
+		}
+
+		if(!exec("RELEASE forum_removal;")) return undo();
+	}
+
+	const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+	            std::chrono::steady_clock::now() - start ).count();
+	if(ms >= 1000)
+		RsInfo() << "ForumContentIndex: forum " << grpId << " removed, "
+		         << docIds.size() << " rows in " << ms << " ms";
 
 	return std::error_condition();
 }
@@ -372,11 +565,15 @@ std::error_condition ForumContentIndex::removeForumPostFromIndex(
 	RS_STACK_MUTEX(mIndexMtx);
 	if(!mUsable) return std::errc::function_not_supported;
 
-	Statement st(mDb->getSqlHandle(),
-	             "DELETE FROM forum_index WHERE docid = ?1;");
-	if(!st.ok()) return std::errc::io_error;
-	st.bindInt64(1, docId(grpId, msgId));
-	if(st.step() != SQLITE_DONE) return std::errc::io_error;
+	const int64_t id = docId(grpId, msgId);
+	for(const char* sql : { "DELETE FROM forum_index WHERE docid = ?1;",
+	                        "DELETE FROM forum_index_docs WHERE docid = ?1;" })
+	{
+		Statement st(mDb->getSqlHandle(), sql);
+		if(!st.ok()) return std::errc::io_error;
+		st.bindInt64(1, id);
+		if(st.step() != SQLITE_DONE) return std::errc::io_error;
+	}
 
 	return std::error_condition();
 }
@@ -392,7 +589,8 @@ std::error_condition ForumContentIndex::beginFullReindex()
 	 * ages on a big profile. The pages freed by the DELETE are reused by the
 	 * refill, no VACUUM needed. */
 	if(!exec("BEGIN;")) return std::errc::io_error;
-	if(!exec("PRAGMA user_version = 0;") || !exec("DELETE FROM forum_index;"))
+	if( !exec("PRAGMA user_version = 0;") || !exec("DELETE FROM forum_index;") ||
+	        !exec("DELETE FROM forum_index_docs;") )
 	{
 		exec("ROLLBACK;");
 		return std::errc::io_error;
