@@ -346,14 +346,11 @@ private:
     //
     RsMutex grMtx ;
 
-    // config update/save variables
-    bool _changed ;
     bool _debug_enabled ;
 
     rstime_t _last_autowash_time ;
     rstime_t _last_matrix_update_time ;
     rstime_t _last_debug_output_time ;
-    rstime_t _last_config_changed ;
 
     uint64_t _random_salt ;
 
