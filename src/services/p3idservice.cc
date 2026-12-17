@@ -296,6 +296,17 @@ bool p3IdService::retrieveNxsIdentity(const RsGxsId& group_id,RsNxsGrp *& identi
 
 bool p3IdService::setAsRegularContact(const RsGxsId& id,bool b)
 {
+    // With the automatic positive opinion for contacts, an identity added to the contacts becomes positive when its
+    // own opinion is neutral, even a neutral the user set before: adding it is the user's latest choice. Once it is
+    // a contact, an opinion the user sets stays (getIdDetails() and p3GxsReputation::cleanup() only give the
+    // automatic opinion to a contact whose own opinion was never set).
+    if(b && rsReputations && rsReputations->autoPositiveOpinionForContacts() && !isARegularContact(id))
+    {
+        RsOpinion op;
+        if(rsReputations->getOwnOpinion(id,op) && op == RsOpinion::NEUTRAL)
+            rsReputations->setOwnOpinion(id, RsOpinion::POSITIVE);
+    }
+
     RsStackMutex stack(mIdMtx);
     std::set<RsGxsId>::iterator it = mContacts.find(id) ;
 
@@ -837,15 +848,11 @@ bool p3IdService::getIdDetails(const RsGxsId &id, RsIdentityDetails &details)
             }
 
             // This step is needed, because p3GxsReputation does not know all identities, and might not have any data for
-            // the ones in the contact list. So we change them on demand.
+            // the ones in the contact list. So we change them on demand. Only a contact whose own opinion was never set
+            // takes the automatic positive opinion: a neutral opinion the user chose stays.
 
-            if(is_a_contact && rsReputations->autoPositiveOpinionForContacts())
-			{
-				RsOpinion op;
-				if( rsReputations->getOwnOpinion(id,op) &&
-				        op == RsOpinion::NEUTRAL )
-					rsReputations->setOwnOpinion(id, RsOpinion::POSITIVE);
-			}
+            if(is_a_contact)
+				rsReputations->applyAutoPositiveOpinion(id);
 
 			std::map<RsGxsId,keyTSInfo>::const_iterator it = mKeysTS.find(id) ;
 
