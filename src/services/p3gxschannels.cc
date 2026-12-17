@@ -1268,7 +1268,9 @@ bool p3GxsChannels::getChannelsInfo( const std::list<RsGxsGroupId>& chanIds, std
     }
     else
     {
-		if( !requestGroupInfo(token, opts, chanIds) || waitToken(token) != RsTokenService::COMPLETE )
+		// One channel: high priority, so that another request for group data
+		// (the same channel asked from another thread) does not cancel it.
+		if( !requestGroupInfo(token, opts, chanIds, chanIds.size()==1) || waitToken(token) != RsTokenService::COMPLETE )
 			return false;
     }
 
