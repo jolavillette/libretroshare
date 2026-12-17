@@ -65,7 +65,6 @@ RsServiceInfo p3ServiceInfo::getServiceInfo()
 
 int	p3ServiceInfo::tick()
 {
-	processIncoming();
 	sendPackets();
 	return 0;
 }
@@ -78,48 +77,46 @@ int	p3ServiceInfo::status()
 
 /***** Implementation ******/
 
-bool p3ServiceInfo::processIncoming()
+/* A friend's service list is taken as soon as it arrives, in the thread that
+ * reads the friend's link (p3FastService::recv()), not queued for the next
+ * tick: the items of the other services that follow it on the link are let
+ * through or dropped, as they arrive, by the filter this list sets up
+ * (p3ServiceServer::recvItem()), and a friend whose core was busy when the
+ * link came up sends them only one tick after its list. Among them is the own
+ * contact info that discovery sends once per connection. */
+bool p3ServiceInfo::recvItem(RsItem *item)
 {
-	/* for each packet - pass to specific handler */
-	RsItem *item = NULL;
-	while(NULL != (item = recvItem()))
-	{
-#ifdef DEBUG_INFO
-		std::cerr << "p3ServiceInfo::processingIncoming() Received Item:";
-		std::cerr << std::endl;
-		item->print(std::cerr);
-		std::cerr << std::endl;
-#endif
-		switch(item->PacketSubType())
-		{
-			default:
-				break;
-			case RS_PKT_SUBTYPE_SERVICELIST_ITEM:
-			{
-				// Order is important!.	
-				RsServiceInfoListItem *listItem = dynamic_cast<RsServiceInfoListItem *>(item);
-				if (listItem)
-				{
-					recvServiceInfoList(listItem);
-				}
-				else
-				{
-                    // error.
-					std::cerr << "p3ServiceInfo::processingIncoming() Error with Received Item:";
-					std::cerr << std::endl;
-					item->print(std::cerr);
-					std::cerr << std::endl;
-				}
-			}
-				break;
-		}
+	if (!item)
+		return false;
 
-		/* clean up */
-		delete item;
+#ifdef DEBUG_INFO
+	std::cerr << "p3ServiceInfo::recvItem() Received Item:";
+	std::cerr << std::endl;
+	item->print(std::cerr);
+	std::cerr << std::endl;
+#endif
+
+	if (item->PacketSubType() == RS_PKT_SUBTYPE_SERVICELIST_ITEM)
+	{
+		RsServiceInfoListItem *listItem = dynamic_cast<RsServiceInfoListItem *>(item);
+		if (listItem)
+		{
+			recvServiceInfoList(listItem);
+		}
+		else
+		{
+			// error.
+			std::cerr << "p3ServiceInfo::recvItem() Error with Received Item:";
+			std::cerr << std::endl;
+			item->print(std::cerr);
+			std::cerr << std::endl;
+		}
 	}
-	return true ;
-} 
-	
+
+	delete item;
+	return true;
+}
+
 
 bool convertServiceInfoToItem(
 		const RsPeerServiceInfo &info, 
