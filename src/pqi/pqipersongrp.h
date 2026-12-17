@@ -108,6 +108,7 @@ void	noteOutgoing( const RsPeerId& id, uint16_t service, uint8_t subtype,
 	/*** callback from children ****/
 bool    notifyConnect(const RsPeerId& id, uint32_t type, bool success, bool isIncomingConnection, const struct sockaddr_storage &remote_peer_address);
 //bool    notifyConnect(std::string id, uint32_t type, bool success);
+void    notifyFirstItem(const RsPeerId& id);
 
 	// tick interfaces.
 virtual int tick();
