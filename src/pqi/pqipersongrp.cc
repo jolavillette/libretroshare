@@ -533,7 +533,7 @@ void pqipersongrp::noteIncoming( const RsPeerId& id, uint16_t service,
 {
 	if(!mMobileLink) return;
 
-	mMobileLink->noteIncoming(id);
+	mMobileLink->noteIncoming(service, subtype);
 	mMobileLink->noteTraffic(id, false, service, subtype, size);
 }
 
