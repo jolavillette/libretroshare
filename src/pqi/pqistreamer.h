@@ -103,11 +103,19 @@ class pqistreamer: public PQInterface
 		// These methods are redefined in pqiQoSstreamer
 		//
 		virtual void locked_storeInOutputQueue(void *ptr, int size, int priority) ;
+
+		// RsItem::keptWhenCongested() of the item queue_outpqi_locked() is storing,
+		// read by pqiQoSstreamer::locked_storeInOutputQueue().
+		bool mOutItemKeptWhenCongested = false ;
 		virtual int locked_out_queue_size() const ;
 		virtual void locked_clear_out_queue() ;
 		virtual int locked_compute_out_pkt_size() const ;
 		virtual void *locked_pop_out_data(uint32_t max_slice_size,uint32_t& size,bool& starts,bool& ends,uint32_t& packet_id);
 		virtual int   locked_gatherStatistics(std::list<RSTrafficClue>& outqueue_stats,std::list<RSTrafficClue>& inqueue_stats); // extracting data.
+
+		// Called about once a second with the measured out rate (kB/s), even when nothing can
+		// be sent. Lets a queue implementation watch its own congestion (see pqiqosstreamer.cc).
+		virtual void locked_tickOutQueue(float /*out_rate_kBps*/) {}
 
         	void updateRates() ;
             	
