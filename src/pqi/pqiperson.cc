@@ -27,6 +27,9 @@
 #include "util/rsstring.h"
 #include "retroshare/rspeers.h"
 
+#include <map>
+#include <mutex>
+
 static struct RsLog::logInfo pqipersonzoneInfo = {RsLog::Default, "pqiperson"};
 #define pqipersonzone &pqipersonzoneInfo
 
@@ -603,6 +606,31 @@ int	pqiperson::connect(uint32_t type, const sockaddr_storage &raddr,
 	return 1;
 }
 
+/// Debug probe, util/rssocketcensus.cc.
+bool rsSocketCensusOn();
+
+/// Debug probe (bugs.md #1), once a minute per friend: is the link seen as
+/// active when its counters are asked for, and what do they say.
+static void probeRates(
+        const RsPeerId& peer, bool active, const void* pqi,
+        const RsBwRates& rates )
+{
+	if(!rsSocketCensusOn()) return;
+	static std::mutex probeMtx;
+	static std::map<RsPeerId, rstime_t> lastProbe;
+	const rstime_t now = time(nullptr);
+	{
+		std::lock_guard<std::mutex> lock(probeMtx);
+		rstime_t& last(lastProbe[peer]);
+		if(now < last + 60) return;
+		last = now;
+	}
+	RsInfo() << "Socket census: rates of " << peer << " active " << active
+	         << " pqi " << pqi << " total in " << rates.mTotalIn << " B out "
+	         << rates.mTotalOut << " B, rate in " << rates.mRateIn << " out "
+	         << rates.mRateOut << " kB/s";
+}
+
 void pqiperson::getRates(RsBwRates &rates)
 {
 	RS_STACK_MUTEX(mPersonMtx);
@@ -610,11 +638,13 @@ void pqiperson::getRates(RsBwRates &rates)
 	/* Check if the peer connection is established and active */
 	if ((!active) || (activepqi == NULL))
 	{
+		probeRates(PeerId(), active, activepqi, rates);
 		return;
 	}
 
 	/* Forward the request to the active streamer (pqiconnect) */
 	activepqi->getRates(rates);
+	probeRates(PeerId(), active, activepqi, rates);
 
 	/* Clean debug message for the relay layer */
 	//RsDbg() << "OUTQUEUEBYTES [Person] Peer: " << PeerId() << " | Relaying rate request";
