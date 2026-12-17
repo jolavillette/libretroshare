@@ -511,6 +511,18 @@ void HashStorage::stopHashThread()
 
 }
 
+void HashStorage::saveChanges()
+{
+    RS_STACK_MUTEX(mHashMtx) ;
+
+    if(!mChanged)
+        return ;
+
+    locked_save() ;
+    mLastSaveTime = time(NULL) ;
+    mChanged = false ;
+}
+
 void HashStorage::clean()
 {
     RS_STACK_MUTEX(mHashMtx) ;

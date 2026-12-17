@@ -150,6 +150,13 @@ class DirectoryStorage
         void cleanup();
 
 		/*!
+		 * \brief saveChanges
+		 * 			Saves the list if it changed since its last save, whatever the time of that save (checkSave()
+		 * 			saves at most every MIN_INTERVAL_BETWEEN_REMOTE_DIRECTORY_SAVE seconds).
+		 */
+		void saveChanges() ;
+
+		/*!
 		 * \brief checkSave
 		 * 			Checks the time of last saving, last modification time, and saves if needed.
 		 */

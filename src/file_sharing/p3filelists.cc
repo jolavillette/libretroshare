@@ -185,6 +185,17 @@ p3FileDatabase::~p3FileDatabase()
 
     RS_STACK_MUTEX(mFLSMtx) ;
 
+    // Deleted after stopThreads(). The lists and the hash cache are written at most every 20 to 23 s while running:
+    // what changed since is written now, so that the files hashed in the last seconds are not hashed again at the
+    // next start.
+
+    for(uint32_t i=0;i<mRemoteDirectories.size();++i)
+        if(mRemoteDirectories[i] != NULL)
+            mRemoteDirectories[i]->saveChanges();
+
+    mLocalSharedDirs->saveChanges();
+    mHashCache->saveChanges();
+
     for(uint32_t i=0;i<mRemoteDirectories.size();++i)
         delete mRemoteDirectories[i];
 
