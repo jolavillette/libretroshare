@@ -65,6 +65,9 @@ class p3ServiceInfo: public p3Service, public pqiMonitor
 		RsMutex mInfoMtx;
 
 		std::set<RsPeerId> mPeersToUpdate;
+		/// Friends whose current link has had our service list, as far as the
+		/// link changes told to statusChange() show
+		std::set<RsPeerId> mListSent;
 		p3ServiceControl *mServiceControl;
 };
 
