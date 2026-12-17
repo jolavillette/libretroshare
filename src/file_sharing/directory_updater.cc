@@ -30,7 +30,43 @@
 #include "file_sharing_defaults.h"
 #include "util/rsdebuglevel3.h"
 
+#ifdef __APPLE__
+#	include <sys/stat.h>
+#	include "util/rsstring.h"
+#endif
+
 //#define DEBUG_LOCAL_DIR_UPDATER 1
+
+/* The name under which a file or a directory found in dir_path is shared.
+ * The file systems of Apple systems give most names with accents decomposed
+ * (Unicode NFD: Finder and most Mac apps create them so), while keyboards type
+ * them composed (NFC), on the Mac as everywhere else. There the names are
+ * stored, and sent to friends, in NFC, so that a search typed with the same
+ * letters finds them and a friend saves a download under the usual bytes.
+ * APFS and HFS+ find a file whatever the normalization of the name asked: the
+ * NFC name is taken only when it leads to the same entry, else (a volume that
+ * does not ignore the normalization, two names that differ only by it) the
+ * name stays as the disk gives it. */
+static std::string sharedName(const std::string& dir_path, const std::string& disk_name)
+{
+#ifdef __APPLE__
+	std::string nfc;
+	if(!librs::util::ConvertUtf8ToNfc(disk_name, nfc) || nfc == disk_name)
+		return disk_name;
+
+	struct stat disk_st, nfc_st;
+	if( lstat(RsDirUtil::makePath(dir_path, disk_name).c_str(), &disk_st) != 0
+	        || lstat(RsDirUtil::makePath(dir_path, nfc).c_str(), &nfc_st) != 0
+	        || disk_st.st_dev != nfc_st.st_dev
+	        || disk_st.st_ino != nfc_st.st_ino )
+		return disk_name;
+
+	return nfc;
+#else
+	(void)dir_path;
+	return disk_name;
+#endif
+}
 
 //=============================================================================================================//
 //                                           Local Directory Updater                                           //
@@ -322,7 +358,8 @@ void LocalDirectoryUpdater::recursUpdateSharedDir(
 		bool files_not_ready_here = false;
 
 		for( ; dirIt.isValid(); dirIt.next() )
-			if(filterFile(dirIt.file_name()))
+			if( const std::string fName = sharedName(cumulated_path, dirIt.file_name());
+			        filterFile(fName) )
 			{
 				const auto fType = dirIt.file_type();
 				switch(fType)
@@ -330,9 +367,9 @@ void LocalDirectoryUpdater::recursUpdateSharedDir(
 				case librs::util::FolderIterator::TYPE_FILE:
 					if(now >= dirIt.file_modtime() + MIN_TIME_AFTER_LAST_MODIFICATION)
 					{
-						subfiles[dirIt.file_name()].modtime = dirIt.file_modtime();
-						subfiles[dirIt.file_name()].size = dirIt.file_size();
-						RS_DBG4("adding sub-file \"", dirIt.file_name(), "\"");
+						subfiles[fName].modtime = dirIt.file_modtime();
+						subfiles[fName].size = dirIt.file_size();
+						RS_DBG4("adding sub-file \"", fName, "\"");
 					}
 					else
 					{
@@ -355,12 +392,12 @@ void LocalDirectoryUpdater::recursUpdateSharedDir(
 					if(dir_is_accepted && mFollowSymLinks)
 					{
 						std::string real_path = RsDirUtil::removeSymLinks(
-						            RsDirUtil::makePath(cumulated_path, dirIt.file_name()) );
+						            RsDirUtil::makePath(cumulated_path, fName) );
 
 						if(real_path.empty())
 						{
 							RS_WARN( "Broken/circular symlink: \"", cumulated_path,
-							         "/", dirIt.file_name(), "\". Ignoring." );
+							         "/", fName, "\". Ignoring." );
 							dir_is_accepted = false;
 						}
 						else if(current_branch_real_paths.end() != current_branch_real_paths.find(real_path))
@@ -385,16 +422,16 @@ void LocalDirectoryUpdater::recursUpdateSharedDir(
 						}
 					}
 
-					if(dir_is_accepted) subdirs.insert(dirIt.file_name());
+					if(dir_is_accepted) subdirs.insert(fName);
 
-					RS_DBG4("adding sub-dir \"", dirIt.file_name(), "\"");
+					RS_DBG4("adding sub-dir \"", fName, "\"");
 
 					break;
 				}
 				default:
 					RS_ERR( "Got Dir entry of unknown type:", fType,
 					        "with path \"", cumulated_path, "/",
-					        dirIt.file_name(), "\"" );
+					        fName, "\"" );
 					print_stacktrace();
 					break;
 				}
