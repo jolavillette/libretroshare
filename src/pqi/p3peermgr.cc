@@ -24,6 +24,7 @@
 #include <algorithm> // for std::shuffle
 #include <random>    // std::default_random_engine
 #include <chrono>    // std::chrono::system_clock
+#include <cstdlib>   // getenv
 
 #include "rsserver/p3face.h"
 #include "util/rsnet.h"
@@ -72,6 +73,57 @@ static struct RsLog::logInfo p3peermgrzoneInfo = {RsLog::Default, "p3peermgr"};
 
 #define MAX_AVAIL_PERIOD 230 //times a peer stay in available state when not connected
 #define MIN_RETRY_PERIOD 140
+
+/* Debug probe: one line for every address that enters the address history
+ * of a node, ours or a friend's, with the way it came. On by default on
+ * Android, elsewhere when RS_ADDR_PROBE is set. */
+static bool addrProbe()
+{
+#ifdef __ANDROID__
+	return true;
+#else
+	static const bool on = getenv("RS_ADDR_PROBE") != nullptr;
+	return on;
+#endif
+}
+
+/* Set by the callers of updateAddressList(), for the probe lines; "config"
+ * while the saved lists are read, which logs nothing. */
+static thread_local std::string tAddrProbeOrigin;
+
+void addrProbeSetOrigin(const std::string& origin) { tAddrProbeOrigin = origin; }
+
+static std::string addrProbeWay(const char* way)
+{
+	return tAddrProbeOrigin.empty() ? std::string(way)
+	                                : std::string(way) + ", " + tAddrProbeOrigin;
+}
+
+static void addrProbeLogNew( const RsPeerId& id, const pqiIpAddrSet& before,
+                             const pqiIpAddrSet& after, const std::string& way )
+{
+	if(!addrProbe() || tAddrProbeOrigin == "config") return;
+
+	auto known = [](const pqiIpAddrList& list, const pqiIpAddress& addr)
+	{
+		for(const pqiIpAddress& a: list.mAddrs)
+			if(sockaddr_storage_same(a.mAddr, addr.mAddr)) return true;
+		return false;
+	};
+	rstime_t now = time(nullptr);
+	auto logNew = [&]( const pqiIpAddrList& oldList,
+	                   const pqiIpAddrList& newList, const char* kind )
+	{
+		for(const pqiIpAddress& a: newList.mAddrs)
+			if(!known(oldList, a))
+				RsInfo() << "ADDR-PROBE " << id << " new " << kind << " "
+				         << sockaddr_storage_tostring(a.mAddr) << " seen "
+				         << now - a.mSeenTime << " s ago, " << way
+				         << std::endl;
+	};
+	logNew(before.mLocal, after.mLocal, "local");
+	logNew(before.mExt, after.mExt, "ext");
+}
 
 static const std::string kConfigDefaultProxyServerIpAddr = "127.0.0.1";
 static const uint16_t    kConfigDefaultProxyServerPortTor = 9050; // standard port.
@@ -1503,8 +1555,10 @@ bool p3PeerMgrIMPL::UpdateOwnAddress( const sockaddr_storage& pLocalAddr,
 		return false;
 	}
 
+	pqiIpAddrSet probeBefore;
 	{
 		RS_STACK_MUTEX(mPeerMtx);
+		if(addrProbe()) probeBefore = mOwnState.ipAddrs;
 
 		//update ip address list
 		pqiIpAddress ipAddressTimed;
@@ -1608,6 +1662,13 @@ bool p3PeerMgrIMPL::UpdateOwnAddress( const sockaddr_storage& pLocalAddr,
         }
     }
 
+	if(addrProbe())
+	{
+		RS_STACK_MUTEX(mPeerMtx);
+		addrProbeLogNew( mOwnState.id, probeBefore,
+		                 mOwnState.ipAddrs, addrProbeWay("own address") );
+	}
+
     IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_LESS); /**** INDICATE MSG CONFIG CHANGED! *****/
     mLinkMgr->setLocalAddress(localAddr);
 
@@ -1629,7 +1690,10 @@ bool p3PeerMgrIMPL::addPeerLocator(const RsPeerId &sslId, const RsUrl& locator)
 	if (sslId == AuthSSL::getAuthSSL()->OwnId())
 	{
 		RS_STACK_MUTEX(mPeerMtx);
+		pqiIpAddrSet before;
+		if(addrProbe()) before = mOwnState.ipAddrs;
 		changed = mOwnState.ipAddrs.updateLocalAddrs(ip);
+		addrProbeLogNew(sslId, before, mOwnState.ipAddrs, addrProbeWay("locator"));
 	}
 	else
 	{
@@ -1643,7 +1707,10 @@ bool p3PeerMgrIMPL::addPeerLocator(const RsPeerId &sslId, const RsUrl& locator)
 				return false;
 		}
 
+		pqiIpAddrSet before;
+		if(addrProbe()) before = it->second.ipAddrs;
 		changed = it->second.ipAddrs.updateLocalAddrs(ip);
+		addrProbeLogNew(sslId, before, it->second.ipAddrs, addrProbeWay("locator"));
 	}
 
 	if (changed)
@@ -2028,7 +2095,10 @@ bool    p3PeerMgrIMPL::updateAddressList(const RsPeerId& id, const pqiIpAddrSet 
 	/* check if it is our own ip */
 	if (id == getOwnId())
 	{
+        pqiIpAddrSet before;
+        if(addrProbe()) before = mOwnState.ipAddrs;
         mOwnState.ipAddrs.updateAddrs(clean_set);
+        addrProbeLogNew(id, before, mOwnState.ipAddrs, addrProbeWay("address list"));
 		return true;
 	}
 
@@ -2044,10 +2114,13 @@ bool    p3PeerMgrIMPL::updateAddressList(const RsPeerId& id, const pqiIpAddrSet 
 
 	/* "it" points to peer */
 
+	pqiIpAddrSet probeBefore;
+	if(addrProbe()) probeBefore = it->second.ipAddrs;
 	if(!am_I_a_hidden_node)
 		it->second.ipAddrs.updateAddrs(clean_set);
 	else
 		it->second.ipAddrs.clear();
+	addrProbeLogNew(id, probeBefore, it->second.ipAddrs, addrProbeWay("address list"));
 
 #ifdef PEER_DEBUG
 	std::cerr << "p3PeerMgrIMPL::setLocalAddress() Updated Address for: " << id;
@@ -2082,6 +2155,8 @@ bool    p3PeerMgrIMPL::updateCurrentAddress(const RsPeerId& id, const pqiIpAddre
 			return false;
 	}
 
+	pqiIpAddrSet probeBefore;
+	if(addrProbe()) probeBefore = it->second.ipAddrs;
 	if (sockaddr_storage_isPrivateNet(addr.mAddr))
 	{
 		it->second.ipAddrs.updateLocalAddrs(addr);
@@ -2092,6 +2167,8 @@ bool    p3PeerMgrIMPL::updateCurrentAddress(const RsPeerId& id, const pqiIpAddre
 		it->second.ipAddrs.updateExtAddrs(addr);
 		it->second.serveraddr = addr.mAddr;
 	}
+	addrProbeLogNew( id, probeBefore, it->second.ipAddrs,
+	                 addrProbeWay("connection made by us") );
 
 #ifdef PEER_DEBUG
 	std::cerr << "p3PeerMgrIMPL::updatedCurrentAddress() Updated Address for: " << id;
@@ -2641,7 +2718,9 @@ bool  p3PeerMgrIMPL::loadList(std::list<RsItem *>& load)
 					addrs.mExt.extractFromTlv(pitem->extAddrList);
 				}
 
+				addrProbeSetOrigin("config");
 				updateAddressList(peer_id, addrs);
+				addrProbeSetOrigin(std::string());
 		    }
 
 		    delete(*it);
