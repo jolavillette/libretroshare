@@ -584,7 +584,7 @@ bool OpenPGPSDKHandler::exportPublicKey( const RsPgpId& id, unsigned char*& mem_
 	if(!include_signatures)
 	{
 		size_t new_size;
-		PGPKeyManagement::findLengthOfMinimalKey(mem_block, mem_size, new_size);
+		PGPKeyManagement::makeMinimalKey(mem_block, mem_size, new_size);
 		mem_size = new_size;
 	}
 
