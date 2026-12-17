@@ -44,5 +44,14 @@ FetchContent_Declare(cpptrace
 	GIT_PROGRESS TRUE
 	EXCLUDE_FROM_ALL
 )
+# Always link cpptrace (and the libdwarf it fetches) statically into
+# libretroshare. Both default to BUILD_SHARED_LIBS, which is ON when
+# libretroshare itself is shared (Windows): they then come out as DLLs that
+# nothing deploys next to the executable, and it refuses to start.
+set(fetch_cpptrace_build_shared_libs ${BUILD_SHARED_LIBS})
+set(BUILD_SHARED_LIBS OFF)
+set(CPPTRACE_BUILD_SHARED OFF CACHE BOOL "cpptrace as a static library" FORCE)
 FetchContent_MakeAvailable(cpptrace)
+set(BUILD_SHARED_LIBS ${fetch_cpptrace_build_shared_libs})
+unset(fetch_cpptrace_build_shared_libs)
 set(cpptrace_FOUND TRUE)
