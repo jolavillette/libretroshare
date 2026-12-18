@@ -34,7 +34,15 @@ if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.19)
 	set(HANDLE_VERSION_RANGE HANDLE_VERSION_RANGE)
 endif()
 
-if(PkgConfig_FOUND)
+# Cross-compiling, the files of the target's root path come first: without
+# PKG_CONFIG_LIBDIR, pkg-config can hand over the build machine's sqlcipher.pc
+# (Homebrew's on a Mac building for iOS), whose headers belong to the host.
+if(CMAKE_CROSSCOMPILING)
+	find_library(SQLCipher_LIBRARY NAMES sqlcipher)
+	find_path(SQLCipher_INCLUDE_BASE NAMES sqlcipher/sqlite3.h)
+endif()
+
+if(PkgConfig_FOUND AND NOT (SQLCipher_LIBRARY AND SQLCipher_INCLUDE_BASE))
 	# GLOBAL so the ALIAS below is legal before 3.18
 	pkg_check_modules(SQLCipher_PkgConfig IMPORTED_TARGET GLOBAL sqlcipher)
 endif()
