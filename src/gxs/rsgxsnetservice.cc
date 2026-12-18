@@ -309,6 +309,7 @@ static const uint32_t MAX_ALLOWED_GXS_MESSAGE_SIZE            =       199000; //
 static const uint32_t MAX_ALLOWED_GXS_GROUP_SIZE              =       250000; // serialised RsNxsGrp. Groups are not fragmented: one must fit in a RsSerialiser::MAX_SERIAL_SIZE (262143) packet, turtle wrapper included
 static const uint32_t MIN_DELAY_BETWEEN_GROUP_SEARCH          =           40; // dont search same group more than every 40 secs.
 static const uint32_t SAFETY_DELAY_FOR_UNSUCCESSFUL_UPDATE    =            0; // avoid re-sending the same msg list to a peer who asks twice for the same update in less than this time
+static const uint32_t MAX_PENDING_MSG_LISTS                   =           16; // message lists remembered per peer and group while their messages are on their way
 
 static const uint32_t RS_NXS_ITEM_ENCRYPTION_STATUS_UNKNOWN             = 0x00 ;
 static const uint32_t RS_NXS_ITEM_ENCRYPTION_STATUS_NO_ERROR            = 0x01 ;
@@ -2788,23 +2789,33 @@ void RsGxsNetService::locked_doMsgUpdateWork(const RsNxsTransacItem *nxsTrans, c
 
     // The time stamp of the message list these messages were asked from, if
     // it is older than the one that came with them: messages written by the
-    // peer after that list are not in this transaction.
+    // peer after that list are not in this transaction. When several requests
+    // for this group are on their way, which one these messages answer is not
+    // known: the oldest list still waiting is taken, and one entry is used up.
+    // Messages that answer no list still waiting (a later list had them all)
+    // leave the time stamp as it is: theirs can cover messages that no list
+    // brought yet.
 
-    uint32_t update_ts = nxsTrans->updateTS;
     auto pit = mPendingMsgListTS.find(peerFrom);
 
-    if(pit != mPendingMsgListTS.end())
+    if(pit == mPendingMsgListTS.end())
+        return;
+
+    auto git = pit->second.find(grpId);
+
+    if(git == pit->second.end())
+        return;
+
+    uint32_t update_ts = std::min(nxsTrans->updateTS, *git->second.begin());
+
+    git->second.erase(git->second.begin());
+
+    if(git->second.empty())
     {
-        auto git = pit->second.find(grpId);
+        pit->second.erase(git);
 
-        if(git != pit->second.end())
-        {
-            update_ts = std::min(update_ts, git->second);
-            pit->second.erase(git);
-
-            if(pit->second.empty())
-                mPendingMsgListTS.erase(pit);
-        }
+        if(pit->second.empty())
+            mPendingMsgListTS.erase(pit);
     }
 
     // now update the peer's entry for this grp id
@@ -3138,13 +3149,15 @@ void RsGxsNetService::locked_genReqMsgTransaction(NxsTransaction* tr)
 #endif
         locked_pushMsgTransactionFromList(reqList, tr->mTransaction->PeerId(), transN);
 
-        // Keep the time stamp of this list for when the messages arrive.
+        // Keep the time stamp of this list for when the messages arrive, one
+        // entry per request. Past the limit (a peer that sends lists and not
+        // the messages), the list is not kept: the messages that answer it
+        // then take an older list, or leave the time stamp as it is.
         {
-            std::map<RsGxsGroupId, uint32_t>& pending(mPendingMsgListTS[pid]);
-            auto pit = pending.find(grpId);
+            std::multiset<uint32_t>& pending(mPendingMsgListTS[pid][grpId]);
 
-            if(pit == pending.end() || tr->mTransaction->updateTS < pit->second)
-                pending[grpId] = tr->mTransaction->updateTS;
+            if(pending.size() < MAX_PENDING_MSG_LISTS)
+                pending.insert(tr->mTransaction->updateTS);
         }
 
         if(reqListSizeExceeded)
@@ -3175,6 +3188,18 @@ void RsGxsNetService::locked_genReqMsgTransaction(NxsTransaction* tr)
             // - client TS are updated when receiving messages
 
 	    locked_stampPeerGroupUpdateTime(pid,grpId,tr->mTransaction->updateTS,msgItemL.size()) ;
+
+	    // The requests for this group still on their way bring nothing newer:
+	    // every message of this list is here already.
+	    auto pit = mPendingMsgListTS.find(pid);
+
+	    if(pit != mPendingMsgListTS.end())
+	    {
+		    pit->second.erase(grpId);
+
+		    if(pit->second.empty())
+			    mPendingMsgListTS.erase(pit);
+	    }
     }
 }
 
