@@ -109,7 +109,8 @@ class PGPKeyManagement
 		//
 		static bool createMinimalKey(const std::string& pgp_certificate,std::string& cleaned_certificate) ;
 
-		static void findLengthOfMinimalKey(const unsigned char *keydata,size_t key_len,size_t& minimal_key_len) ;
+		// The public key packet, its first user id and that user id's self-signature, moved to the start of keydata.
+		static void makeMinimalKey(unsigned char *keydata,size_t key_len,size_t& minimal_key_len) ;
 		static std::string makeArmouredKey(const unsigned char *keydata,size_t key_size,const std::string& version_string) ;
 
 #ifdef V06_EXPERIMENTAL_CHANGE_001
