@@ -1405,6 +1405,21 @@ void DistributedChatService::sendLobbyStatusPeerLeaving(const ChatLobbyId& lobby
 
 void DistributedChatService::sendLobbyStatusNewPeer(const ChatLobbyId& lobby_id)
 {
+	{
+		RS_STACK_MUTEX(mDistributedChatMtx);
+
+		// The item reaches the participating friends connected now (bounceLobbyObject): when one is, the tick
+		// (cleanLobbyCaches) does not send it again.
+		std::map<ChatLobbyId,ChatLobbyEntry>::iterator it = _chat_lobbys.find(lobby_id) ;
+
+		if(it != _chat_lobbys.end())
+			for(const RsPeerId& peer_id : it->second.participating_friends)
+				if(mServControl->isPeerConnected(mServType, peer_id))
+				{
+					it->second.joined_lobby_packet_sent = true ;
+					break ;
+				}
+	}
     sendLobbyStatusItem(lobby_id,RS_CHAT_LOBBY_EVENT_PEER_JOINED,std::string()) ;
 }
 
