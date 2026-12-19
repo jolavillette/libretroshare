@@ -48,9 +48,18 @@ enum class RsServiceType : uint16_t
 	GWEMAIL_MAIL               = 0x0025,
 	SERVICE_CONTROL            = 0x0026,
 	DISTANT_CHAT               = 0x0027,
+	/// Distant rooms, carried by GXS tunnels only (items never go to friends).
+	/// 0x0029 and 0x002A are taken by MobileLink and MobilePush (combo).
+	DISTANT_ROOM               = 0x002B,
 
 	/// For GXS identity authenticated tunnels, do not confuse with @GXS_DISTANT
 	GXS_TUNNEL                 = 0x0028,
+
+	/// Between a phone and its home, the friend that spares it (MobileLink)
+	MOBILE_LINK                = 0x0029,
+
+	/// How a home reaches a phone through its platform's push service (MobilePush)
+	MOBILE_PUSH                = 0x002a,
 
 	BANLIST                    = 0x0101,
 	STATUS                     = 0x0102,
@@ -84,6 +93,9 @@ enum class RsServiceType : uint16_t
 	PLUGIN_ARADO_ID            = 0x2001,
 	PLUGIN_QCHESS_ID           = 0x2002,
 	PLUGIN_FEEDREADER          = 0x2003,
+
+	/// Audio and video calls, the id the VOIP plugin used
+	VOIP                       = 0xa021,
 
 	/// GXS distant sync and search do not confuse with @see GXS_TUNNEL
 	GXS_DISTANT                = 0x2233,

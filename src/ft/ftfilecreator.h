@@ -110,6 +110,11 @@ class ftFileCreator: public ftFileProvider
 		//
 		bool 	addFileData(uint64_t offset, uint32_t chunk_size, void *data);
 
+		// Data received for the pending slice that holds this offset was not stored: that slice is asked again
+		// at the next request, instead of CHUNK_MAX_AGE after it was asked.
+		//
+		void	askSliceAgain(uint64_t offset) ;
+
 		// Load/save the availability map for the file being downloaded, in a compact/compressed form.
 		// This is used for
 		// 	- loading and saving info about the current transfers
@@ -129,7 +134,7 @@ class ftFileCreator: public ftFileProvider
 
 	protected:
 
-		virtual int locked_initializeFileAttrs(); 
+		virtual int locked_initializeFileAttrs(); 	// called with mFileMtx held
 
 	private:
 
@@ -144,8 +149,16 @@ class ftFileCreator: public ftFileProvider
 
 		ChunkMap chunkMap ;
 
+
 		rstime_t _last_recv_time_t ;	/// last time stamp when data was received. Used for queue control.
 		rstime_t _creation_time ;		/// time at which the file creator was created. Used to spot long-inactive transfers.
+
+        // MP4 Smart Preview
+        bool _mp4_index_found;		/// the walk reached mdat or moov: nothing more to look for
+        bool _mp4_scan_abandoned;	/// the file is not a walkable MP4: stop looking
+        uint64_t _mp4_scan_pos;		/// offset of the next top-level box header to read
+        uint32_t _mp4_atoms_walked;	/// number of top-level boxes walked so far
+        void checkForMp4Index();
 };
 
 #endif // FT_FILE_CREATOR_HEADER

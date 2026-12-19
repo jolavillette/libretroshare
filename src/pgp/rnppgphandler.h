@@ -26,6 +26,7 @@
 #include <list>
 #include <map>
 #include <set>
+#include <mutex>
 
 #include "util/rsthreads.h"
 #include "pgp/pgphandler.h"
@@ -76,17 +77,65 @@ public:
 
     private:
 
+        // RNP context in which getGPGDetailsFromBinaryBlock() reads a key: made once with the handler, emptied
+        // before and after each read, used under its own mutex, which is never waited for. Making a context
+        // sets up a random generator, whose code a node idle for a while reads back from disk.
+        struct ParseFfi
+        {
+            ParseFfi();
+            ~ParseFfi();
+
+            std::mutex mtx;
+            rnp_ffi_t ffi = nullptr;
+        };
+        mutable ParseFfi mParseFfi;
+
         bool LoadCertificate(const unsigned char *data,uint32_t data_len,bool armoured,RsPgpId& id,std::string& error_string) override;
 
         bool locked_writeKeyringToDisk(bool secret, const std::string& keyring_file) override;
+        bool locked_serialiseKeyring(bool secret, std::string& data) override;
+        bool locked_serialiseNewKeys(std::string& data) override;
+        bool locked_hasNewKeys() const override { return !_new_public_keys.empty(); }
+
+        // Public keys imported as new since the keyring file was last written, and not in it yet.
+        std::set<RsPgpId> _new_public_keys;
         bool locked_updateKeyringFromDisk(bool secret, const std::string& keyring_file) override;
+
+        bool locked_saveKeyring(bool secret);
+        bool locked_importKeyring(const std::string& path, uint32_t flags);
+        bool locked_importKeyringFile(const std::string& path, uint32_t flags);
 
         bool importKeyPairData(rnp_input_t input);
         bool encryptData(const RsPgpId& key_id, bool armored, rnp_input_t input, rnp_output_t output);
 
+        /**
+         * Gets the passphrase of the secret key `id` for an operation that
+         * needs that key, checked against it. The passphrase callback can wait
+         * for the user, through a dialog on the GUI thread, and the GUI thread
+         * can need the PGP handler meanwhile: it is called without
+         * pgphandlerMtx, which is taken only to read and check the key. Asks
+         * again, up to three times, when the passphrase does not unlock the
+         * key. `passwd` stays empty for a key that has no passphrase.
+         * @return false if there is no such secret key or the user cancelled
+         */
+        bool getCheckedPassphrase(const RsPgpId& id, std::string& passwd);
+
         // RNP structures
 
         rnp_ffi_t mRnpFfi;
+
+        void preloadPublicKeyring(const std::string& keyring_file, rstime_t file_time) override;
+
+        // Imports the new and changed keys of the public keyring file read by preloadPublicKeyring(), when it
+        // is still the current file. False when there is none, or on any failure: the file is then read whole.
+        bool locked_importPreloadedPubring(const std::string& keyring_file);
+
+        // Public keyring file read and parsed by preloadPublicKeyring(), waiting for the next
+        // locked_updateKeyringFromDisk() of that file. Guarded by mPreloadMtx, not by pgphandlerMtx.
+        std::mutex mPreloadMtx;
+        rnp_ffi_t mPreloadedPubring = nullptr;
+        std::string mPreloadedPubringPath;
+        rstime_t mPreloadedPubringTime = 0;
 
         void initCertificateInfo(const rnp_key_handle_t& key_handle);
 #ifdef TO_REMOVE

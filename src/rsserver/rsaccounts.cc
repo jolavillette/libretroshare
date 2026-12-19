@@ -33,11 +33,14 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <system_error>
+#include <errno.h>
+#include <string.h>
 #include <iostream>
 
 #include <openssl/ssl.h>
 
 #include "retroshare/rsinit.h"
+#include "retroshare/rsevents.h"
 #include "rsaccounts.h"
 #include "util/rsdebug.h"
 #include "util/rsdir.h"
@@ -465,6 +468,20 @@ bool	RsAccountsDetail::storePreferredAccount()
 	std::string initfile = mBaseDirectory + "/";
 	initfile += kFilenamePreferredAccount;
 
+	// Called at every login: the file is rewritten only when the selected
+	// account changes, since a file being written when the machine stops
+	// can be found empty or full of zeros at the next start.
+	const std::string line = mPreferredId.toStdString() + "\n";
+	FILE *current = RsDirUtil::rs_fopen(initfile.c_str(), "r");
+	if (current != NULL)
+	{
+		char path[1024];
+		const bool unchanged = fgets(path, sizeof(path), current) != NULL && line == path;
+		fclose(current);
+		if (unchanged)
+			return true;
+	}
+
 	// open and read in the lines.
 	FILE *ifd = RsDirUtil::rs_fopen(initfile.c_str(), "w");
 
@@ -794,6 +811,35 @@ static bool checkAccount(const std::string &accountdir, AccountDetails &account,
 	//#include <CFBundle.h>
 #endif
 
+#if defined(__linux__) && !defined(__ANDROID__)
+#include <limits.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+/* Data directory of a relocatable install, derived from the running executable:
+ * <exedir>/../share/retroshare. Empty when there is no such directory, so a
+ * regular system wide install keeps using the compile time RS_DATA_DIR. */
+static std::string relocatableDataDirectory()
+{
+	char exePath[PATH_MAX];
+	ssize_t pathLen = readlink("/proc/self/exe", exePath, sizeof(exePath)-1);
+	if(pathLen <= 0) return std::string();
+	exePath[pathLen] = '\0';
+
+	std::string candidate(exePath);
+	size_t lastSlash = candidate.rfind('/');
+	if(lastSlash == std::string::npos) return std::string();
+	candidate.replace(lastSlash, std::string::npos, "/../share/retroshare");
+
+	if(!RsDirUtil::checkDirectory(candidate)) return std::string();
+
+	char resolved[PATH_MAX];
+	if(realpath(candidate.c_str(), resolved)) candidate = resolved;
+
+	return candidate;
+}
+#endif // defined(__linux__) && !defined(__ANDROID__)
+
 /*static*/ std::string RsAccountsDetail::PathDataDirectory(bool check)
 {
 	std::string dataDirectory;
@@ -854,6 +900,22 @@ static bool checkAccount(const std::string &accountdir, AccountDetails &account,
 	// cppcheck-suppress ConfigurationNotChecked
 	dataDirectory = RS_DATA_DIR;
 	// For all other OS the data directory must be set in libretroshare.pro
+
+#if defined(__linux__) && !defined(__ANDROID__)
+	/* An AppImage or any other self contained tree is mounted at a location
+	 * unknown at compile time, so RS_DATA_DIR cannot point inside it: when data
+	 * is shipped next to the executable, that copy wins over the system one. */
+	{
+		const std::string relocated = relocatableDataDirectory();
+		if(!relocated.empty())
+		{
+			dataDirectory = relocated;
+			std::cerr << "getRetroshareDataDirectory() relocatable: "
+			          << dataDirectory << std::endl;
+		}
+	}
+#endif // defined(__linux__) && !defined(__ANDROID__)
+
 #else
 #	error "For your target OS automatic data dir discovery is not supported, cannot compile if RS_DATA_DIR variable not set."
 #endif
@@ -1073,7 +1135,10 @@ bool     RsAccountsDetail::GenerateSSLCertificate(const RsPgpId& pgp_id, const s
 	std::string tmpbase = mBaseDirectory + "/" + tmpdir + "/";
 	
 	if(!setupAccount(tmpbase))
+	{
+		errString = "Cannot create the folders of the new node in \"" + tmpbase + "\"";
 		return false ;
+	}
 
 	/* create directory structure */
 	std::string keypath = tmpbase + kPathKeyDirectory + "/";
@@ -1107,6 +1172,7 @@ bool     RsAccountsDetail::GenerateSSLCertificate(const RsPgpId& pgp_id, const s
 	X509_REQ_free(req);
 	if (x509 == NULL) {
 		fprintf(stderr,"RsGenerateCert() Couldn't sign ssl certificate. Probably PGP password is wrong.\n");
+		errString = "Signing the node certificate with your profile key failed: the password may be wrong";
 		return false;
 	}
 
@@ -1132,19 +1198,32 @@ bool     RsAccountsDetail::GenerateSSLCertificate(const RsPgpId& pgp_id, const s
 		FILE *out = NULL;
 		if (NULL == (out = RsDirUtil::rs_fopen(cert_name.c_str(), "w")))
 		{
+			const std::string reason = strerror(errno);
 			fprintf(stderr,"RsGenerateCert() Couldn't create Cert File");
 			fprintf(stderr," : %s\n", cert_name.c_str());
+			errString = "Cannot write the node certificate file \"" + cert_name + "\": " + reason;
 			gen_ok = false;
+		}
+		else
+		{
+			if (!PEM_write_X509(out,x509))
+			{
+				fprintf(stderr,"RsGenerateCert() Couldn't Save Cert");
+				fprintf(stderr," : %s\n", cert_name.c_str());
+				errString = "Cannot write the node certificate file \"" + cert_name + "\"";
+				gen_ok = false;
+			}
+
+			if (fclose(out) != 0 && gen_ok)
+			{
+				const std::string reason = strerror(errno);
+				fprintf(stderr,"RsGenerateCert() Couldn't Save Cert");
+				fprintf(stderr," : %s\n", cert_name.c_str());
+				errString = "Cannot write the node certificate file \"" + cert_name + "\": " + reason;
+				gen_ok = false;
+			}
 		}
 
-		if (!PEM_write_X509(out,x509))
-		{
-			fprintf(stderr,"RsGenerateCert() Couldn't Save Cert");
-			fprintf(stderr," : %s\n", cert_name.c_str());
-			gen_ok = false;
-		}
-	
-		fclose(out);
 		X509_free(x509);
 
         // store location name in a file
@@ -1152,10 +1231,7 @@ bool     RsAccountsDetail::GenerateSSLCertificate(const RsPgpId& pgp_id, const s
             std::cerr << "RsInit::GenerateSSLCertificate() failed to save location name to into file." << std::endl;
 
 	if (!gen_ok)
-	{
-		errString = "Generation of Certificate Failed";
 		return false;
-	}
 
 	/* try to load it, and get Id */
 
@@ -1167,6 +1243,7 @@ bool     RsAccountsDetail::GenerateSSLCertificate(const RsPgpId& pgp_id, const s
 	{
 		RsErr() << __PRETTY_FUNCTION__ << " Cannot check own signature, maybe "
 		        << "the files are corrupted." << std::endl;
+		errString = "Cannot read back the node certificate file \"" + cert_name + "\"";
 		return false;
 	}
 
@@ -1184,7 +1261,8 @@ bool     RsAccountsDetail::GenerateSSLCertificate(const RsPgpId& pgp_id, const s
 	std::cerr << "Mv Config Dir from: " << tmpbase << " to: " << finalbase;
 	std::cerr << std::endl;
 
-	if (!RsDirUtil::renameFile(tmpbase, finalbase))
+	const bool moved = RsDirUtil::renameFile(tmpbase, finalbase);
+	if (!moved)
 	{
 		std::cerr << "rename FAILED" << std::endl;
 	}
@@ -1205,6 +1283,10 @@ bool     RsAccountsDetail::GenerateSSLCertificate(const RsPgpId& pgp_id, const s
 	if (!checkAccount(fullAccountDir, newAccount, mUnsupportedKeys))
 	{
 		std::cerr << "RsInit::GenerateSSLCertificate() Cannot check own signature, maybe the files are corrupted." << std::endl;
+		if (moved)
+			errString = "Cannot load the new node from \"" + fullAccountDir + "\"";
+		else
+			errString = "Cannot move the new node folder \"" + tmpbase + "\" to \"" + finalbase + "\"";
 		return false;
 	}
 
@@ -1336,12 +1418,16 @@ bool RsAccounts::init(const std::string& opt_base_dir,int& error_code)
         RsInfo() << "No secret keyring compatible with RNP lib was found, but an old keyring found for OpenPGP-SDK." ;
 #endif
 
+    RsSystemEvent::sendStartupStep(RsStartupStep::LOADING_KEYRING);
+
     AuthPGP::init(	pubring_pgp_file,
                     secring_pgp_file,
                     trustdb_pgp_file,
 	                pgp_dir + "/lock");
 
 	// load Accounts.
+	RsSystemEvent::sendStartupStep(RsStartupStep::READING_ACCOUNTS);
+
 	if (!rsAccountsDetails->loadAccounts())
     {
 		error_code = RS_INIT_NO_KEYRING ;

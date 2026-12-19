@@ -24,6 +24,7 @@
 
 
 #include <map>
+#include <set>
 #include <string>
 
 #include "retroshare/rsidentity.h"	// External Interfaces.
@@ -384,6 +385,9 @@ public:
 	            const std::vector<RsPeerId>& peers = std::vector<RsPeerId>()
 	        ) override;
 
+	/// @see RsIdentity
+	std::error_condition resetSynchronization() override;
+
 	/**************** RsGixsReputation Implementation ****************/
 
 	// get Reputation.
@@ -456,8 +460,8 @@ private:
 	bool cache_request_ownids();
 	bool cache_load_ownids(uint32_t token);
 
-	std::list<RsGxsId> mOwnIds;
-	std::list<RsGxsId> mOwnSignedIds;
+	std::set<RsGxsId> mOwnIds;
+	std::set<RsGxsId> mOwnSignedIds;
 
 	/************************************************************************
  * Test fns for Caching.
@@ -499,6 +503,7 @@ private:
 
 	std::map<RsPgpId, RsPgpFingerprint> mPgpFingerprintMap;
     std::map<RsGxsGroupId,RsGxsIdGroup> mGroupsToProcess;
+	std::set<RsGxsId> mIdsVerifiedToNotify;	// profile signature just verified: an event once the result is written
 
 	/************************************************************************
  * recogn processing.
@@ -558,6 +563,10 @@ private:
 	void generateDummy_UnknownPseudo();
 
 	void cleanUnusedKeys() ;
+
+	/// Flags the configuration as changed at the default priority: it is
+	/// written by the next full save, at the latest at shutdown, not by the
+	/// periodic saves.
 	void slowIndicateConfigChanged() ;
 
 	virtual void timeStampKey(const RsGxsId& id, const RsIdentityUsage& reason) override;
@@ -632,7 +641,6 @@ private:
 	PgpAuxUtils *mPgpUtils;
     rstime_t mLastPGPHashProcessTime ;
 	rstime_t mLastKeyCleaningTime ;
-	rstime_t mLastConfigUpdate ;
 
 	bool mOwnIdsLoaded;
 	bool ownIdsAreLoaded() { RS_STACK_MUTEX(mIdMtx); return mOwnIdsLoaded; }

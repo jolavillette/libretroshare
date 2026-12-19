@@ -19,8 +19,10 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.       *
  *                                                                             *
  *******************************************************************************/
-#include <retroshare/rsturtle.h>
+#include <algorithm>
+
 #include "rsserver/p3serverconfig.h"
+#include "pqi/pqistreamer.h"
 #include "services/p3bwctrl.h"
 #include "rsitems/rstrafficstatsitems.h"
 
@@ -45,7 +47,8 @@ p3ServerConfig::p3ServerConfig(p3PeerMgr *peerMgr, p3LinkMgr *linkMgr, p3NetMgr 
     , mUserLevel(RsConfigUserLvl::NEW) // START LEVEL
     , mRateDownload(DEFAULT_DOWNLOAD_KB_RATE), mRateUpload(DEFAULT_UPLOAD_KB_RATE)
     , mRateDownloadWhenIdle(DEFAULT_DOWNLOAD_KB_RATE), mRateUploadWhenIdle(DEFAULT_UPLOAD_KB_RATE)
-    , mIsIdle(false), mOpMode(RsOpMode::FULL)
+    , mTemporaryRateDownload(0), mTemporaryRateUpload(0)
+    , mIsIdle(false)
 {
 }
 
@@ -81,9 +84,7 @@ void p3ServerConfig::load_config()
 		mRateUpload = DEFAULT_UPLOAD_KB_RATE;
 	}
 
-	/* enable operating mode */
-	RsOpMode opMode = getOperatingMode();
-	switchToOperatingMode(opMode);
+	applyMaxDataRates();
 }
 
 
@@ -185,115 +186,57 @@ int p3ServerConfig::getTrafficInfo(std::list<RSTrafficClue>& out_lst,std::list<R
         return 0 ;
 }
 
+// The streamers count every item they carry (pqistreamer::getCumulativeTraffic());
+// these read those totals.
+
 bool p3ServerConfig::getCumulativeTrafficByPeer(std::map<RsPeerId, RsCumulativeTrafficStats>& stats)
 {
-    RsStackMutex stack(configMtx);
-
-    // First, update cumulative stats from current traffic clues
-    std::list<RSTrafficClue> out_lst, in_lst;
-    if (rsBandwidthControl)
-    {
-        rsBandwidthControl->ExtractTrafficInfo(out_lst, in_lst);
-        
-        rstime_t now = time(nullptr);
-        
-        // Accumulate outgoing traffic
-        for (const auto& clue : out_lst)
-        {
-            auto& peerStats = mCumulativeTrafficByPeer[clue.peer_id];
-            peerStats.bytesOut += clue.size;
-            peerStats.countOut += clue.count;
-            if (peerStats.firstSeen == 0) peerStats.firstSeen = now;
-            peerStats.lastSeen = now;
-        }
-        
-        // Accumulate incoming traffic
-        for (const auto& clue : in_lst)
-        {
-            auto& peerStats = mCumulativeTrafficByPeer[clue.peer_id];
-            peerStats.bytesIn += clue.size;
-            peerStats.countIn += clue.count;
-            if (peerStats.firstSeen == 0) peerStats.firstSeen = now;
-            peerStats.lastSeen = now;
-        }
-    }
-    
-    stats = mCumulativeTrafficByPeer;
+    pqistreamer::getCumulativeTraffic(nullptr, &stats);
     return true;
 }
 
 bool p3ServerConfig::getCumulativeTrafficByService(std::map<uint16_t, RsCumulativeTrafficStats>& stats)
 {
-    RsStackMutex stack(configMtx);
-
-    // First, update cumulative stats from current traffic clues
-    std::list<RSTrafficClue> out_lst, in_lst;
-    if (rsBandwidthControl)
-    {
-        rsBandwidthControl->ExtractTrafficInfo(out_lst, in_lst);
-        
-        rstime_t now = time(nullptr);
-        
-        // Accumulate outgoing traffic by service
-        for (const auto& clue : out_lst)
-        {
-            auto& serviceStats = mCumulativeTrafficByService[clue.service_id];
-            serviceStats.bytesOut += clue.size;
-            serviceStats.countOut += clue.count;
-            if (serviceStats.firstSeen == 0) serviceStats.firstSeen = now;
-            serviceStats.lastSeen = now;
-        }
-        
-        // Accumulate incoming traffic by service
-        for (const auto& clue : in_lst)
-        {
-            auto& serviceStats = mCumulativeTrafficByService[clue.service_id];
-            serviceStats.bytesIn += clue.size;
-            serviceStats.countIn += clue.count;
-            if (serviceStats.firstSeen == 0) serviceStats.firstSeen = now;
-            serviceStats.lastSeen = now;
-        }
-    }
-    
-    stats = mCumulativeTrafficByService;
+    pqistreamer::getCumulativeTraffic(&stats, nullptr);
     return true;
 }
 
 bool p3ServerConfig::clearCumulativeTraffic(bool clearPeerStats, bool clearServiceStats)
 {
-    RsStackMutex stack(configMtx);
-    
-    if (clearPeerStats)
-        mCumulativeTrafficByPeer.clear();
-    
-    if (clearServiceStats)
-        mCumulativeTrafficByService.clear();
-    
+    pqistreamer::clearCumulativeTraffic(clearPeerStats, clearServiceStats);
     return true;
 }
 
 bool p3ServerConfig::getTotalCumulativeTraffic(RsCumulativeTrafficStats& stats)
 {
-    RsStackMutex stack(configMtx);
-    
+    std::map<RsPeerId, RsCumulativeTrafficStats> byPeer;
+    pqistreamer::getCumulativeTraffic(nullptr, &byPeer);
+
     stats.clear();
-    
-    // Sum up all peer stats
-    for (const auto& pair : mCumulativeTrafficByPeer)
-    {
+    for (const auto& pair : byPeer)
         stats += pair.second;
-    }
-    
+
     return true;
 }
 
+/// Debug probe, util/rssocketcensus.cc.
+bool rsSocketCensusOn();
+
 int 	p3ServerConfig::getTotalBandwidthRates(RsConfigDataRates &rates)
 {
+	int ret = 0;
 	if (rsBandwidthControl)
-	{
-		return rsBandwidthControl->getTotalBandwidthRates(rates);
-	}
-	return 0;
+		ret = rsBandwidthControl->getTotalBandwidthRates(rates);
+
+	// Debug probe (bugs.md #1): what each caller, the app's Statistics page
+	// included, is given.
+	if(rsSocketCensusOn())
+		RsInfo() << "Socket census: getTotalBandwidthRates ret " << ret
+		         << (rsBandwidthControl ? "" : " (no bandwidth control)")
+		         << " in " << rates.mTotalIn << " B out " << rates.mTotalOut
+		         << " B, rate in " << rates.mRateIn << " out " << rates.mRateOut
+		         << " kB/s";
+	return ret;
 }
 
 int 	p3ServerConfig::getAllBandwidthRates(std::map<RsPeerId, RsConfigDataRates> &ratemap)
@@ -448,101 +391,10 @@ RsConnectModes p3ServerConfig::getConnectModes()
 	return mNetMgr->getConnectModes();
 }
 
-        /* Operating Mode */
-#define RS_CONFIG_OPERATING_STRING 	"OperatingMode"
-
-RsOpMode p3ServerConfig::getOperatingMode()
-{
-#ifdef SAVE_OPERATING_MODE
-	std::string modestr = mGeneralConfig->getSetting(RS_CONFIG_OPERATING_STRING);
-	uint32_t mode = RsOpMode::FULL;
-
-	if (modestr == "FULL")
-	{
-		mode = RsOpMode::FULL;
-	}
-	else if (modestr == "NOTURTLE")
-	{
-		mode = RsOpMode::NOTURTLE;
-	}
-	else if (modestr == "GAMING")
-	{
-		mode = RsOpMode::GAMING;
-	}
-	else if (modestr == "MINIMAL")
-	{
-		mode = RsOpMode::MINIMAL;
-	}
-	return mode;
-#else
-	RsStackMutex stack(configMtx); /******* LOCKED MUTEX *****/
-	return mOpMode;
-#endif
-}
-
-
-bool p3ServerConfig::setOperatingMode(RsOpMode opMode)
-{
-#ifdef SAVE_OPERATING_MODE
-	std::string modestr = "FULL";
-	switch(opMode)
-	{
-	    case RsOpMode::FULL:
-			modestr = "FULL";
-		break;
-	    case RsOpMode::NOTURTLE:
-			modestr = "NOTURTLE";
-
-		break;
-	    case RsOpMode::GAMING:
-			modestr = "GAMING";
-
-		break;
-	    case RsOpMode::MINIMAL:
-			modestr = "MINIMAL";
-		break;
-	}
-	mGeneralConfig->setSetting(RS_CONFIG_OPERATING_STRING, modestr);
-#else
-	{
-		RsStackMutex stack(configMtx); /******* LOCKED MUTEX *****/
-		mOpMode = opMode;
-	}
-#endif
-	return switchToOperatingMode(opMode);
-}
-
-bool p3ServerConfig::setOperatingMode(const std::string &opModeStr)
-{
-	RsOpMode opMode = RsOpMode::FULL;
-	std::string upper;
-	stringToUpperCase(opModeStr, upper);
-
-	if (upper == "NOTURTLE")
-	{
-		opMode = RsOpMode::NOTURTLE;
-	}
-	else if (upper == "GAMING")
-	{
-		opMode = RsOpMode::GAMING;
-	}
-	else if (upper == "MINIMAL")
-	{
-		opMode = RsOpMode::MINIMAL;
-	}
-	else	// "FULL" by default
-	{
-		opMode = RsOpMode::FULL;
-	}
-
-	return setOperatingMode(opMode);
-}
-
-bool p3ServerConfig::switchToOperatingMode(RsOpMode opMode)
+void p3ServerConfig::applyMaxDataRates()
 {
 	float dl_rate = 0;
 	float ul_rate = 0;
-	bool turtle_enabled = true;
 
 	{
 		RS_STACK_MUTEX(configMtx); /******* LOCKED MUTEX *****/
@@ -553,45 +405,11 @@ bool p3ServerConfig::switchToOperatingMode(RsOpMode opMode)
 			dl_rate = mRateDownload;
 			ul_rate = mRateUpload;
 		}
-	}
 
-	RS_INFO("Switch to:", static_cast<int>(opMode));
-
-	switch (opMode)
-	{
-		default:
-		case RsOpMode::FULL:
-			/* switch on all transfers */
-			/* 100% bandwidth */
-			/* switch on popups, enable hashing */
-			turtle_enabled = true;
-		break;
-		case RsOpMode::NOTURTLE:
-			/* switch on all transfers - except turtle, enable hashing */
-			/* 100% bandwidth */
-			/* switch on popups, enable hashing */
-			turtle_enabled = false;
-
-		break;
-		case RsOpMode::GAMING:
-			/* switch on all transfers */
-			/* reduce bandwidth to 25% */
-			/* switch off popups, enable hashing */
-			turtle_enabled = true;
-
-			dl_rate *= 0.25;
-			ul_rate *= 0.25;
-		break;
-		case RsOpMode::MINIMAL:
-			/* switch off all transfers */
-			/* reduce bandwidth to 10%, but make sure there is enough for VoIP */
-			/* switch on popups, enable hashing */
-
-			turtle_enabled = false;
-
-			dl_rate *= 0.10;
-			ul_rate *= 0.10;
-		break;
+		if (mTemporaryRateDownload > 0)
+			dl_rate = mTemporaryRateDownload;
+		if (mTemporaryRateUpload > 0)
+			ul_rate = mTemporaryRateUpload;
 	}
 
 	if (dl_rate < MIN_MINIMAL_RATE)
@@ -605,11 +423,6 @@ bool p3ServerConfig::switchToOperatingMode(RsOpMode opMode)
 		mPqiHandler -> setMaxRate(false, ul_rate);
 		RS_INFO("D/L: ", dl_rate, " U/L: ", ul_rate);
 	}
-
-	rsTurtle->setSessionEnabled(turtle_enabled);
-	RS_INFO("Turtle Mode: ", turtle_enabled);
-
-	return true;
 }
 
 /* handle data rates.
@@ -633,6 +446,24 @@ int p3ServerConfig::setMaxDataRates( int inKb, int outKb , int inKBWhenIdle , in
 	return 1;
 }
 
+
+void p3ServerConfig::setTemporaryMaxDataRates(int inKb, int outKb)
+{
+	{
+		RS_STACK_MUTEX(configMtx); /******* LOCKED MUTEX *****/
+		mTemporaryRateDownload = std::max(0, inKb);
+		mTemporaryRateUpload = std::max(0, outKb);
+	}
+
+	applyMaxDataRates();
+}
+
+void p3ServerConfig::getTemporaryMaxDataRates(int &inKb, int &outKb)
+{
+	RS_STACK_MUTEX(configMtx); /******* LOCKED MUTEX *****/
+	inKb = mTemporaryRateDownload;
+	outKb = mTemporaryRateUpload;
+}
 
 int p3ServerConfig::getMaxDataRates(int &inKb, int &outKb , int &inKBWhenIdle, int &outKBWhenIdle) /* in kbrates */
 {

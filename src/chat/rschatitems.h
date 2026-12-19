@@ -82,10 +82,16 @@ const uint8_t RS_PKT_SUBTYPE_CHAT_LOBBY_INVITE_DEPRECATED = 0x1A ;	// to be remo
 
 const uint8_t RS_PKT_SUBTYPE_CHAT_LOBBY_INVITE            = 0x1B ;
 const uint8_t RS_PKT_SUBTYPE_OUTGOING_MAP                 = 0x1C ;
+const uint8_t RS_PKT_SUBTYPE_CHAT_RECEIPT                 = 0x24 ;	// 0x20 to 0x23 are taken by the lobby history items of another branch
 
 const uint8_t RS_PKT_SUBTYPE_SUBSCRIBED_CHAT_LOBBY_CONFIG = 0x1D ;
 const uint8_t RS_PKT_SUBTYPE_CHAT_AVATAR_INFO             = 0x1E ;
 const uint8_t RS_PKT_SUBTYPE_CHAT_AVATAR_CONFIG           = 0x1F ;
+
+const uint8_t RS_PKT_SUBTYPE_CHAT_LOBBY_HISTORY_PROBE      = 0x20 ;
+const uint8_t RS_PKT_SUBTYPE_CHAT_LOBBY_HISTORY_PROBE_RESP = 0x21 ;
+const uint8_t RS_PKT_SUBTYPE_CHAT_LOBBY_HISTORY_REQUEST    = 0x22 ;
+const uint8_t RS_PKT_SUBTYPE_CHAT_LOBBY_HISTORY_DATA       = 0x23 ;
 
 typedef uint64_t 		ChatLobbyId ;
 typedef uint64_t 		ChatLobbyMsgId ;
@@ -129,6 +135,10 @@ public:
 
     /* not serialised */
     uint32_t recvTime;
+
+    // Set by p3ChatService::sendChat() on a distant chat message and copied into each slice of it, so that
+    // DistantChatService knows which message a slice acknowledged by the tunnel belongs to.
+    RsChatMsgRef delivery_ref;
 };
 
 // This class contains the info to bounce an object throughout a lobby, while
@@ -344,6 +354,35 @@ class RsChatStatusItem: public RsChatItem
 		std::string status_string;
 };
 
+// Receipts for chat messages: the message reached the distant node (DELIVERED), its reader displayed it (READ).
+// HELLO tells the peer that this node understands receipts, and with RS_CHAT_RECEIPT_FLAG_SENDS_READ that it sends
+// read receipts. Fields are only ever appended to this item: a node reads the fields it knows and ignores the rest.
+//
+const uint8_t  RS_CHAT_RECEIPT_VERSION           = 1 ;
+
+const uint8_t  RS_CHAT_RECEIPT_KIND_HELLO        = 0 ;
+const uint8_t  RS_CHAT_RECEIPT_KIND_DELIVERED    = 1 ;
+const uint8_t  RS_CHAT_RECEIPT_KIND_READ         = 2 ;
+
+const uint32_t RS_CHAT_RECEIPT_FLAG_SENDS_READ   = 0x0001 ;
+const uint32_t RS_CHAT_RECEIPT_FLAG_REPLY        = 0x0002 ;	// a HELLO answering a HELLO, not answered
+
+const uint32_t RS_CHAT_RECEIPT_MAX_MSGS          = 256 ;	// per item, more are sent in several items
+
+class RsChatReceiptItem: public RsChatItem
+{
+public:
+	RsChatReceiptItem() : RsChatItem(RS_PKT_SUBTYPE_CHAT_RECEIPT), version(RS_CHAT_RECEIPT_VERSION), kind(RS_CHAT_RECEIPT_KIND_HELLO), flags(0) {}
+	virtual ~RsChatReceiptItem() {}
+
+	void serial_process(RsGenericSerializer::SerializeJob j,RsGenericSerializer::SerializeContext& ctx);
+
+	uint8_t version ;
+	uint8_t kind ;
+	uint32_t flags ;
+	std::vector<RsChatMsgRef> msgs ;
+};
+
 // This class contains avatar images in Qt format.
 //
 class RsChatAvatarItem: public RsChatItem
@@ -395,6 +434,69 @@ public:
     uint32_t timestamp;
 	uint32_t image_size; /// size of data in bytes
 	unsigned char* image_data ; /// image data
+};
+
+// ----- Lobby History Retrieval Protocol -----
+
+/// Step 1: Probe sent to the chosen direct friends in the lobby: "do you have history?"
+class RsChatLobbyHistoryProbeItem: public RsChatItem
+{
+public:
+	RsChatLobbyHistoryProbeItem() : RsChatItem(RS_PKT_SUBTYPE_CHAT_LOBBY_HISTORY_PROBE), lobby_id(0) {}
+	virtual ~RsChatLobbyHistoryProbeItem() {}
+
+	void serial_process(RsGenericSerializer::SerializeJob j, RsGenericSerializer::SerializeContext& ctx);
+
+	uint64_t lobby_id;
+};
+
+/// Step 2: Response to probe: "I have N messages, oldest is TS"
+class RsChatLobbyHistoryProbeResponseItem: public RsChatItem
+{
+public:
+	RsChatLobbyHistoryProbeResponseItem() : RsChatItem(RS_PKT_SUBTYPE_CHAT_LOBBY_HISTORY_PROBE_RESP), lobby_id(0), available_count(0), oldest_timestamp(0) {}
+	virtual ~RsChatLobbyHistoryProbeResponseItem() {}
+
+	void serial_process(RsGenericSerializer::SerializeJob j, RsGenericSerializer::SerializeContext& ctx);
+
+	uint64_t lobby_id;
+	uint32_t available_count;
+	uint32_t oldest_timestamp;
+};
+
+/// Step 3: Request sent to chosen friend: "send me max N messages, no older than TS"
+class RsChatLobbyHistoryRequestItem: public RsChatItem
+{
+public:
+	RsChatLobbyHistoryRequestItem() : RsChatItem(RS_PKT_SUBTYPE_CHAT_LOBBY_HISTORY_REQUEST), lobby_id(0), request_id(0), max_count(0), oldest_timestamp(0) {}
+	virtual ~RsChatLobbyHistoryRequestItem() {}
+
+	void serial_process(RsGenericSerializer::SerializeJob j, RsGenericSerializer::SerializeContext& ctx);
+
+	uint64_t lobby_id;
+	uint32_t request_id;	// random, sent back in the data items answering this request
+	uint32_t max_count;
+	uint32_t oldest_timestamp;
+};
+
+/// Step 4: Actual history data sent back, in one or several items. The last
+/// one has last_chunk set, and is sent even when there is nothing to send.
+class RsChatLobbyHistoryDataItem: public RsChatItem
+{
+public:
+	RsChatLobbyHistoryDataItem() : RsChatItem(RS_PKT_SUBTYPE_CHAT_LOBBY_HISTORY_DATA), lobby_id(0), request_id(0), last_chunk(false)
+	{
+		// Bulk data: must not delay the live chat items sent to the same friend.
+		setPriorityLevel(QOS_PRIORITY_RS_CHAT_HISTORY_DATA) ;
+	}
+	virtual ~RsChatLobbyHistoryDataItem() {}
+
+	void serial_process(RsGenericSerializer::SerializeJob j, RsGenericSerializer::SerializeContext& ctx);
+
+	uint64_t lobby_id;
+	uint32_t request_id;	// the one of the request this item answers
+	std::vector<LobbyHistoryMsgEntry> msgs;
+	bool last_chunk;
 };
 
 

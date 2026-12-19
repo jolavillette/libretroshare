@@ -297,6 +297,7 @@ int	p3ChatService::tick()
 	if(receivedItems()) receiveChatQueue();
 
 	DistributedChatService::flush();
+	DistantChatService::pauseIdleDistantChats();
 
 	return 0;
 }
@@ -549,9 +550,34 @@ bool p3ChatService::closeDistantChatConnexion(const DistantChatPeerId &pid)
 {
     return DistantChatService::closeDistantChatConnexion(pid) ;
 }
+void p3ChatService::setDistantChatIdlePause(uint32_t seconds)
+{
+    DistantChatService::setDistantChatIdlePause(seconds) ;
+}
 ChatLobbyId p3ChatService::createChatLobby(const std::string& lobby_name,const RsGxsId& lobby_identity,const std::string& lobby_topic,const std::set<RsPeerId>& invited_friends,ChatLobbyFlags privacy_type)
 {
     return DistributedChatService::createChatLobby(lobby_name,lobby_identity,lobby_topic,invited_friends,privacy_type) ;
+}
+
+bool p3ChatService::requestLobbyHistory(const ChatLobbyId& lobby_id, const std::set<RsPeerId>& peer_ids)
+{
+    return DistributedChatService::requestLobbyHistory(lobby_id, peer_ids) ;
+}
+
+bool p3ChatService::requestLobbyHistoryFromPeer(const ChatLobbyId& lobby_id, const RsPeerId& peer_id, uint32_t max_count, uint32_t oldest_ts)
+{
+    return DistributedChatService::requestLobbyHistoryFromPeer(lobby_id, peer_id, max_count, oldest_ts) ;
+}
+
+bool p3ChatService::allowHistorySharing(bool allow)
+{
+    DistributedChatService::allowHistorySharing(allow) ;
+    return true ;
+}
+
+bool p3ChatService::isHistorySharingAllowed() const
+{
+    return DistributedChatService::isHistorySharingAllowed() ;
 }
 
 
@@ -606,11 +632,19 @@ void p3ChatService::checkSizeAndSendMessage(RsChatMsgItem *msg)
 
 bool p3ChatService::isOnline(const RsPeerId& pid)
 {
-	// check if the id is a tunnel id or a peer id.
+	// A friend node is online when its link is. Only another id can be a distant chat tunnel, whose
+	// status takes the mutex of the tunnel service: the GUI asks this for every avatar it shows.
+	if(mServiceCtrl->isPeerConnected(getServiceInfo().mServiceType, pid))
+		return true;
+
+	if(rsPeers && rsPeers->isFriend(pid))
+		return false;
+
 	DistantChatPeerInfo dcpinfo;
-    if(DistantChatService::getDistantChatStatus(DistantChatPeerId(pid),dcpinfo))
+	if(DistantChatService::getDistantChatStatus(DistantChatPeerId(pid),dcpinfo))
 		return dcpinfo.status == RS_DISTANT_CHAT_STATUS_CAN_TALK;
-	else return mServiceCtrl->isPeerConnected(getServiceInfo().mServiceType, pid);
+
+	return false;
 }
 
 bool p3ChatService::sendChat(ChatId destination, std::string msg)
@@ -649,6 +683,16 @@ bool p3ChatService::sendChat(ChatId destination, std::string msg)
     initChatMessage(ci, message);
     message.incoming = false;
     message.online = true;
+
+    if(destination.isDistantChatId())
+    {
+        DistantChatPeerInfo dcpinfo;
+
+        if(DistantChatService::getDistantChatStatus(destination.toDistantChatId(), dcpinfo))
+            message.msg_ref = RsChatMsgRef(dcpinfo.own_id, DistantChatService::makeMessageReceiptId(ci->sendTime, ci->message));
+
+        ci->delivery_ref = message.msg_ref;	// every slice of it carries the reference
+    }
 
 	if(!isOnline(vpid)  && !destination.isDistantChatId())
 	{
@@ -696,7 +740,8 @@ bool p3ChatService::sendChat(ChatId destination, std::string msg)
 			privateOutgoingMap.insert(outMP::value_type(tId, ci));
 		}
 
-		IndicateConfigChanged();
+		// Saved within a minute: the line must still be sent if this node stops without a clean exit.
+		IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_OFTEN);
 		return false;
 	}
 
@@ -888,6 +933,9 @@ void p3ChatService::handleIncomingItem(RsItem *item)
 		break;
 	case RS_PKT_SUBTYPE_CHAT_AVATAR_INFO:
 		handleRecvChatAvatarInfoItem(dynamic_cast<RsChatAvatarInfoItem*>(item));
+		break;
+	case RS_PKT_SUBTYPE_CHAT_RECEIPT:
+		DistantChatService::handleRecvChatReceiptItem(dynamic_cast<RsChatReceiptItem*>(item));
 		break;
 	default:
 	{
@@ -1211,6 +1259,14 @@ bool p3ChatService::handleRecvChatMsgItem(RsChatMsgItem *& ci)
     initChatMessage(ci, cm);
     cm.incoming = true;
     cm.online = true;
+
+    if(cm.chat_id.isDistantChatId())
+    {
+        DistantChatPeerInfo dcpinfo;
+
+        if(DistantChatService::getDistantChatStatus(cm.chat_id.toDistantChatId(), dcpinfo))
+            cm.msg_ref = RsChatMsgRef(dcpinfo.to_id, DistantChatService::makeMessageReceiptId(ci->sendTime, ci->message));
+    }
     
     auto ev = std::make_shared<RsChatServiceEvent>();
     ev->mEventCode = RsChatServiceEventCode::CHAT_MESSAGE_RECEIVED;
@@ -1292,6 +1348,7 @@ void p3ChatService::initChatMessage(RsChatMsgItem *c, ChatMessage &m)
     if(lobbyItem != NULL)
     {
         m.lobby_peer_gxs_id = lobbyItem->signature.keyId ;
+        m.peer_alternate_nickname = lobbyItem->nick ;	// the name given by the sender, shown while its identity is not known yet
         m.chat_id = ChatId(lobbyItem->lobby_id);
         return;
     }
@@ -1501,6 +1558,27 @@ std::string p3ChatService::getCustomStateString(const RsPeerId& peer_id)
 	return std::string() ;
 }
 
+void p3ChatService::locked_requestAvatar(const RsPeerId& peer_id)
+{
+	/* Create placeholder to store request time */
+	std::map<RsPeerId,AvatarInfo *>::const_iterator it = _avatars.find(peer_id) ;
+
+	if(it == _avatars.end())
+	{
+		_avatars[peer_id] = new AvatarInfo();
+		it = _avatars.find(peer_id);
+	}
+
+	time_t now = time(NULL);
+	if (now - it->second->_last_request_time > 60) {
+#ifdef AVATAR_DEBUG
+		RsDbg() << "AVATAR p3ChatService::locked_requestAvatar: No avatar for peer " << peer_id << ". Requesting it (throttled).";
+#endif
+		it->second->_last_request_time = now;
+		sendAvatarRequest(peer_id);
+	}
+}
+
 void p3ChatService::getAvatarData(const RsPeerId& peer_id,unsigned char *& data,int& size)
 {
 	{
@@ -1525,22 +1603,70 @@ void p3ChatService::getAvatarData(const RsPeerId& peer_id,unsigned char *& data,
 #endif
 			return ;
 		} else {
-            /* Create placeholder to store request time */
-            if (it == _avatars.end()) {
-                 _avatars[peer_id] = new AvatarInfo();
-                 it = _avatars.find(peer_id);
-            }
+			data = NULL ;
+			size = 0 ;
 
-            time_t now = time(NULL);
-            if (now - it->second->_last_request_time > 60) {
-#ifdef AVATAR_DEBUG
-			    RsDbg() << "AVATAR p3ChatService::getAvatarData: No avatar for peer " << peer_id << ". Requesting it (throttled).";
-#endif
-                it->second->_last_request_time = now;
-                sendAvatarRequest(peer_id);
-            }
+			locked_requestAvatar(peer_id);
 		}
 	}
+}
+
+bool p3ChatService::getAvatar(const RsPeerId& pid, RsGxsImage& avatar)
+{
+	RS_STACK_MUTEX(mChatMtx);
+
+	avatar.clear();
+
+	std::map<RsPeerId,AvatarInfo *>::const_iterator it = _avatars.find(pid) ;
+
+	if(it != _avatars.end() && it->second->_image_size > 0)
+	{
+		unsigned char* data = NULL ;
+		uint32_t size = 0 ;
+		it->second->toUnsignedChar(data,size) ;
+
+		/* AvatarInfo::toUnsignedChar allocates with rs_malloc, and RsGxsImage
+		 * releases with free, so the buffer ownership can be handed over
+		 * without an extra copy. */
+		avatar.take(data,size);
+
+		it->second->_peer_is_new = false ;
+		return true;
+	}
+
+	/* Not available (yet): ask the peer for it, so that a later call may
+	 * succeed. */
+	locked_requestAvatar(pid);
+	return false;
+}
+
+bool p3ChatService::getOwnAvatar(RsGxsImage& avatar)
+{
+	RS_STACK_MUTEX(mChatMtx);
+
+	avatar.clear();
+
+	if(_own_avatar == NULL || _own_avatar->_image_size == 0)
+		return false;
+
+	unsigned char* data = NULL ;
+	uint32_t size = 0 ;
+	_own_avatar->toUnsignedChar(data,size) ;
+	avatar.take(data,size);
+
+	return true;
+}
+
+bool p3ChatService::setOwnAvatar(const RsGxsImage& avatar)
+{
+	if(avatar.mSize > MAX_AVATAR_JPEG_SIZE)
+	{
+		RsErr() << __PRETTY_FUNCTION__ << " avatar of " << avatar.mSize << " bytes refused, the maximum is " << MAX_AVATAR_JPEG_SIZE << std::endl;
+		return false;
+	}
+
+	setOwnNodeAvatarData(avatar.mData, static_cast<int>(avatar.mSize));
+	return true;
 }
 
 void p3ChatService::sendAvatarRequest(const RsPeerId& peer_id)
@@ -1755,11 +1881,27 @@ bool p3ChatService::loadList(std::list<RsItem*>& load)
                 _custom_status_string = mitem->status_string;
                 item_handled = true;
             }
+            // A line waiting for an offline friend, with that friend's id
+            RsPrivateChatMsgConfigItem* pci = dynamic_cast<RsPrivateChatMsgConfigItem *>(item);
+            if(pci) {
+                RsChatMsgItem* ci = new RsChatMsgItem();
+                pci->get(ci);
+                if(ci->PeerId().isNull())
+                    delete ci;
+                else
+                {
+                    RS_STACK_MUTEX(mChatMtx);
+                    privateOutgoingMap.insert(outMP::value_type(RSRandom::random_u64(), ci));
+                }
+                item_handled = true;
+            }
+            // The former list of waiting lines does not keep the friend's id (RsChatMsgItem does not serialise
+            // it): those lines can not be sent to anyone.
             PrivateOugoingMapItem* om = dynamic_cast<PrivateOugoingMapItem *>(item);
             if(om) {
-                RS_STACK_MUTEX(mChatMtx);
-                for( auto& pair : om->store )
-                    privateOutgoingMap.insert(outMP::value_type(pair.first, new RsChatMsgItem(pair.second)));
+                if(!om->store.empty())
+                    RsWarn() << "p3ChatService::loadList(): " << om->store.size()
+                             << " chat lines saved without their friend's id are dropped";
                 item_handled = true;
             }
         }
@@ -1814,10 +1956,13 @@ bool p3ChatService::saveList(bool& cleanup, std::list<RsItem*>& list)
 
     /* 3. Status and messages */
     list.push_back(locked_makeOwnCustomStateStringItem());
-    PrivateOugoingMapItem* om = new PrivateOugoingMapItem;
+    // The lines waiting for an offline friend, each with that friend's id
     for( auto& pair : privateOutgoingMap )
-        om->store.insert(std::map<uint64_t, RsChatMsgItem>::value_type(pair.first, *pair.second));
-    list.push_back(om);
+    {
+        RsPrivateChatMsgConfigItem* pci = new RsPrivateChatMsgConfigItem();
+        pci->set(pair.second, pair.second->PeerId(), 0);
+        list.push_back(pci);
+    }
 
     /* 4. Parent Relays */
     DistributedChatService::addToSaveList(list);
@@ -1885,7 +2030,10 @@ void p3ChatService::statusChange(const std::list<pqiServicePeer> &plist)
 			}
 
 			if (changed)
-				IndicateConfigChanged();
+				IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_OFTEN);
+
+			/* the chat room invitations made while he was offline */
+			DistributedChatService::sendPendingLobbyInvites(it->id);
 
 			/* AVATAR Handshake on connection */
 			if(_own_avatar != nullptr && _own_avatar->_image_size > 0)
@@ -1918,4 +2066,20 @@ void p3ChatService::statusChange(const std::list<pqiServicePeer> &plist)
 			IndicateConfigChanged();
 		}
 	}
+}
+
+void p3ChatService::markChatMessagesRead(const ChatId& chat_id, const std::vector<RsChatMsgRef>& msgs)
+{
+    if(chat_id.isDistantChatId())
+        DistantChatService::sendDistantChatReadReceipts(chat_id.toDistantChatId(), msgs);
+}
+
+bool p3ChatService::getChatReadReceipts()
+{
+    return DistantChatService::getDistantChatReadReceipts();
+}
+
+void p3ChatService::setChatReadReceipts(bool enabled)
+{
+    DistantChatService::setDistantChatReadReceipts(enabled);
 }

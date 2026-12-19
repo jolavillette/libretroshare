@@ -23,6 +23,8 @@
 
 #pragma once
 
+#include <atomic>
+#include <deque>
 #include <map>
 #include "util/rsthreads.h"
 #include "retroshare/rsfiles.h"
@@ -47,6 +49,11 @@ public:
     // that are still in queue while removed from shared lists.
 
     virtual bool hash_confirm(uint32_t client_param)=0 ;
+
+    // tells whether the client is still going through its files, hence may still request hashes. The totals given
+    // in the hashing progress are only final once this returns false. Called from the hashing thread.
+
+    virtual bool hash_requests_pending() const { return false; }
 };
 
 class HashStorage: public RsTickingThread
@@ -98,11 +105,24 @@ private:
     void startHashThread();
     void stopHashThread();
 
+    /// Runs threadTick() until the thread is stopped, then writes the hashes computed since the last write.
+    void run() override;
+
     // loading/saving the entire hash database to a file
 
     void locked_save() ;
     bool locked_load() ;
     bool try_load_import_old_hash_cache();
+
+#ifdef __APPLE__
+    /* The scan of shared directories gives the names of files in Unicode NFC
+     * (see LocalDirectoryUpdater), the disk most often in NFD. A path asked
+     * that is not in mFiles may be there under another normalization: that
+     * entry is moved to the path asked, if both reach the same file, so that
+     * the file is not hashed again. */
+    std::map<std::string, HashStorageInfo>::iterator locked_findOtherNormalization(const std::string& path) ;
+    std::map<std::string, std::string> mNfcPaths ;	// NFC form of the paths of mFiles that are not in NFC -> path
+#endif
 
     bool readHashStorageInfo(const unsigned char *data,uint32_t total_size,uint32_t& offset,HashStorageInfo& info) const;
     bool writeHashStorageInfo(unsigned char *& data,uint32_t&  total_size,uint32_t& offset,const HashStorageInfo& info) const;
@@ -140,10 +160,19 @@ private:
     uint64_t mTotalFilesToHash ;
     rstime_t mLastSaveTime ;
 
+	// Progress report. All of the following is only used by the hashing thread.
+
+	void addSpeedSample(double now);
+	void bytesHashed(const FileHashJob& job, uint64_t bytes);
+	void postProgressEvent(const FileHashJob& job, double now);
+
+	uint64_t mCurrentFileHashedSize ;	// bytes hashed so far in the file being hashed
+	double mLastProgressEventTime ;
+
 	// The following is used to estimate hashing speed.
 
-	double mHashingTime ;
-	uint64_t mHashedBytes ;
-	uint32_t mCurrentHashingSpeed ; // in MB/s
+	uint64_t mHashedBytes ;									// bytes hashed since the thread exists
+	std::deque<std::pair<double,uint64_t> > mSpeedSamples ;	// (time, mHashedBytes) over the last seconds
+	uint64_t mCurrentHashingSpeed ; 						// in bytes/s. 0 when not known.
 };
 

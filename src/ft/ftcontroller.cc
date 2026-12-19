@@ -111,6 +111,7 @@ ftController::ftController(ftDataMultiplex *dm, p3ServiceControl *sc, uint32_t f
     mFtActive(false),
     mFtPendingDone(false),
     mDefaultChunkStrategy(FileChunksInfo::CHUNK_STRATEGY_PROGRESSIVE),
+    mDefaultDownloadSpeed(SPEED_NORMAL),
     _max_active_downloads(5), // default queue size
     _max_uploads_per_friend(FT_FILECONTROL_MAX_UPLOAD_SLOTS_DEFAULT)
 {
@@ -228,7 +229,16 @@ void ftController::threadTick()
 		rstime_t now = time(NULL) ;
 		if(now > last_save_time + SAVE_TRANSFERS_DELAY)
 		{
-            IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_NOW) ;	// normally SAVE_OFTEN, but we're already using a delay system.
+			// Saves the progress of the downloads and of the pending
+			// requests. With neither there is no progress to keep, and a
+			// change of the settings asks for its own save.
+			bool downloading = false;
+			{
+				RS_STACK_MUTEX(ctrlMutex);
+				downloading = !mDownloads.empty() || !mPendingRequests.empty();
+			}
+			if(downloading)
+				IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_NOW) ;	// normally SAVE_OFTEN, but we're already using a delay system.
 			last_save_time = now ;
 		}
 
@@ -523,6 +533,9 @@ void ftController::setQueueSize(uint32_t s)
 		for(uint32_t p=std::min(s,old_s);p<=std::max(s,old_s);++p)
 			if(p < mDownloadQueue.size())
 				locked_checkQueueElement(p);
+
+		if(s != old_s)
+			IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_OFTEN);	// saved by saveList()
 	}
 	else
 		std::cerr << "ftController::setQueueSize(): cannot set queue to size " << s << std::endl ;
@@ -531,6 +544,17 @@ uint32_t ftController::getQueueSize()
 {
 	RsStackMutex mtx(ctrlMutex) ;
 	return _max_active_downloads ;
+}
+
+void ftController::indicateTransfersChanged()
+{
+	bool downloading = false;
+	{
+		RS_STACK_MUTEX(ctrlMutex);
+		downloading = !mDownloads.empty() || !mPendingRequests.empty();
+	}
+	if(downloading)
+		IndicateConfigChanged();	// SAVE_WHEN_CLOSING: written by the final save
 }
 
 void ftController::moveInQueue(const RsFileHash& hash,QueueMove mv)
@@ -764,6 +788,10 @@ bool ftController::completeFile(const RsFileHash& hash)
 				fc->mState = ftFileControl::ERROR_COMPLETION;
 		}
 
+		if(fc->mState == ftFileControl::ERROR_COMPLETION)
+			RsErr() << "Download of \"" << fc->mName << "\" is complete but the file could not be moved to \""
+			        << destination_file_name << "\": it is still at \"" << fc->mCurrentPath << "\"" << std::endl;
+
 		/* for extralist additions */
         path    = destination_file_name;
 		name    = fc->mName;
@@ -895,6 +923,7 @@ bool	ftController::handleAPendingRequest()
 					(fit->second)->mCreator->setAvailabilityMap(rsft->compressed_chunk_map) ;
 					(fit->second)->mCreator->setChunkStrategy((FileChunksInfo::ChunkStrategy)(rsft->chunk_strategy)) ;
 					(fit->second)->mState=rsft->state;
+					(fit->second)->mTransfer->setPaused(rsft->state == ftFileControl::PAUSED) ;
 				}
 
 				delete rsft ;
@@ -1172,6 +1201,7 @@ bool ftController::FileRequest(
 
 	ftFileCreator *fc = new ftFileCreator(savepath, size, hash,assume_availability);
 	ftTransferModule *tm = new ftTransferModule(fc, mDataplex,this);
+	tm->setDownloadPriority(defaultDownloadSpeed()) ;
 
 #ifdef CONTROL_DEBUG
 	std::cerr << "Note: setting chunk strategy to " << mDefaultChunkStrategy <<std::endl ;
@@ -1212,6 +1242,15 @@ bool ftController::FileRequest(
 		/* add to ClientModule */
 		mDataplex->addTransferModule(tm, fc);
 		mDownloads[hash] = ftfc;
+
+		// A completed download of the same file that could not be moved to
+		// its destination is replaced by this new download.
+		auto cit = mCompleted.find(hash);
+		if(cit != mCompleted.end())
+		{
+			delete cit->second;
+			mCompleted.erase(cit);
+		}
 	}
 
     IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_NOW); /* completed transfer -> save */
@@ -1279,6 +1318,30 @@ bool ftController::getChunkStrategy(const RsFileHash& hash, FileChunksInfo::Chun
 bool 	ftController::FileCancel(const RsFileHash& hash)
 {
     mFtServer->activateTunnels(hash,TransferRequestFlags(0),false);
+
+	// A download whose final move failed waits among the completed ones, its
+	// file still in the partials folder: cancelling it drops it and deletes
+	// that file, as for a running download.
+	bool failedDropped = false;
+	{
+		RS_STACK_MUTEX(ctrlMutex);
+
+		auto cit = mCompleted.find(hash);
+		if(cit != mCompleted.end() && cit->second->mState == ftFileControl::ERROR_COMPLETION)
+		{
+			if(remove(cit->second->mCurrentPath.c_str()) != 0)
+				RsWarn() << "Cancel of \"" << cit->second->mName << "\": could not delete \"" << cit->second->mCurrentPath << "\"" << std::endl;
+
+			delete cit->second;
+			mCompleted.erase(cit);
+			failedDropped = true;
+		}
+	}
+	if(failedDropped)
+	{
+		IndicateConfigChanged();
+		return true;
+	}
 
 #ifdef CONTROL_DEBUG
 	std::cerr << "ftController::FileCancel" << std::endl;
@@ -1365,6 +1428,8 @@ bool 	ftController::FileControl(const RsFileHash& hash, uint32_t flags)
  std::cerr << "ftController::FileControl(" << hash << ",";
  std::cerr << flags << ")"<<std::endl;
 #endif
+	bool redigg_tunnels = false ;
+	{
 	RsStackMutex stack(ctrlMutex); /******* LOCKED ********/
 
 	/*check if the file in the download map*/
@@ -1382,12 +1447,22 @@ bool 	ftController::FileControl(const RsFileHash& hash, uint32_t flags)
 	{
 		case RS_FILE_CTRL_PAUSE:
 			mit->second->mState = ftFileControl::PAUSED ;
+			mit->second->mTransfer->setPaused(true) ;	// what was asked before still arrives: it is not written
 			std::cerr << "setting state to " << ftFileControl::PAUSED << std::endl ;
 			break;
 
 		case RS_FILE_CTRL_START:
+			// A tunnel closes at each end after a minute without file data: the source stamps it when it
+			// queues the data, we stamp it when the data arrives. After a pause on a slow link the
+			// source's end is gone while ours, kept alive by the data still in flight, lasts longer,
+			// and our requests are dropped at the source. Digging again opens the same tunnel at the
+			// source (its id depends only on the file hash and on the two nodes).
+			if(mit->second->mState == ftFileControl::PAUSED && (mit->second->mFlags & RS_FILE_REQ_ANONYMOUS_ROUTING))
+				redigg_tunnels = true ;
+
 			mit->second->mState = ftFileControl::DOWNLOADING ;
 			std::cerr << "setting state to " << ftFileControl::DOWNLOADING << std::endl ;
+			mit->second->mTransfer->setPaused(false) ;
 			break;
 
 		case RS_FILE_CTRL_FORCE_CHECK:
@@ -1399,6 +1474,10 @@ bool 	ftController::FileControl(const RsFileHash& hash, uint32_t flags)
 			return false;
 	}
     IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_OFTEN) ;
+	} // ctrlMutex released
+
+	if(redigg_tunnels)
+		mFtServer->reDiggTunnels(hash) ;
 
 	return true;
 }
@@ -1559,6 +1638,8 @@ bool ftController::setDestinationDirectory(const RsFileHash& hash,const std::str
 
 	std::cerr << "(II) ...to " << it->second->mDestination << std::endl;
 
+	IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_NOW) ;	// else a restart takes the download back to its old folder
+
 	return true ;
 }
 bool ftController::setDestinationName(const RsFileHash& hash,const std::string& dest_name)
@@ -1578,6 +1659,8 @@ bool ftController::setDestinationName(const RsFileHash& hash,const std::string& 
 	it->second->mName = dest_name ;
 
 	std::cerr << "(II) ...to " << it->second->mDestination << std::endl;
+
+	IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_NOW) ;	// else a restart takes the download back to its old name
 
 	return true ;
 }
@@ -1680,9 +1763,16 @@ bool 	ftController::FileDetails(const RsFileHash &hash, FileInfo &info)
 		}
 	}
 
-	if ((completed) || ((it->second)->mCreator->finished()))
+	if (completed)
 	{
 		info.downloadStatus = FT_STATE_COMPLETE;
+	}
+	else if ((it->second)->mCreator->finished())
+	{
+		// All chunks are verified, but the file is still in mDownloads: the
+		// final hash and the move to its destination are pending. Reporting
+		// it complete here made the status go Complete, Checking, Complete.
+		info.downloadStatus = FT_STATE_CHECKING_HASH;
 	}
 	else if (isDownloading)
 	{
@@ -1705,6 +1795,11 @@ bool 	ftController::FileDetails(const RsFileHash &hash, FileInfo &info)
 
 	if((!completed) && it->second->mTransfer->isCheckingHash())
 		info.downloadStatus = FT_STATE_CHECKING_HASH ;
+
+	// All the data was received, but the file could not be moved to its
+	// destination: it is still in the partials directory.
+	if(completed && it->second->mState == ftFileControl::ERROR_COMPLETION)
+		info.downloadStatus = FT_STATE_FAILED ;
 
 	info.tfRate = totalRate;
 	info.size = (it->second)->mSize;
@@ -1842,6 +1937,7 @@ const std::string default_chunk_strategy_ss("DEFAULT_CHUNK_STRATEGY");
 const std::string free_space_limit_ss("FREE_SPACE_LIMIT");
 const std::string default_encryption_policy_ss("DEFAULT_ENCRYPTION_POLICY");
 const std::string file_perm_direct_dl_ss("FILE_PERM_DIRECT_DL");
+const std::string default_download_speed_ss("DEFAULT_DOWNLOAD_SPEED");
 
 
 	/* p3Config Interface */
@@ -1877,14 +1973,23 @@ bool ftController::saveList(bool &cleanup, std::list<RsItem *>& saveData)
 
 	switch(mDefaultChunkStrategy)
 	{
-		case FileChunksInfo::CHUNK_STRATEGY_STREAMING: 	configMap[default_chunk_strategy_ss] =  "STREAMING" ;
+		case FileChunksInfo::CHUNK_STRATEGY_SEQUENTIAL: 	configMap[default_chunk_strategy_ss] =  "SEQUENTIAL" ;
 																	  	break ;
 		case FileChunksInfo::CHUNK_STRATEGY_RANDOM:		configMap[default_chunk_strategy_ss] =  "RANDOM" ;
+																		break ;
+		case FileChunksInfo::CHUNK_STRATEGY_STREAMING: 	configMap[default_chunk_strategy_ss] =  "STREAMING_MP4" ;
 																		break ;
 
 		default:
 		case FileChunksInfo::CHUNK_STRATEGY_PROGRESSIVE:configMap[default_chunk_strategy_ss] =  "PROGRESSIVE" ;
 																		break ;
+	}
+
+	switch(mDefaultDownloadSpeed)
+	{
+		case SPEED_LOW:  configMap[default_download_speed_ss] = "SLOWER" ; break ;
+		case SPEED_HIGH: configMap[default_download_speed_ss] = "FASTER" ; break ;
+		default:         configMap[default_download_speed_ss] = "AVERAGE" ; break ;
 	}
 
 	rs_sprintf(s,"%lu",_max_uploads_per_friend) ;
@@ -2160,10 +2265,17 @@ bool  ftController::loadConfigMap(std::map<std::string, std::string> &configMap)
 
     if (configMap.end() != (mit = configMap.find(default_chunk_strategy_ss)))
 	{
-		if(mit->second == "STREAMING")
+		// Before the MP4-aware Streaming mode, "STREAMING" was the in-order
+		// strategy, now called Sequential: keep that meaning for saved configs.
+		if(mit->second == "STREAMING_MP4")
 		{
 			setDefaultChunkStrategy(FileChunksInfo::CHUNK_STRATEGY_STREAMING) ;
 			std::cerr << "Note: loading default value for chunk strategy: streaming" << std::endl;
+		}
+		else if(mit->second == "SEQUENTIAL" || mit->second == "STREAMING")
+		{
+			setDefaultChunkStrategy(FileChunksInfo::CHUNK_STRATEGY_SEQUENTIAL) ;
+			std::cerr << "Note: loading default value for chunk strategy: sequential" << std::endl;
 		}
 		else if(mit->second == "RANDOM")
 		{
@@ -2197,6 +2309,18 @@ bool  ftController::loadConfigMap(std::map<std::string, std::string> &configMap)
             _max_uploads_per_friend = n ;
 		}
     }
+
+	if(configMap.end() != (mit = configMap.find(default_download_speed_ss)))
+	{
+		if(mit->second == "SLOWER")
+			mDefaultDownloadSpeed = SPEED_LOW ;
+		else if(mit->second == "FASTER")
+			mDefaultDownloadSpeed = SPEED_HIGH ;
+		else if(mit->second == "AVERAGE")
+			mDefaultDownloadSpeed = SPEED_NORMAL ;
+		else
+			std::cerr << "(EE) Unknown value for default download speed in keymap: \"" << mit->second << "\"" << std::endl ;
+	}
 
 	if(configMap.end() != (mit = configMap.find(file_perm_direct_dl_ss)))
 	{
@@ -2271,6 +2395,22 @@ void ftController::setFreeDiskSpaceLimit(uint32_t size_in_mb)
 uint32_t ftController::freeDiskSpaceLimit() const
 {
 	return RsDiscSpace::freeSpaceLimit() ;
+}
+
+DwlSpeed ftController::defaultDownloadSpeed()
+{
+	RsStackMutex stack(ctrlMutex); /******* LOCKED ********/
+	return mDefaultDownloadSpeed ;
+}
+void ftController::setDefaultDownloadSpeed(DwlSpeed s)
+{
+	RsStackMutex stack(ctrlMutex); /******* LOCKED ********/
+
+	if(s != SPEED_LOW && s != SPEED_NORMAL && s != SPEED_HIGH)
+		return ;
+
+	mDefaultDownloadSpeed = s ;
+	IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_OFTEN) ;
 }
 
 FileChunksInfo::ChunkStrategy ftController::defaultChunkStrategy()

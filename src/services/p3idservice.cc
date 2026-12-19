@@ -24,6 +24,7 @@
 
 #include <unistd.h>
 #include <algorithm>
+#include <iterator>
 #include <sstream>
 #include <cstdio>
 
@@ -132,7 +133,6 @@ RsIdentity* rsIdentity = nullptr;
 /* delays */
 
 #define CACHETEST_PERIOD	            60
-#define DELAY_BETWEEN_CONFIG_UPDATES   300
 #define GXS_MAX_KEY_TS_USAGE_MAP_SIZE    5
 
 #define OWNID_RELOAD_DELAY		10
@@ -163,12 +163,18 @@ p3IdService::p3IdService( RsGeneralDataService *gds
     , mKeyCache(GXSID_MAX_CACHE_SIZE, "GxsIdKeyCache")
     , mBgSchedule_Active(false), mBgSchedule_Mode(0)
     , mIdMtx("p3IdService"), mNes(nes), mPgpUtils(pgpUtils)
-    , mLastConfigUpdate(0), mOwnIdsLoaded(false)
+    , mOwnIdsLoaded(false)
     , mAutoAddFriendsIdentitiesAsContacts(true) /*default*/
     , mMaxKeepKeysBanned(MAX_KEEP_KEYS_BANNED_DEFAULT)
 {
 	mLastKeyCleaningTime = time(NULL) - int(MAX_DELAY_BEFORE_CLEANING * 0.9) ;
     mLastPGPHashProcessTime = 0;
+
+    // The service strings of identities (signature checks, tags, scores) are set one
+    // identity at a time, and each one was its own database transaction. Let them wait
+    // a few seconds and be written together. The values are also kept in the identity
+    // cache, and are computed again when lost.
+    setServiceStringWriteDelay(5);
 
 	// Kick off Cache Testing, + Others.
 	RsTickEvent::schedule_now(GXSID_EVENT_CACHEOWNIDS);//First Thing to do
@@ -201,6 +207,14 @@ RsServiceInfo p3IdService::getServiceInfo()
 }
 
 
+
+std::error_condition p3IdService::resetSynchronization()
+{
+	// The identities have their network service in mNes: RsGenExchange
+	// gets none, as they are asked for one by one.
+	if(!mNes) return std::errc::network_down;
+	return mNes->resetSyncWithFriends();
+}
 
 void p3IdService::setNes(RsNetworkExchangeService *nes)
 {
@@ -282,19 +296,34 @@ bool p3IdService::retrieveNxsIdentity(const RsGxsId& group_id,RsNxsGrp *& identi
 
 bool p3IdService::setAsRegularContact(const RsGxsId& id,bool b)
 {
+    // With the automatic positive opinion for contacts, an identity added to the contacts becomes positive when its
+    // own opinion is neutral, even a neutral the user set before: adding it is the user's latest choice. Once it is
+    // a contact, an opinion the user sets stays (getIdDetails() and p3GxsReputation::cleanup() only give the
+    // automatic opinion to a contact whose own opinion was never set).
+    if(b && rsReputations && rsReputations->autoPositiveOpinionForContacts() && !isARegularContact(id))
+    {
+        RsOpinion op;
+        if(rsReputations->getOwnOpinion(id,op) && op == RsOpinion::NEUTRAL)
+            rsReputations->setOwnOpinion(id, RsOpinion::POSITIVE);
+    }
+
     RsStackMutex stack(mIdMtx);
     std::set<RsGxsId>::iterator it = mContacts.find(id) ;
 
+    // Contacts are the user's choice: they are saved at once.
+    // slowIndicateConfigChanged() skips a change made within five minutes of
+    // the previous one, and the default priority only saves on a clean
+    // shutdown.
     if(b && (it == mContacts.end()))
     {
         mContacts.insert(id) ;
-        slowIndicateConfigChanged() ;
+        IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_NOW) ;
     }
 
     if( (!b) &&(it != mContacts.end()))
     {
         mContacts.erase(it) ;
-        slowIndicateConfigChanged() ;
+        IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_NOW) ;
     }
 
     return true ;
@@ -302,13 +331,7 @@ bool p3IdService::setAsRegularContact(const RsGxsId& id,bool b)
 
 void p3IdService::slowIndicateConfigChanged()
 {
-    rstime_t now = time(NULL) ;
-
-    if(mLastConfigUpdate + DELAY_BETWEEN_CONFIG_UPDATES < now)
-    {
-        IndicateConfigChanged() ;
-    mLastConfigUpdate = now ;
-    }
+    IndicateConfigChanged() ;
 }
 rstime_t p3IdService::locked_getLastUsageTS(const RsGxsId& gxs_id)
 {
@@ -493,15 +516,20 @@ public:
 
         std::map<RsGxsId,p3IdService::keyTSInfo>::const_iterator it = mLastUsageTS.find(gxs_id) ;
 
-        bool no_ts = (it == mLastUsageTS.end()) ;
+        // No usage stamp: the stamps are saved on a clean exit only, so after a crash the identities received or
+        // used since the last clean exit have none. Such an identity is stamped now (see cleanUnusedKeys()) and
+        // deleted only once it has been unused for its usual time: friends do not send it again once deleted.
+        if(it == mLastUsageTS.end())
+        {
+            ids_without_ts.push_back(gxs_id) ;
+            return true ;
+        }
 
-        rstime_t last_usage_ts = no_ts?0:(it->second.TS);
+        rstime_t last_usage_ts = it->second.TS;
         rstime_t max_keep_time = 0;
         bool should_check = true ;
 
-        if(no_ts)
-            max_keep_time = 0 ;
-		else if(is_id_banned)
+		if(is_id_banned)
         {
 			if(mMaxKeepKeysBanned == 0)
 				should_check = false ;
@@ -535,6 +563,7 @@ public:
     }
 
     std::list<RsGxsId> ids_to_delete ;
+    std::list<RsGxsId> ids_without_ts ;
     const std::map<RsGxsId,p3IdService::keyTSInfo>& mLastUsageTS;
     uint32_t mMaxKeepKeysBanned ;
 };
@@ -555,12 +584,24 @@ void p3IdService::cleanUnusedKeys()
             return ;
         }
 
-        // grab at most 10 identities to delete. No need to send too many requests to the token queue at once.
+        // Collect every expired identity (no cap). They are all removed from the
+        // DB in a single transaction by RsGenExchange::processGroupDelete().
         IdCacheEntryCleaner idcec(mKeysTS,mMaxKeepKeysBanned) ;
 
         mKeyCache.applyToAllCachedEntries(idcec,&IdCacheEntryCleaner::processEntry);
 
         ids_to_delete = idcec.ids_to_delete ;
+
+        if(!idcec.ids_without_ts.empty())
+        {
+            const rstime_t now = time(NULL) ;
+
+            for(const RsGxsId& id: idcec.ids_without_ts)
+                mKeysTS[id].TS = now ;
+
+            std::cerr << "Stamped " << idcec.ids_without_ts.size() << " keys that had no usage time stamp." << std::endl;
+            slowIndicateConfigChanged() ;
+        }
     }
     std::cerr << "Collected " << ids_to_delete.size() << " keys to delete among " << mKeyCache.size() << std::endl;
 
@@ -647,7 +688,16 @@ void p3IdService::notifyChanges(std::vector<RsGxsNotify *> &changes)
                 std::cerr << std::endl;
 #endif
 
-                if(!rsReputations->isIdentityBanned(RsGxsId(gid)))
+                if(groupChange->getType() == RsGxsNotify::TYPE_GROUP_DELETED)
+                {
+                    // Tell the UI that the identity is gone, whatever its reputation: a banned identity is listed too.
+
+                    auto ev = std::make_shared<RsGxsIdentityEvent>();
+                    ev->mIdentityId = gid;
+                    ev->mIdentityEventCode = RsGxsIdentityEventCode::DELETED_IDENTITY;
+                    rsEvents->postEvent(ev);
+                }
+                else if(!rsReputations->isIdentityBanned(RsGxsId(gid)))
                 {
                     // notify that a new identity is received, if needed
 
@@ -655,8 +705,26 @@ void p3IdService::notifyChanges(std::vector<RsGxsNotify *> &changes)
 
                     switch(groupChange->getType())
                     {
-					case RsGxsNotify::TYPE_PROCESSED:	break ; // Happens when the group is subscribed. This is triggered by RsGenExchange::subscribeToGroup, so better not
+					case RsGxsNotify::TYPE_PROCESSED:	// Happens when the group is subscribed. This is triggered by RsGenExchange::subscribeToGroup, so better not
                         										// call it again from here!!
+                    {
+                        // Also comes when a service string is written: the one of an identity whose profile signature
+                        // pgphash_process() has just verified changes what the GUI shows of it.
+                        bool checked = false;
+                        {
+                            RS_STACK_MUTEX(mIdMtx);
+                            checked = mIdsVerifiedToNotify.erase(RsGxsId(gid)) > 0;
+                        }
+
+                        if(checked && rsEvents)
+                        {
+                            auto ev = std::make_shared<RsGxsIdentityEvent>();
+                            ev->mIdentityId = gid;
+                            ev->mIdentityEventCode = RsGxsIdentityEventCode::UPDATED_IDENTITY;
+                            rsEvents->postEvent(ev);
+                        }
+                    }
+                        break;
 
                     case RsGxsNotify::TYPE_GROUP_AUTH_REJECTED:
                         mRejectedIdentities.insert(RsGxsId(groupChange->mGroupId));
@@ -673,11 +741,7 @@ void p3IdService::notifyChanges(std::vector<RsGxsNotify *> &changes)
 
                         auto ev = std::make_shared<RsGxsIdentityEvent>();
                         ev->mIdentityId = gid;
-
-                        if(groupChange->getType() == RsGxsNotify::TYPE_GROUP_DELETED)
-                            ev->mIdentityEventCode = RsGxsIdentityEventCode::DELETED_IDENTITY;
-                        else
-                            ev->mIdentityEventCode = RsGxsIdentityEventCode::UPDATED_IDENTITY;
+                        ev->mIdentityEventCode = RsGxsIdentityEventCode::UPDATED_IDENTITY;
 
                         rsEvents->postEvent(ev);
 
@@ -784,15 +848,11 @@ bool p3IdService::getIdDetails(const RsGxsId &id, RsIdentityDetails &details)
             }
 
             // This step is needed, because p3GxsReputation does not know all identities, and might not have any data for
-            // the ones in the contact list. So we change them on demand.
+            // the ones in the contact list. So we change them on demand. Only a contact whose own opinion was never set
+            // takes the automatic positive opinion: a neutral opinion the user chose stays.
 
-            if(is_a_contact && rsReputations->autoPositiveOpinionForContacts())
-			{
-				RsOpinion op;
-				if( rsReputations->getOwnOpinion(id,op) &&
-				        op == RsOpinion::NEUTRAL )
-					rsReputations->setOwnOpinion(id, RsOpinion::POSITIVE);
-			}
+            if(is_a_contact)
+				rsReputations->applyAutoPositiveOpinion(id);
 
 			std::map<RsGxsId,keyTSInfo>::const_iterator it = mKeysTS.find(id) ;
 
@@ -825,7 +885,7 @@ bool p3IdService::isOwnId(const RsGxsId& id)
 {
     RsStackMutex stack(mIdMtx); /********** STACK LOCKED MTX ******/
 
-    return std::find(mOwnIds.begin(),mOwnIds.end(),id) != mOwnIds.end() ;
+    return mOwnIds.count(id) > 0;
 }
 
 
@@ -841,8 +901,7 @@ bool p3IdService::getOwnSignedIds(std::vector<RsGxsId>& ids)
 	if(ownIdsAreLoaded())
 	{
 		RS_STACK_MUTEX(mIdMtx);
-		ids.resize(mOwnSignedIds.size());
-		std::copy(mOwnSignedIds.begin(), mOwnSignedIds.end(), ids.begin());
+		ids.assign(mOwnSignedIds.begin(), mOwnSignedIds.end());
 		return true;
 	}
 
@@ -857,14 +916,10 @@ bool p3IdService::getOwnPseudonimousIds(std::vector<RsGxsId>& ids)
 	// this implicitely ensure ids are already loaded ;)
 	if(!getOwnSignedIds(signedV)) return false;
 
-	std::set<RsGxsId> signedS(signedV.begin(), signedV.end());
-
-	{
-		RS_STACK_MUTEX(mIdMtx);
-		ids.resize(mOwnIds.size() - signedV.size());
-		std::copy_if( mOwnIds.begin(), mOwnIds.end(), ids.begin(),
-		              [&](const RsGxsId& id) {return !signedS.count(id);} );
-	}
+	RS_STACK_MUTEX(mIdMtx);
+	std::set_difference( mOwnIds.begin(), mOwnIds.end(),
+	                     mOwnSignedIds.begin(), mOwnSignedIds.end(),
+	                     std::back_inserter(ids) );
 
 	return true;
 }
@@ -879,7 +934,8 @@ bool p3IdService::getOwnIds(std::list<RsGxsId> &ownIds,bool signed_only)
         return false ;
     }
 
-	ownIds = signed_only ? mOwnSignedIds : mOwnIds;
+	const std::set<RsGxsId>& ids(signed_only ? mOwnSignedIds : mOwnIds);
+	ownIds.assign(ids.begin(), ids.end());
 
     return true ;
 }
@@ -887,8 +943,7 @@ bool p3IdService::getOwnIds(std::list<RsGxsId> &ownIds,bool signed_only)
 bool p3IdService::isKnownId(const RsGxsId& id)
 {
 	RS_STACK_MUTEX(mIdMtx);
-	return mKeyCache.is_cached(id) ||
-	        std::find(mOwnIds.begin(), mOwnIds.end(),id) != mOwnIds.end();
+	return mKeyCache.is_cached(id) || mOwnIds.count(id) > 0;
 }
 
 bool p3IdService::serialiseIdentityToMemory( const RsGxsId& id,
@@ -1023,13 +1078,8 @@ bool p3IdService::createIdentity( RsGxsId& id, const std::string& name, const Rs
 		goto LabelCreateIdentityCleanup;
 	}
 
+	// service_CreateGroup() has already added the id to the own id lists.
 	id = RsGxsId(meta.mGroupId);
-
-	{
-		RS_STACK_MUTEX(mIdMtx);
-		mOwnIds.push_back(id);
-		if(!pseudonimous) mOwnSignedIds.push_back(id);
-	}
 
 LabelCreateIdentityCleanup:
 	if(!pseudonimous && !pgpPassword.empty())
@@ -2143,10 +2193,9 @@ bool p3IdService::deleteGroup(uint32_t& token, RsGxsGroupId& groupId)
 #endif
         }
 
-        std::list<RsGxsId>::iterator lit = std::find( mOwnIds.begin(), mOwnIds.end(), id);
-        if (lit != mOwnIds.end())
+        mOwnSignedIds.erase(id);
+        if (mOwnIds.erase(id))
         {
-            mOwnIds.remove((RsGxsId)*lit);
 #ifdef DEBUG_IDS
             std::cerr << "p3IdService::deleteGroup() Removed from OwnIds";
             std::cerr << std::endl;
@@ -2891,6 +2940,16 @@ bool p3IdService::cache_request_load(const RsGxsId &id, const std::list<RsPeerId
 
 	{
 		RS_STACK_MUTEX(mIdMtx);
+
+		// An id whose load is under way is not queued again: the next load would read it a second
+		// time. A list of thousands of identities asks for each of them several times while the first
+		// read of all of them takes seconds, which made every identity be read twice in a row.
+		if(mPendingCache.find(id) != mPendingCache.end())
+		{
+			mergeIds(mPendingCache, id, peers);
+			return true;
+		}
+
 		// merge, even if peers is empty
 		mergeIds(mCacheLoad_ToCache, id, peers);
 	}
@@ -3026,6 +3085,10 @@ bool p3IdService::cache_load_for_token(uint32_t token)
 	{
 		std::cerr << "p3IdService::cache_load_for_token() ERROR no data";
 		std::cerr << std::endl;
+
+		// the ids of that load can be asked again
+		RS_STACK_MUTEX(mIdMtx);
+		mPendingCache.clear();
 
 		return false;
 	}
@@ -3182,7 +3245,12 @@ bool p3IdService::cache_request_ownids()
 	uint32_t ansType = RS_TOKREQ_ANSTYPE_DATA;
 	RsTokReqOptions opts;
 	opts.mReqType = GXS_REQUEST_TYPE_GROUP_DATA;
-	//opts.mSubscribeFlags = GXS_SERV::GROUP_SUBSCRIBE_ADMIN;
+
+	// Only our own identities are wanted (cache_load_ownids() keeps the groups with the ADMIN flag and drops
+	// the others). Without this filter the request reads the full data of every identity known to the node,
+	// thousands of them with their avatars, at every start: seconds to tens of seconds on a slow disk.
+	opts.mSubscribeMask   = GXS_SERV::GROUP_SUBSCRIBE_ADMIN;
+	opts.mSubscribeFilter = GXS_SERV::GROUP_SUBSCRIBE_ADMIN;
 
 	uint32_t token = 0;
 
@@ -3210,7 +3278,10 @@ bool p3IdService::cache_load_ownids(uint32_t token)
 		{
 			RsStackMutex stack(mIdMtx); /********** STACK LOCKED MTX ******/
 
-			mOwnIds.clear();
+			// The stored ids are added to the lists, not put in their place:
+			// an identity created before this answer came was already added
+			// by service_CreateGroup(), and the database read behind this
+			// answer may have been made before it was stored.
 			for(vit = grpData.begin(); vit != grpData.end(); ++vit)
 			{
 				RsGxsIdGroupItem* item = dynamic_cast<RsGxsIdGroupItem*>(*vit);
@@ -3223,7 +3294,7 @@ bool p3IdService::cache_load_ownids(uint32_t token)
 
 				if (item->meta.mSubscribeFlags & GXS_SERV::GROUP_SUBSCRIBE_ADMIN)
 				{
-                    mOwnIds.push_back(RsGxsId(item->meta.mGroupId));
+                    mOwnIds.insert(RsGxsId(item->meta.mGroupId));
 
 					SSGxsIdGroup ssdata;
 
@@ -3232,7 +3303,7 @@ bool p3IdService::cache_load_ownids(uint32_t token)
 					if (ssdata.load(item->meta.mServiceString) && ssdata.pgp.validatedSignature) // (cyril) note: we cannot use if(item->meta.mGroupFlags & RSGXSID_GROUPFLAG_REALID)
                     {																			 // or we need to cmbine it with the deprecated value that overlaps with GXS_SERV::FLAG_PRIVACY_PRIVATE
                     	std::cerr << " signed = YES" << std::endl;								 // see comments line 799 in ::createIdentity();
-						mOwnSignedIds.push_back(RsGxsId(item->meta.mGroupId));
+						mOwnSignedIds.insert(RsGxsId(item->meta.mGroupId));
                     }
                     else
                     	std::cerr << " signed = NO" << std::endl;
@@ -3671,11 +3742,16 @@ RsGenExchange::ServiceCreate_Return p3IdService::service_CreateGroup(
 	{
 		RS_STACK_MUTEX(mIdMtx);
         RsGxsId gxsId(item->meta.mGroupId);
-        if (std::find(mOwnIds.begin(), mOwnIds.end(), gxsId) == mOwnIds.end())
-        {
-			mOwnIds.push_back(gxsId);
+		if(mOwnIds.insert(gxsId).second)
 			mKeysTS[gxsId].TS = time(nullptr);
-        }
+
+		// A PGP-linked id whose signature was made also goes to the list of
+		// own signed ids. This is where a newly created identity enters both
+		// lists, whether it was created with createIdentity(RsGxsId&, ...) or
+		// with a token.
+		if( createStatus == SERVICE_CREATE_SUCCESS &&
+		    (item->meta.mGroupFlags & RSGXSID_GROUPFLAG_REALID_kept_for_compatibility) )
+			mOwnSignedIds.insert(gxsId);
     }
 
 #ifdef DEBUG_IDS
@@ -3849,6 +3925,8 @@ bool p3IdService::pgphash_handlerequest(uint32_t token)
         RsGenExchange::getTokenService()->requestGroupInfo(token, ansType, opts,groups_to_process);
         GxsTokenQueue::queueRequest(token, GXSIDREQ_LOAD_PGPIDDATA);
     }
+    else
+        CacheArbitrationDone(BG_PGPHASH);	// nothing to check: the next run must be able to start
 
     return true;
 }
@@ -3863,6 +3941,12 @@ bool p3IdService::pgphash_load_group_data(uint32_t token)
     // Add the loaded groups into the list of groups to process
 
     getGroupData(token, groups);
+
+    if(groups.empty())
+    {
+        CacheArbitrationDone(BG_PGPHASH);	// nothing to check: the next run must be able to start
+        return true;
+    }
 
     RsStackMutex stack(mIdMtx); /********** STACK LOCKED MTX ******/
     for(auto grp:groups)
@@ -3881,12 +3965,14 @@ bool p3IdService::pgphash_process()
     /* each time this is called - process one Id from mGroupsToProcess */
 	RsGxsIdGroup pg;
 	bool isDone = false;
+	bool isLast = false;
 	{
 		RsStackMutex stack(mIdMtx); /********** STACK LOCKED MTX ******/
 		if (!mGroupsToProcess.empty())
 		{
             pg = mGroupsToProcess.begin()->second;
             mGroupsToProcess.erase(mGroupsToProcess.begin());
+            isLast = mGroupsToProcess.empty();
 
 #ifdef DEBUG_IDS
 			std::cerr << "p3IdService::pgphash_process() Popped Group: " << pg.mMeta.mGroupId;
@@ -3930,6 +4016,9 @@ bool p3IdService::pgphash_process()
 		ssdata.pgp.validatedSignature = true;
 		ssdata.pgp.pgpId = pgpId;
 
+		// told to the GUI once the new service string is written (TYPE_PROCESSED in notifyChanges())
+		RS_STACK_MUTEX(mIdMtx);
+		mIdsVerifiedToNotify.insert(RsGxsId(pg.mMeta.mGroupId));
 	}
     else if(error)
     {
@@ -3963,6 +4052,12 @@ bool p3IdService::pgphash_process()
 
         cache_update_if_cached(RsGxsId(pg.mMeta.mGroupId), serviceString);
     }
+
+    // service_tick() calls this function only while groups are waiting, so the run ends with the last one: the next
+    // run (every PGPHASH_PERIOD) must be able to start and check the identities received meanwhile.
+    if(isLast)
+        CacheArbitrationDone(BG_PGPHASH);
+
     return true;
 }
 
@@ -4038,11 +4133,22 @@ bool p3IdService::checkId(const RsGxsIdGroup &grp, RsPgpId &pgpId,bool& error)
 #ifdef DEBUG_IDS
         std::cerr << "Bruteforcing PGP hash from GxsId mPgpHash: " << grp.mPgpIdHash << std::endl;
 #endif
+        // The signature carries no readable issuer id, so we cannot tell which
+        // PGP key signed this identity: we try every known key and look for the
+        // one whose fingerprint reproduces the stored hash. Log a single summary
+        // line here; the per-key detail below would otherwise flood the log with
+        // thousands of entries on a single line, so it stays under DEBUG_IDS.
+        RsDbg() << "GXS_SIGCHECK GxsId " << grp.mMeta.mGroupId
+                << ": signature has no issuer id, brute-forcing PGP link against "
+                << mPgpFingerprintMap.size() << " known keys" ;
+
         for(auto mit = mPgpFingerprintMap.begin(); mit != mPgpFingerprintMap.end(); ++mit)
         {
             calcPGPHash(RsGxsId(grp.mMeta.mGroupId), mit->second, hash);
 
+#ifdef DEBUG_IDS
             std::cerr << "   profile key " << mit->first << " (" << mit->second << ") : ";
+#endif
 
             if (grp.mPgpIdHash == hash)
             {
@@ -4057,6 +4163,21 @@ bool p3IdService::checkId(const RsGxsIdGroup &grp, RsPgpId &pgpId,bool& error)
             else
                 std::cerr << "fails" << std::endl;
 #endif
+        }
+
+        // No known PGP key reproduces mPgpIdHash: the signing profile key is
+        // simply not in our keyring. This is the same situation as an issuer id
+        // that is not in mPgpFingerprintMap above, so treat it the same way:
+        // keep the identity as not verified and retry later. Going on would
+        // call VerifySignBin() with a null fingerprint and the hash of the last
+        // key tried, which always fails and deletes a valid identity.
+        if(pgp_fingerprint.isNull())
+        {
+#ifdef DEBUG_IDS
+            std::cerr << "No known PGP key matches. Key will be marked as non verified." << std::endl;
+#endif
+            error = false;
+            return false;
         }
     }
 
@@ -4095,9 +4216,11 @@ void p3IdService::getPgpIdList()
  	std::list<RsPgpId> list;
 	mPgpUtils->getPgpAllList(list);
 
-	RsStackMutex stack(mIdMtx); /********** STACK LOCKED MTX ******/
+	// The fingerprints are read without mIdMtx: one call into the PGP handler per
+	// key of the keyring (thousands), each taking the PGP mutex, kept mIdMtx for
+	// close to a second, and every getIdDetails() of the GUI waited for it.
 
-	mPgpFingerprintMap.clear();
+	std::map<RsPgpId, RsPgpFingerprint> fingerprints;
 
  	std::list<RsPgpId>::iterator it;
 	for(it = list.begin(); it != list.end(); ++it)
@@ -4111,8 +4234,12 @@ void p3IdService::getPgpIdList()
 		std::cerr << std::endl;
 #endif // DEBUG_IDS
 
-		mPgpFingerprintMap[pgpId] = fp;
+		fingerprints[pgpId] = fp;
 	}
+
+	RsStackMutex stack(mIdMtx); /********** STACK LOCKED MTX ******/
+
+	mPgpFingerprintMap.swap(fingerprints);
 
 #ifdef DEBUG_IDS
 	std::cerr << "p3IdService::getPgpIdList() Items: " << mPgpFingerprintMap.size();
@@ -4783,12 +4910,20 @@ void p3IdService::handleResponse(uint32_t token, uint32_t req_type
 		break;
 	case GXSIDREQ_CACHELOAD:
 		if (status == RsTokenService::COMPLETE) cache_load_for_token(token);
+		else if (status == RsTokenService::FAILED || status == RsTokenService::CANCELLED)
+		{
+			// the ids of that load can be asked again
+			RS_STACK_MUTEX(mIdMtx);
+			mPendingCache.clear();
+		}
 		break;
 	case GXSIDREQ_PGPHASH:
 		if (status == RsTokenService::COMPLETE) pgphash_handlerequest(token);
+		else CacheArbitrationDone(BG_PGPHASH);	// cancelled or failed: the next run must be able to start
 		break;
 	case GXSIDREQ_RECOGN:
 		if (status == RsTokenService::COMPLETE) recogn_handlerequest(token);
+		else CacheArbitrationDone(BG_RECOGN);	// cancelled or failed: the next run must be able to start
 		break;
 	case GXSIDREQ_CACHETEST:
 		if (status == RsTokenService::COMPLETE) cachetest_handlerequest(token);
@@ -4798,6 +4933,7 @@ void p3IdService::handleResponse(uint32_t token, uint32_t req_type
 		break;
     case GXSIDREQ_LOAD_PGPIDDATA:
         if (status == RsTokenService::COMPLETE) pgphash_load_group_data(token);
+        else CacheArbitrationDone(BG_PGPHASH);	// cancelled or failed: the next run must be able to start
             break;
 	case GXSIDREQ_SERIALIZE_TO_MEMORY:
 		if (status == RsTokenService::COMPLETE) handle_get_serialized_grp(token);

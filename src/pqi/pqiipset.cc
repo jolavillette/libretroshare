@@ -53,16 +53,38 @@ bool pqiIpAddress::validAddress() const
 }
 
 
-bool 	pqiIpAddrList::updateIpAddressList(const pqiIpAddress &addr)  
+bool 	pqiIpAddrList::updateIpAddressList(const pqiIpAddress &addrIn)
 {
 	std::list<pqiIpAddress>::iterator it;
 	bool add = false;
 	bool newAddr = true;
 
+	/* An address already in the list keeps the sources it has: they are
+	 * added to the ones of the new entry, whichever of the two is kept. */
+	pqiIpAddress addr(addrIn);
+	for(it = mAddrs.begin(); it != mAddrs.end(); ++it)
+		if (it->sameAddress(addr))
+		{
+			it->mSrc |= addr.mSrc;
+			addr.mSrc = it->mSrc;
+			break;
+		}
+
 #ifdef IPADDR_DEBUG
 	std::cerr << "pqiIpAddrList::updateIpAddressList()";
 	std::cerr << std::endl;
 #endif
+
+	/* An IPv4 address can come in its IPv4-mapped IPv6 form (dual stack
+	 * sockets, sockaddr_storage_inet_pton() for the addresses of a certificate
+	 * or an invite). sameAddress() tells the two forms apart, so the list
+	 * keeps every IPv4 address in its IPv4 form: one entry per address. */
+	if (addr.mAddr.ss_family == AF_INET6)
+	{
+		pqiIpAddress ipv4Addr(addr);
+		if (sockaddr_storage_ipv6_to_ipv4(ipv4Addr.mAddr))
+			return updateIpAddressList(ipv4Addr);
+	}
 
 	if (mAddrs.size() < MAX_ADDRESS_LIST_SIZE)
 	{

@@ -30,7 +30,43 @@
 #include "file_sharing_defaults.h"
 #include "util/rsdebuglevel3.h"
 
+#ifdef __APPLE__
+#	include <sys/stat.h>
+#	include "util/rsstring.h"
+#endif
+
 //#define DEBUG_LOCAL_DIR_UPDATER 1
+
+/* The name under which a file or a directory found in dir_path is shared.
+ * The file systems of Apple systems give most names with accents decomposed
+ * (Unicode NFD: Finder and most Mac apps create them so), while keyboards type
+ * them composed (NFC), on the Mac as everywhere else. There the names are
+ * stored, and sent to friends, in NFC, so that a search typed with the same
+ * letters finds them and a friend saves a download under the usual bytes.
+ * APFS and HFS+ find a file whatever the normalization of the name asked: the
+ * NFC name is taken only when it leads to the same entry, else (a volume that
+ * does not ignore the normalization, two names that differ only by it) the
+ * name stays as the disk gives it. */
+static std::string sharedName(const std::string& dir_path, const std::string& disk_name)
+{
+#ifdef __APPLE__
+	std::string nfc;
+	if(!librs::util::ConvertUtf8ToNfc(disk_name, nfc) || nfc == disk_name)
+		return disk_name;
+
+	struct stat disk_st, nfc_st;
+	if( lstat(RsDirUtil::makePath(dir_path, disk_name).c_str(), &disk_st) != 0
+	        || lstat(RsDirUtil::makePath(dir_path, nfc).c_str(), &nfc_st) != 0
+	        || disk_st.st_dev != nfc_st.st_dev
+	        || disk_st.st_ino != nfc_st.st_ino )
+		return disk_name;
+
+	return nfc;
+#else
+	(void)dir_path;
+	return disk_name;
+#endif
+}
 
 //=============================================================================================================//
 //                                           Local Directory Updater                                           //
@@ -38,13 +74,13 @@
 
 LocalDirectoryUpdater::LocalDirectoryUpdater(HashStorage *hc,LocalDirectoryStorage *lds)
     : mHashCache(hc), mSharedDirectories(lds)
-    , mLastSweepTime(0), mLastTSUpdateTime(0)
+    , mLastSweepTime(0), mLastTSUpdateTime(0), mSweptFiles(0), mLastSweepEventTime(0)
     , mDelayBetweenDirectoryUpdates(DELAY_BETWEEN_DIRECTORY_UPDATES)
     , mIsEnabled(true), mFollowSymLinks(FOLLOW_SYMLINKS_DEFAULT)
     , mIgnoreDuplicates(true)
     /* Can be left to false, but setting it to true will force to re-hash any file that has been left unhashed in the last session.*/
     , mNeedsFullRecheck(true)
-    , mIsChecking(false), mForceUpdate(false), mIgnoreFlags (0),  mMaxShareDepth(0)
+    , mIsChecking(false), mForceUpdate(false), mSweepsStarted(0), mLastCompleteSweep(0), mIgnoreFlags (0),  mMaxShareDepth(0)
 {
 }
 
@@ -91,22 +127,25 @@ void LocalDirectoryUpdater::threadTick()
             else
                 std::cerr << "(WW) sweepSharedDirectories() failed. Will do it again in a short time." << std::endl;
         }
-
-        if(now > DELAY_BETWEEN_LOCAL_DIRECTORIES_TS_UPDATE + mLastTSUpdateTime)
-        {
-            mSharedDirectories->updateTimeStamps() ;
-            mLastTSUpdateTime = now ;
-        }
     }
 
-	for(uint32_t i=0;i<10;++i)
+    /* Not gated by mIsEnabled: with the periodic check disabled, a forced
+     * sweep could otherwise miss its timestamp update (same-second race with
+     * the 20 s spacing) and the hashes it requests land later anyway. */
+    if(now > DELAY_BETWEEN_LOCAL_DIRECTORIES_TS_UPDATE + mLastTSUpdateTime)
+    {
+        mSharedDirectories->updateTimeStamps() ;
+        mLastTSUpdateTime = now ;
+    }
+
+	/* 1 s slices so that a stop request (shutdown) or a forced update is
+	 * honoured within a second, not after the full 10 s. */
+	for(uint32_t i=0;i<10 && !shouldStop();++i)
 	{
 		rstime::rs_usleep(1*1000*1000);
 
-		{
 		if(mForceUpdate)
 			break ;
-		}
 	}
 }
 
@@ -132,7 +171,13 @@ bool LocalDirectoryUpdater::sweepSharedDirectories(bool& some_files_not_ready)
 		return false;
 	}
 
+	mSweptFiles = 0;
+	mLastSweepEventTime = rstime::RsScopeTimer::currentTime();	// a sweep of less than a second sends nothing
+
 	mIsChecking = true;
+
+	const uint32_t sweep_number = ++mSweepsStarted;
+	bool some_directory_missing = false;
 
     if(rsEvents)
     {
@@ -147,8 +192,8 @@ bool LocalDirectoryUpdater::sweepSharedDirectories(bool& some_files_not_ready)
 	 *   A single sweep is performed over the whole directory structure.
 	 * - the information that is costly to compute (the hash) is stored
 	 *   externally into a separate structure.
-	 * - doing so, changing directory names or moving files between directories
-	 * does not cause a re-hash of the content. */
+	 * - the hashes are stored by file path: a file or directory that is renamed
+	 *   or moved is hashed again. */
 	std::list<SharedDirInfo> shared_directory_list;
 	mSharedDirectories->getSharedDirectoryList(shared_directory_list);
 	std::set<std::string> sub_dir_list;
@@ -182,9 +227,31 @@ bool LocalDirectoryUpdater::sweepSharedDirectories(bool& some_files_not_ready)
 				         "probably being written to. Keep it for later");
 			}
 		}
-		else RS_WARN( "Got non existent file \"", fPath,
-		              "\" in shared directories list. Ignored." );
+		else
+		{
+			some_directory_missing = true;
+			RS_WARN( "Got non existent file \"", fPath,
+			         "\" in shared directories list. Ignored." );
+		}
 	}
+
+	/* The root is not a directory on the disk: no modification time tells
+	 * that a shared directory or a single shared file was added or removed.
+	 * Friends ask again for the root only when its recursive modification
+	 * time changes, which an entry whose files are not the newest of the
+	 * shares does not do. So the root's own time is set to now whenever its
+	 * list of entries changes. */
+	const auto rootEntries = [this]()
+	{
+		std::pair<std::set<std::string>, std::set<std::string>> entries;
+		const auto tRoot = mSharedDirectories->root();
+		for(DirectoryStorage::DirIterator it(mSharedDirectories, tRoot); it; ++it)
+			entries.first.insert(it.name());
+		for(DirectoryStorage::FileIterator it(mSharedDirectories, tRoot); it; ++it)
+			entries.second.insert(it.name());
+		return entries;
+	};
+	const auto rootEntriesBefore = rootEntries();
 
 	{
 		const auto tRoot = mSharedDirectories->root();
@@ -198,6 +265,9 @@ bool LocalDirectoryUpdater::sweepSharedDirectories(bool& some_files_not_ready)
 		{
 			const auto& it = storedSingleFilesIt;
 			RsFileHash hash;
+
+			sweepingFile(it.name());
+
 			if( mHashCache->requestHash(
 			            it.name(), it.size(), it.modtime(), hash,
 			            this, *it ) )
@@ -209,6 +279,10 @@ bool LocalDirectoryUpdater::sweepSharedDirectories(bool& some_files_not_ready)
 	 * real_dir_it, and in the same order. */
 	mSharedDirectories->updateSubDirectoryList(
 	            mSharedDirectories->root(), sub_dir_list, mHashSalt );
+
+	if(rootEntries() != rootEntriesBefore)
+		mSharedDirectories->setDirectoryLocalModTime(
+		            mSharedDirectories->root(), time(nullptr) );
 
 	// now for each of them, go recursively and match both files and dirs
 	std::set<std::string> existing_dirs;
@@ -230,6 +304,8 @@ bool LocalDirectoryUpdater::sweepSharedDirectories(bool& some_files_not_ready)
 			            stored_dir_it.name(), *stored_dir_it,
 			            existing_dirs, current_branch_real_paths, 1, some_files_not_ready );
 		}
+		else
+			some_directory_missing = true;
 		/* here we need to use the list that was stored, instead of the shared
 		 * dir list, because the two are not necessarily in the same order. */
 	}
@@ -241,6 +317,9 @@ bool LocalDirectoryUpdater::sweepSharedDirectories(bool& some_files_not_ready)
         rsEvents->postEvent(ev);
     }
     mIsChecking = false;
+
+	if(!some_files_not_ready && !some_directory_missing)
+		mLastCompleteSweep = sweep_number;
 
 	return true;
 }
@@ -276,9 +355,11 @@ void LocalDirectoryUpdater::recursUpdateSharedDir(
 		// collect subdirs and subfiles
 		std::map<std::string, DirectoryStorage::FileTS> subfiles;
 		std::set<std::string> subdirs;
+		bool files_not_ready_here = false;
 
 		for( ; dirIt.isValid(); dirIt.next() )
-			if(filterFile(dirIt.file_name()))
+			if( const std::string fName = sharedName(cumulated_path, dirIt.file_name());
+			        filterFile(fName) )
 			{
 				const auto fType = dirIt.file_type();
 				switch(fType)
@@ -286,13 +367,14 @@ void LocalDirectoryUpdater::recursUpdateSharedDir(
 				case librs::util::FolderIterator::TYPE_FILE:
 					if(now >= dirIt.file_modtime() + MIN_TIME_AFTER_LAST_MODIFICATION)
 					{
-						subfiles[dirIt.file_name()].modtime = dirIt.file_modtime();
-						subfiles[dirIt.file_name()].size = dirIt.file_size();
-						RS_DBG4("adding sub-file \"", dirIt.file_name(), "\"");
+						subfiles[fName].modtime = dirIt.file_modtime();
+						subfiles[fName].size = dirIt.file_size();
+						RS_DBG4("adding sub-file \"", fName, "\"");
 					}
 					else
 					{
 						some_files_not_ready = true;
+						files_not_ready_here = true;
 						RS_INFO( "file: \"", dirIt.file_fullpath(), "\" is "
 						         "probably being written to. Keep it for later");
 					}
@@ -310,12 +392,12 @@ void LocalDirectoryUpdater::recursUpdateSharedDir(
 					if(dir_is_accepted && mFollowSymLinks)
 					{
 						std::string real_path = RsDirUtil::removeSymLinks(
-						            RsDirUtil::makePath(cumulated_path, dirIt.file_name()) );
+						            RsDirUtil::makePath(cumulated_path, fName) );
 
 						if(real_path.empty())
 						{
 							RS_WARN( "Broken/circular symlink: \"", cumulated_path,
-							         "/", dirIt.file_name(), "\". Ignoring." );
+							         "/", fName, "\". Ignoring." );
 							dir_is_accepted = false;
 						}
 						else if(current_branch_real_paths.end() != current_branch_real_paths.find(real_path))
@@ -340,24 +422,35 @@ void LocalDirectoryUpdater::recursUpdateSharedDir(
 						}
 					}
 
-					if(dir_is_accepted) subdirs.insert(dirIt.file_name());
+					if(dir_is_accepted) subdirs.insert(fName);
 
-					RS_DBG4("adding sub-dir \"", dirIt.file_name(), "\"");
+					RS_DBG4("adding sub-dir \"", fName, "\"");
 
 					break;
 				}
 				default:
 					RS_ERR( "Got Dir entry of unknown type:", fType,
 					        "with path \"", cumulated_path, "/",
-					        dirIt.file_name(), "\"" );
+					        fName, "\"" );
 					print_stacktrace();
 					break;
 				}
 			}
 
 		/* update folder modificatoin time, which is the only way to detect
-		 * e.g. removed or renamed files. */
-		mSharedDirectories->setDirectoryLocalModTime(indx,dirIt.dir_modtime());
+		 * e.g. removed or renamed files.
+		 * When a file was left out because it is still being written, keep the
+		 * time one second short: the folder time is also the lower bound of the
+		 * time friends compare to know whether their copy of the folder is up
+		 * to date, and the left out file may carry the folder's own time. Once
+		 * the file is taken in, the time goes up by one second and friends that
+		 * synced in between fetch the folder again. */
+		rstime_t dir_modtime = dirIt.dir_modtime();
+
+		if(files_not_ready_here && dir_modtime > 0)
+			--dir_modtime;
+
+		mSharedDirectories->setDirectoryLocalModTime(indx,dir_modtime);
 
 		// update file and dir lists for current directory.
 		mSharedDirectories->updateSubDirectoryList(indx,subdirs,mHashSalt);
@@ -377,8 +470,12 @@ void LocalDirectoryUpdater::recursUpdateSharedDir(
 			 * compute H(H(F)), which is used in FT.
 			 * The later is always needed. */
 
+			const std::string file_path = RsDirUtil::makePath(cumulated_path, dit.name());
+
+			sweepingFile(file_path);
+
 			if( mHashCache->requestHash(
-			            RsDirUtil::makePath(cumulated_path, dit.name()),
+			            file_path,
 			            dit.size(), dit.modtime(), hash, this, *dit ) )
 				mSharedDirectories->updateHash(*dit, hash, hash != dit.hash());
 		}
@@ -451,6 +548,32 @@ bool LocalDirectoryUpdater::hash_confirm(uint32_t client_param)
 {
 	return mSharedDirectories->getEntryType(
 	            DirectoryStorage::EntryIndex(client_param) ) == DIR_TYPE_FILE;
+}
+
+void LocalDirectoryUpdater::sweepingFile(const std::string& path)
+{
+	++mSweptFiles;
+
+	const double now = rstime::RsScopeTimer::currentTime();
+
+	if(now < mLastSweepEventTime + 1.0)
+		return;
+
+	mLastSweepEventTime = now;
+
+	if(rsEvents)
+	{
+		auto ev = std::make_shared<RsSharedDirectoriesEvent>();
+		ev->mEventCode = RsSharedDirectoriesEventCode::SCANNING_FILE;
+		ev->mFilePath = path;
+		ev->mScannedFilesCount = mSweptFiles;
+		rsEvents->postEvent(ev);
+	}
+}
+
+bool LocalDirectoryUpdater::hash_requests_pending() const
+{
+	return mIsChecking;	// a sweep of the shared directories is going on
 }
 
 void LocalDirectoryUpdater::setFileWatchPeriod(int seconds)

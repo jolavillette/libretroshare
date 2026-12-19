@@ -25,6 +25,7 @@
 #include "retroshare/rspeers.h"
 
 #include "services/p3gxsreputation.h"
+#include "services/p3mobilelink.h"
 
 #include "rsitems/rsgxsreputationitems.h"
 #include "rsitems/rsconfigitems.h"
@@ -32,6 +33,7 @@
 #include <sys/time.h>
 
 #include <set>
+#include <algorithm>
 
 /****
  * #define DEBUG_REPUTATION		1
@@ -134,6 +136,7 @@ static const int      kReputationStoreWait                = 180;      // 3 minut
 //static const float    REPUTATION_ASSESSMENT_THRESHOLD_X1  = 0.5f ;    // reputation under which the peer gets killed. Warning there's a 1 shift with what's shown in GUI. Be careful.
 //static const uint32_t PGP_AUTO_BAN_THRESHOLD_DEFAULT      = 2 ;       // above this, auto ban any GXS id signed by this node
 static const uint32_t IDENTITY_FLAGS_UPDATE_DELAY         = 100 ;     // 
+static const uint32_t IDENTITY_FLAGS_MAX_RETRY_DELAY      = 3600 ;    // longest delay before asking again the details of an identity that the id service does not have
 static const uint32_t BANNED_NODES_UPDATE_DELAY           = 313 ;     // update approx every 5 mins. Chosen to not be a multiple of IDENTITY_FLAGS_UPDATE_DELAY
 static const uint32_t REPUTATION_INFO_KEEP_DELAY_DEFAULT          = 86400*35; // remove old reputation info 5 days after last usage limit, in case the ID would come back..
 static const uint32_t BANNED_NODES_INACTIVITY_KEEP_DEFAULT        = 86400*60; // remove all info about banned nodes after 2 months of inactivity
@@ -307,6 +310,7 @@ void p3GxsReputation::updateStaticIdentityFlags()
     // rsIdentity is not called inside a mutex-protected zone, because normally calls happen in the other way.
 
     std::list<RsGxsId> to_update ;
+    const rstime_t now = time(NULL) ;
 
     // we need to gather the list to be used in a non locked frame
     {
@@ -318,7 +322,8 @@ void p3GxsReputation::updateStaticIdentityFlags()
 
 	    for( std::map<RsGxsId, Reputation>::iterator rit = mReputations.begin();rit!=mReputations.end();++rit)
         {
-            if( (!(rit->second.mIdentityFlags & REPUTATION_IDENTITY_FLAG_UP_TO_DATE)) && (mPerNodeBannedIdsProxy.find(rit->first) == mPerNodeBannedIdsProxy.end()))
+            if( (!(rit->second.mIdentityFlags & REPUTATION_IDENTITY_FLAG_UP_TO_DATE)) && (mPerNodeBannedIdsProxy.find(rit->first) == mPerNodeBannedIdsProxy.end())
+                    && now >= rit->second.mFlagsRetryTS)
 			    to_update.push_back(rit->first) ;
         }
     }
@@ -332,6 +337,21 @@ void p3GxsReputation::updateStaticIdentityFlags()
 #ifdef DEBUG_REPUTATION
 		    std::cerr << "  cannot obtain info for " << *rit << ". Will do it later." << std::endl;
 #endif
+		    // Each failed call makes the id service queue a load of that identity from its database. Many reputation
+		    // entries are about identities this node does not hold (opinions of friends, deleted identities): asked at
+		    // every pass, they gave one database request for the same thousands of identities every 100 seconds, for
+		    // ever. The first miss is asked again at the next pass, since an identity that is held only needs to be
+		    // loaded into the cache; then the delay doubles, up to IDENTITY_FLAGS_MAX_RETRY_DELAY.
+
+		    RsStackMutex stack(mReputationMtx); /****** LOCKED MUTEX *******/
+		    std::map<RsGxsId,Reputation>::iterator it = mReputations.find(*rit) ;
+
+		    if(it != mReputations.end())
+		    {
+			    it->second.mFlagsRetryDelay = (it->second.mFlagsRetryDelay == 0) ? IDENTITY_FLAGS_UPDATE_DELAY
+			                                    : std::min(2*it->second.mFlagsRetryDelay, IDENTITY_FLAGS_MAX_RETRY_DELAY) ;
+			    it->second.mFlagsRetryTS = now + it->second.mFlagsRetryDelay ;
+		    }
 		    continue ;
 	    }
         {
@@ -360,6 +380,13 @@ void p3GxsReputation::updateStaticIdentityFlags()
             mChanged = true ;
         }
     }
+}
+
+// True when no own opinion was ever set for this identity: setOwnOpinion() always stamps mOwnOpinionTs, for a neutral
+// opinion too.
+static bool ownOpinionNeverSet(const Reputation& rep)
+{
+	return rep.mOwnOpinionTs == 0 && rep.mOwnOpinion == static_cast<int32_t>(RsOpinion::NEUTRAL);
 }
 
 void p3GxsReputation::cleanup()
@@ -393,11 +420,11 @@ void p3GxsReputation::cleanup()
                 should_delete = true;
             }
 
-            // Delete slots with basically no information
+            // Delete slots with basically no information. A neutral opinion set by the user is kept: a contact
+            // without an entry would take the automatic positive opinion again.
 
 			if( it->second.mOpinions.empty() &&
-			        it->second.mOwnOpinion ==
-			            static_cast<int32_t>(RsOpinion::NEUTRAL) &&
+			        ownOpinionNeverSet(it->second) &&
 			        it->second.mOwnerNode.isNull() )
             {
 #ifdef DEBUG_REPUTATION
@@ -459,6 +486,8 @@ void p3GxsReputation::cleanup()
 	// Note: the call to rsIdentity->isARegularContact() is done off-mutex, in order to avoid a cross-deadlock, as
 	// normally, p3GxsReputation gets called by p3dentity and not te reverse. That explains the weird implementation
 	// of these two loops.
+	// Only a contact whose own opinion was never set takes the automatic positive opinion: a neutral opinion the user
+	// chose stays.
 	{
         std::list<RsGxsId> should_set_to_positive_candidates ;
 
@@ -467,14 +496,13 @@ void p3GxsReputation::cleanup()
 			RsStackMutex stack(mReputationMtx); /****** LOCKED MUTEX *******/
 
 			for(std::map<RsGxsId,Reputation>::iterator it(mReputations.begin());it!=mReputations.end();++it)
-				if( it->second.mOwnOpinion ==
-				        static_cast<int32_t>(RsOpinion::NEUTRAL) )
+				if(ownOpinionNeverSet(it->second))
 					should_set_to_positive_candidates.push_back(it->first) ;
 		}
 
 		for(std::list<RsGxsId>::const_iterator it(should_set_to_positive_candidates.begin());it!=should_set_to_positive_candidates.end();++it)
 			if(rsIdentity->isARegularContact(*it))
-				    setOwnOpinion(*it, RsOpinion::POSITIVE);
+				    applyAutoPositiveOpinion(*it);
 	}
 }
 
@@ -569,9 +597,27 @@ bool p3GxsReputation::SendReputations(RsGxsReputationRequestItem *request)
         
 		if (rit == mReputations.end())
 		{
-			std::cerr << "p3GxsReputation::SendReputations() ERROR Missing Reputation";
-			std::cerr << std::endl;
-			// error.
+			// cleanup() erases an entry once our opinion is back to neutral
+			// and no friend has one, but the change is still in mUpdated: a
+			// missing entry means neutral. Send it, or the friends would keep
+			// our previous opinion for good.
+			pkt->mOpinions[tit->second] = static_cast<uint32_t>(RsOpinion::NEUTRAL);
+			pkt->mLatestUpdate = tit->first;
+
+			if (pkt->mLatestUpdate == (uint32_t) now)
+				pkt->mLatestUpdate--;
+
+			count++;
+			totalcount++;
+
+			if (count > kMaximumSetSize)
+			{
+				sendItem(pkt);
+
+				pkt = new RsGxsReputationUpdateItem();
+				pkt->PeerId(peerId);
+				count = 0;
+			}
 			continue;
 		}
 
@@ -966,7 +1012,9 @@ void p3GxsReputation::banNode(const RsPgpId& id,bool b)
     {
         if(mBannedPgpIds.find(id) == mBannedPgpIds.end())
         {
-            mBannedPgpIds[id] = BannedNodeInfo() ;
+            BannedNodeInfo info;
+            info.last_activity_TS = time(nullptr);
+            mBannedPgpIds[id] = info;
             IndicateConfigChanged();
         }
     }
@@ -1028,8 +1076,18 @@ bool p3GxsReputation::getOwnOpinion(
     return true;
 }
 
-bool p3GxsReputation::setOwnOpinion(
-        const RsGxsId& gxsid, RsOpinion opinion )
+bool p3GxsReputation::setOwnOpinion(const RsGxsId& gxsid, RsOpinion opinion)
+{
+	return storeOwnOpinion(gxsid, opinion, false);
+}
+
+bool p3GxsReputation::applyAutoPositiveOpinion(const RsGxsId& gxsid)
+{
+	return storeOwnOpinion(gxsid, RsOpinion::POSITIVE, true);
+}
+
+bool p3GxsReputation::storeOwnOpinion(
+        const RsGxsId& gxsid, RsOpinion opinion, bool only_if_never_set )
 {
 #ifdef DEBUG_REPUTATION
     std::cerr << "setOwnOpinion(): for GXS id " << gxsid << " to " << opinion << std::endl;
@@ -1046,6 +1104,12 @@ bool p3GxsReputation::setOwnOpinion(
 
 	/* find matching Reputation */
 	rit = mReputations.find(gxsid);
+
+	// The automatic positive opinion of a contact: given only when the option is on and no own opinion was ever set,
+	// checked under the same lock as the change, so that an opinion the user sets meanwhile is never replaced.
+	if( only_if_never_set && ( !mAutoSetPositiveOptionToContacts ||
+	        (rit != mReputations.end() && !ownOpinionNeverSet(rit->second)) ) )
+		return false;
     
 	if (rit == mReputations.end())
 	{
@@ -1088,7 +1152,17 @@ bool p3GxsReputation::setOwnOpinion(
     
 	// Switched to periodic save due to scale of data.
 	IndicateConfigChanged();		
-    
+
+	// The reputation is part of the identity's details: the pages that show this identity or its posts draw them
+	// again (a board page shows the posts of a banned author redacted).
+	if(rsEvents)
+	{
+		auto ev = std::make_shared<RsGxsIdentityEvent>();
+		ev->mIdentityEventCode = RsGxsIdentityEventCode::UPDATED_IDENTITY;
+		ev->mIdentityId = RsGxsGroupId(gxsid);
+		rsEvents->postEvent(ev);
+	}
+
 	return true;
 }
 
@@ -1456,7 +1530,13 @@ void p3GxsReputation::sendReputationRequests()
 	/* prepare packets */
 	std::list<RsPeerId>::iterator it;
 	for(it = idList.begin(); it != idList.end(); ++it)
+	{
+		// None between a phone in background and its home (MobileLink).
+		if(mMobileLink && mMobileLink->isQuietLink(*it))
+			continue;
+
 		sendReputationRequest(*it);
+	}
 }
 
 int p3GxsReputation::sendReputationRequest(RsPeerId peerid)
