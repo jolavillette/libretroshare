@@ -240,6 +240,7 @@ public:
      * that is the max nnumber of messages reported by a friend.
      */
     virtual bool getGroupNetworkStats(const RsGxsGroupId& id,RsGroupNetworkStats& stats) override ;
+    bool getGroupSuppliers(const RsGxsGroupId& grpId, std::set<RsPeerId>& suppliers) override;
 
     /*!
      * Used to inform the net service that we changed subscription status. That helps
