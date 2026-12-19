@@ -45,6 +45,150 @@
 #include "rnppgphandler.h"
 #include "rnp/rnp_err.h"
 
+#include <openssl/bn.h>
+#include <openssl/crypto.h>
+#include <openssl/objects.h>
+#include <openssl/rsa.h>
+#include <openssl/sha.h>
+
+// A new profile's key is built here and not by rnp_op_generate: librnp puts the issuer fingerprint (subpacket 33)
+// in every self-signature it makes, and OpenPGP-SDK before 2024-08 (RetroShare 0.6.7.x) refuses a key whose
+// signature has a subpacket it does not know: such a profile's certificate was "corrupt" for those friends.
+namespace
+{
+typedef std::vector<uint8_t> Bytes;
+
+void put(Bytes& out,const Bytes& b)                { out.insert(out.end(),b.begin(),b.end()); }
+void put16(Bytes& out,uint32_t v)                  { out.push_back(v >> 8); out.push_back(v); }
+void put32(Bytes& out,uint32_t v)                  { put16(out,v >> 16); put16(out,v & 0xffff); }
+
+void putMpi(Bytes& out,const BIGNUM *n)
+{
+    put16(out,BN_num_bits(n));
+    Bytes b(BN_num_bytes(n));
+    BN_bn2bin(n,b.data());
+    put(out,b);
+}
+void putLength(Bytes& out,size_t len)               // new format lengths, also used by the signature subpackets
+{
+    if(len < 192)
+        out.push_back(len);
+    else if(len < 8384)
+    {
+        out.push_back(192 + ((len - 192) >> 8));
+        out.push_back((len - 192) & 0xff);
+    }
+    else
+    {
+        out.push_back(0xff);
+        put32(out,len);
+    }
+}
+void putPacket(Bytes& out,uint8_t tag,const Bytes& body)
+{
+    out.push_back(0xc0 | tag);
+    putLength(out,body.size());
+    put(out,body);
+}
+void putSubpacket(Bytes& out,uint8_t type,const Bytes& data)
+{
+    putLength(out,data.size() + 1);
+    out.push_back(type);
+    put(out,data);
+}
+
+// The transferable secret key of a new RSA key: secret key packet (not protected yet), user id, self-signature.
+// keyId receives the 8 bytes of the key id.
+bool makeSelfSignedRsaKey(int bits,const std::string& userId,Bytes& key,uint8_t keyId[8])
+{
+    struct Guard
+    {
+        RSA *rsa = RSA_new(); BIGNUM *e = BN_new(); BIGNUM *u = BN_new(); BN_CTX *ctx = BN_CTX_new();
+        ~Guard() { RSA_free(rsa); BN_free(e); BN_clear_free(u); BN_CTX_free(ctx); }
+    } g;
+
+    if(!g.rsa || !g.e || !g.u || !g.ctx || !BN_set_word(g.e,65537) || !RSA_generate_key_ex(g.rsa,bits,g.e,nullptr))
+        return false;
+
+    const BIGNUM *n,*e,*d,*p,*q;
+    RSA_get0_key(g.rsa,&n,&e,&d);
+    RSA_get0_factors(g.rsa,&p,&q);
+
+    if(BN_cmp(p,q) > 0)                             // OpenPGP wants p < q and u = 1/p mod q
+        std::swap(p,q);
+    if(!BN_mod_inverse(g.u,p,q,g.ctx))
+        return false;
+
+    const uint32_t now = time(nullptr);
+
+    Bytes pub;                                      // public key packet body, version 4, RSA
+    pub.push_back(4); put32(pub,now); pub.push_back(1);
+    putMpi(pub,n); putMpi(pub,e);
+
+    Bytes forHash;                                  // what a fingerprint and a certification hash for the key
+    forHash.push_back(0x99); put16(forHash,pub.size()); put(forHash,pub);
+
+    uint8_t fingerprint[SHA_DIGEST_LENGTH];
+    SHA1(forHash.data(),forHash.size(),fingerprint);
+    memcpy(keyId,fingerprint + SHA_DIGEST_LENGTH - 8,8);
+
+    Bytes secretMpis;
+    putMpi(secretMpis,d); putMpi(secretMpis,p); putMpi(secretMpis,q); putMpi(secretMpis,g.u);
+    uint16_t checksum = 0;
+    for(uint8_t b : secretMpis)
+        checksum += b;
+
+    Bytes secret(pub);                              // secret key packet body: rnp_key_protect encrypts it afterwards
+    secret.push_back(0);
+    put(secret,secretMpis); put16(secret,checksum);
+
+    Bytes hashed,creation;                          // the subpackets librnp writes, without the issuer fingerprint
+    put32(creation,now);
+    putSubpacket(hashed, 2,creation);               // signature creation time
+    putSubpacket(hashed,25,Bytes{1});               // primary user id
+    putSubpacket(hashed,27,Bytes{0x2f});            // key flags: certify, sign, encrypt, authenticate
+    putSubpacket(hashed,11,Bytes{9,8,7});           // preferred ciphers: AES256, AES192, AES128
+    putSubpacket(hashed,21,Bytes{8,9,10,11});       // preferred hashes: SHA256, SHA384, SHA512, SHA224
+    putSubpacket(hashed,22,Bytes{2,3,1,0});         // preferred compressions: ZLIB, BZip2, ZIP, none
+
+    Bytes sig{4,0x13,1,8};                          // version 4, positive certification, RSA, SHA256
+    put16(sig,hashed.size()); put(sig,hashed);
+
+    forHash.push_back(0xb4); put32(forHash,userId.size()); forHash.insert(forHash.end(),userId.begin(),userId.end());
+    put(forHash,sig);
+    forHash.push_back(4); forHash.push_back(0xff); put32(forHash,sig.size());
+
+    uint8_t digest[SHA256_DIGEST_LENGTH];
+    SHA256(forHash.data(),forHash.size(),digest);
+
+    Bytes signature(RSA_size(g.rsa));
+    unsigned int signatureLength = 0;
+    if(!RSA_sign(NID_sha256,digest,sizeof(digest),signature.data(),&signatureLength,g.rsa))
+        return false;
+
+    BIGNUM *s = BN_bin2bn(signature.data(),signatureLength,nullptr);
+    if(!s)
+        return false;
+
+    Bytes unhashed;
+    putSubpacket(unhashed,16,Bytes(keyId,keyId + 8));   // issuer key id
+    put16(sig,unhashed.size()); put(sig,unhashed);
+    sig.push_back(digest[0]); sig.push_back(digest[1]);
+    putMpi(sig,s);
+    BN_free(s);
+
+    key.clear();
+    putPacket(key, 5,secret);
+    putPacket(key,13,Bytes(userId.begin(),userId.end()));
+    putPacket(key, 2,sig);
+
+    OPENSSL_cleanse(secret.data(),secret.size());
+    OPENSSL_cleanse(secretMpis.data(),secretMpis.size());
+    return true;
+}
+}
+
+
 static const uint32_t PGP_CERTIFICATE_LIMIT_MAX_NAME_SIZE   = 64 ;
 static const uint32_t PGP_CERTIFICATE_LIMIT_MAX_EMAIL_SIZE  = 64 ;
 static const uint32_t PGP_CERTIFICATE_LIMIT_MAX_PASSWD_SIZE = 1024 ;
@@ -518,40 +662,43 @@ bool RNPPGPHandler::GeneratePGPCertificate(const std::string& name, const std::s
         RsStackMutex mtx(pgphandlerMtx) ;			// lock access to PGP memory structures.
         RsStackFileLock flck(_pgp_lock_filename) ;	// lock access to PGP directory.
 
-        RNP_OP_GENERATE_STRUCT(generate);
+        auto s = std::string(name) + " (Generated by RetroShare) <" + email + ">" ;
 
-        if(rnp_op_generate_create(&generate,mRnpFfi,"rsa") != RNP_SUCCESS)
+        std::vector<uint8_t> new_key;
+        uint8_t new_key_id[8];
+
+        if(!makeSelfSignedRsaKey(keynumbits,s,new_key,new_key_id))
         {
-            errString = std::string("(EE) cannot create RNP gey generation structure");
+            errString = std::string("(EE) key generation failed.");
             return false;
         }
 
-        auto s = std::string(name) + " (Generated by RetroShare) <" + email + ">" ;
-
-        rnp_op_generate_set_bits(generate,keynumbits);
-        rnp_op_generate_set_hash(generate,"SHA256");
-        rnp_op_generate_set_protection_password(generate,passphrase.c_str());
-        rnp_op_generate_set_protection_cipher(generate,"AES256");
-        rnp_op_generate_set_protection_iterations(generate,8192);
-        rnp_op_generate_clear_usage(generate);
-        rnp_op_generate_add_usage(generate,"encrypt");
-        rnp_op_generate_add_usage(generate,"certify");
-        rnp_op_generate_add_usage(generate,"authenticate");
-        rnp_op_generate_add_usage(generate,"sign");
-        rnp_op_generate_set_userid(generate,s.c_str());
-        rnp_op_generate_set_expiration(generate,0);
-
-        if(rnp_op_generate_execute(generate) != RNP_SUCCESS)
         {
-            errString = std::string("(EE) gey generation failed.");
-            return false;
+            RNP_INPUT_STRUCT(new_key_input);
+
+            const bool imported = rnp_input_from_memory(&new_key_input,new_key.data(),new_key.size(),true) == RNP_SUCCESS
+                               && rnp_import_keys(mRnpFfi,new_key_input,RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_SECRET_KEYS,nullptr) == RNP_SUCCESS;
+
+            OPENSSL_cleanse(new_key.data(),new_key.size());
+
+            if(!imported)
+            {
+                errString = std::string("(EE) cannot load the generated key.");
+                return false;
+            }
         }
 
         RNP_KEY_HANDLE_STRUCT(key);
 
-        if(rnp_op_generate_get_key(generate,&key) != RNP_SUCCESS)
+        if(rnp_locate_key(mRnpFfi,RNP_IDENTIFIER_KEYID,RsPgpId(new_key_id).toStdString().c_str(),&key) != RNP_SUCCESS || !key)
         {
             errString = std::string("(EE) cannot retrieve generated key.");
+            return false;
+        }
+        if(rnp_key_protect(key,passphrase.c_str(),"AES256",nullptr,nullptr,8192) != RNP_SUCCESS)
+        {
+            rnp_key_remove(key,RNP_KEY_REMOVE_PUBLIC | RNP_KEY_REMOVE_SECRET);
+            errString = std::string("(EE) cannot protect the generated key.");
             return false;
         }
 
