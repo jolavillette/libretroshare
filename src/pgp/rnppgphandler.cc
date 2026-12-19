@@ -62,12 +62,13 @@ void put(Bytes& out,const Bytes& b)                { out.insert(out.end(),b.begi
 void put16(Bytes& out,uint32_t v)                  { out.push_back(v >> 8); out.push_back(v); }
 void put32(Bytes& out,uint32_t v)                  { put16(out,v >> 16); put16(out,v & 0xffff); }
 
-void putMpi(Bytes& out,const BIGNUM *n)
+void putMpi(Bytes& out,const BIGNUM *n)             // the copy made on the way is wiped: n may be a secret number
 {
     put16(out,BN_num_bits(n));
     Bytes b(BN_num_bytes(n));
     BN_bn2bin(n,b.data());
     put(out,b);
+    OPENSSL_cleanse(b.data(),b.size());
 }
 void putLength(Bytes& out,size_t len)               // new format lengths, also used by the signature subpackets
 {
@@ -132,13 +133,20 @@ bool makeSelfSignedRsaKey(int bits,const std::string& userId,Bytes& key,uint8_t 
     SHA1(forHash.data(),forHash.size(),fingerprint);
     memcpy(keyId,fingerprint + SHA_DIGEST_LENGTH - 8,8);
 
+    // The buffers that hold secret numbers get their full size first: a vector that grows leaves its old content
+    // behind in freed memory, where it could not be wiped.
+    const size_t secretSize = 4 * (BN_num_bytes(n) + 2) + pub.size() + 16;
+
     Bytes secretMpis;
+    secretMpis.reserve(secretSize);
     putMpi(secretMpis,d); putMpi(secretMpis,p); putMpi(secretMpis,q); putMpi(secretMpis,g.u);
     uint16_t checksum = 0;
     for(uint8_t b : secretMpis)
         checksum += b;
 
-    Bytes secret(pub);                              // secret key packet body: rnp_key_protect encrypts it afterwards
+    Bytes secret;                                   // secret key packet body: rnp_key_protect encrypts it afterwards
+    secret.reserve(secretSize);
+    put(secret,pub);
     secret.push_back(0);
     put(secret,secretMpis); put16(secret,checksum);
 
@@ -178,6 +186,7 @@ bool makeSelfSignedRsaKey(int bits,const std::string& userId,Bytes& key,uint8_t 
     BN_free(s);
 
     key.clear();
+    key.reserve(secret.size() + userId.size() + sig.size() + 32);
     putPacket(key, 5,secret);
     putPacket(key,13,Bytes(userId.begin(),userId.end()));
     putPacket(key, 2,sig);
@@ -676,10 +685,10 @@ bool RNPPGPHandler::GeneratePGPCertificate(const std::string& name, const std::s
         {
             RNP_INPUT_STRUCT(new_key_input);
 
-            const bool imported = rnp_input_from_memory(&new_key_input,new_key.data(),new_key.size(),true) == RNP_SUCCESS
+            const bool imported = rnp_input_from_memory(&new_key_input,new_key.data(),new_key.size(),false) == RNP_SUCCESS
                                && rnp_import_keys(mRnpFfi,new_key_input,RNP_LOAD_SAVE_PUBLIC_KEYS | RNP_LOAD_SAVE_SECRET_KEYS,nullptr) == RNP_SUCCESS;
 
-            OPENSSL_cleanse(new_key.data(),new_key.size());
+            OPENSSL_cleanse(new_key.data(),new_key.size());    // the secret key in clear; librnp read it in place
 
             if(!imported)
             {
