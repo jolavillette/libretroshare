@@ -123,6 +123,11 @@ const int RS_PEER_CERT_CLEANING_CODE_NO_CHECKSUM      = 0x04 ;
 const int RS_PEER_CERT_CLEANING_CODE_WRONG_NUMBER     = 0x05 ;
 const int RS_PEER_CERT_CLEANING_CODE_WRONG_RADIX_CHAR = 0x06 ;
 
+/* Our profile key and RetroShare 0.6.7.x, see RsPeers::profileKeyOldVersionsState() */
+const uint32_t RS_PROFILE_KEY_OLD_VERSIONS_READABLE      = 0 ;	// nothing in the key these versions refuse
+const uint32_t RS_PROFILE_KEY_OLD_VERSIONS_NOT_READABLE  = 1 ;	// self-signature with the issuer fingerprint
+const uint32_t RS_PROFILE_KEY_OLD_VERSIONS_MADE_READABLE = 2 ;	// changed here, the original signature is kept
+
 const uint32_t CERTIFICATE_PARSING_ERROR_NO_ERROR                  = 0x10 ;
 const uint32_t CERTIFICATE_PARSING_ERROR_SIZE_ERROR                = 0x11 ;
 const uint32_t CERTIFICATE_PARSING_ERROR_INVALID_LOCATION_ID       = 0x12 ;
@@ -1050,6 +1055,39 @@ public:
 	virtual	std::string saveCertificateToString(const RsPeerId &id) = 0;
 
     virtual	bool signGPGCertificate(const RsPgpId &gpg_id,const std::string& gpg_passphrase) = 0;
+
+	/**
+	 * @brief Whether RetroShare 0.6.7.x and older can read the key of our profile
+	 * A key made by librnp has a self-signature with the issuer fingerprint
+	 * (subpacket 33); these versions refuse such a key, so that our certificate
+	 * is "not valid" for them.
+	 * @jsonapi{development}
+	 * @return RS_PROFILE_KEY_OLD_VERSIONS_READABLE, _NOT_READABLE, or
+	 *	_MADE_READABLE once makeProfileKeyReadableByOldVersions() changed it
+	 */
+	virtual uint32_t profileKeyOldVersionsState() = 0;
+
+	/**
+	 * @brief Give the key of our profile a self-signature RetroShare 0.6.7.x reads
+	 * The key, its id and its fingerprint stay the same; the signature it has
+	 * is kept aside for restoreProfileKeySelfSignature(), and both keyrings are
+	 * copied first.
+	 * @jsonapi{development}
+	 * @param[in] passphrase password of the profile
+	 * @param[out] errorMessage what went wrong, when false is returned
+	 * @return true when the key is now readable by these versions
+	 */
+	virtual bool makeProfileKeyReadableByOldVersions(
+	        const std::string& passphrase, std::string& errorMessage ) = 0;
+
+	/**
+	 * @brief Put back the self-signature the key of our profile had before
+	 * makeProfileKeyReadableByOldVersions()
+	 * @jsonapi{development}
+	 * @param[out] errorMessage what went wrong, when false is returned
+	 * @return true when the original signature is back
+	 */
+	virtual bool restoreProfileKeySelfSignature(std::string& errorMessage) = 0;
 	virtual	bool trustGPGCertificate(const RsPgpId &gpg_id, uint32_t trustlvl) = 0;
 
 	/* Group Stuff */
