@@ -167,6 +167,9 @@ public:
     virtual	std::string saveCertificateToString(const RsPeerId &id) override;
 
     virtual	bool signGPGCertificate(const RsPgpId &id,const std::string& gpg_passphrase) override;
+    virtual uint32_t profileKeyOldVersionsState() override;
+    virtual bool makeProfileKeyReadableByOldVersions(const std::string& passphrase, std::string& errorMessage) override;
+    virtual bool restoreProfileKeySelfSignature(std::string& errorMessage) override;
     virtual	bool trustGPGCertificate(const RsPgpId &id, uint32_t trustlvl) override;
 
 	/* Group Stuff */

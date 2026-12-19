@@ -126,6 +126,11 @@ public:
 
         virtual bool SignDataBin(const RsPgpId& id, const void *data, const uint32_t len, unsigned char *sign, unsigned int *signlen, bool make_raw_signature=false, std::string reason = "") =0;
         virtual bool privateSignCertificate(const RsPgpId& own_id,const RsPgpId& id_of_key_to_sign) =0;
+
+        // A secret key of ours and RetroShare 0.6.7.x, see RsPeers::profileKeyOldVersionsState() (values of rspeers.h).
+        virtual uint32_t keyOldVersionsState(const RsPgpId& /*id*/) const { return 0; }
+        virtual bool makeKeyReadableByOldVersions(const RsPgpId& /*id*/,const std::string& /*passphrase*/,std::string& error_string) { error_string = "Nothing to change in this key."; return false; }
+        virtual bool restoreKeySelfSignature(const RsPgpId& /*id*/,std::string& error_string) { error_string = "No original signature to put back."; return false; }
         virtual bool VerifySignBin(const void *data, uint32_t data_len, unsigned char *sign, unsigned int sign_len, const PGPFingerprintType& withfingerprint) =0;
         /**
          * @brief Get PGP fingerprint for the given key

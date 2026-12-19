@@ -64,6 +64,9 @@ public:
         virtual bool decryptTextFromFile(const RsPgpId&,std::string& text,const std::string& inputfile) override;
         virtual bool SignDataBin(const RsPgpId& id,const void *data, const uint32_t len, unsigned char *sign, unsigned int *signlen,bool use_raw_signature, std::string reason /* = "" */) override;
         virtual bool privateSignCertificate(const RsPgpId& ownId,const RsPgpId& id_of_key_to_sign) override;
+        virtual uint32_t keyOldVersionsState(const RsPgpId& id) const override;
+        virtual bool makeKeyReadableByOldVersions(const RsPgpId& id,const std::string& passphrase,std::string& error_string) override;
+        virtual bool restoreKeySelfSignature(const RsPgpId& id,std::string& error_string) override;
         virtual bool VerifySignBin(const void *literal_data, uint32_t literal_data_length, unsigned char *sign, unsigned int sign_len, const RsPgpFingerprint &key_fingerprint) override;
         virtual bool getKeyFingerprint(const RsPgpId& id, RsPgpFingerprint& fp) const override;
         virtual bool haveSecretKey(const RsPgpId& id) const override;
@@ -89,6 +92,10 @@ public:
         rnp_ffi_t mRnpFfi;
 
         void initCertificateInfo(const rnp_key_handle_t& key_handle);
+
+        // The self-signature of a key of ours and RetroShare 0.6.7.x (keyOldVersionsState)
+        std::string originalSelfSignaturePath(const RsPgpId& id) const;
+        bool locked_replaceSelfSignature(const RsPgpId& id,const std::vector<uint8_t>& block,bool expect_fingerprint,const std::vector<uint8_t>& rollback,std::string& error_string);
 #ifdef TO_REMOVE
 
 

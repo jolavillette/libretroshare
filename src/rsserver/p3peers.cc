@@ -1680,6 +1680,21 @@ bool 	p3Peers::signGPGCertificate(const RsPgpId &id, const std::string &gpg_pass
         return res;
 }
 
+uint32_t p3Peers::profileKeyOldVersionsState()
+{
+	return AuthPGP::ownKeyOldVersionsState();
+}
+
+bool p3Peers::makeProfileKeyReadableByOldVersions(const std::string& passphrase, std::string& errorMessage)
+{
+	return AuthPGP::makeOwnKeyReadableByOldVersions(passphrase,errorMessage);
+}
+
+bool p3Peers::restoreProfileKeySelfSignature(std::string& errorMessage)
+{
+	return AuthPGP::restoreOwnKeySelfSignature(errorMessage);
+}
+
 bool 	p3Peers::trustGPGCertificate(const RsPgpId &id, uint32_t trustlvl)
 {
 #ifdef P3PEERS_DEBUG

@@ -647,6 +647,24 @@ bool AuthPGP::SignCertificateLevel0(const RsPgpId &id)
     return instance()->privateSignCertificate(id) ;
 }
 
+uint32_t AuthPGP::ownKeyOldVersionsState()
+{
+	RsStackMutex stack(instance()->gpgMtxData); /******* LOCKED ******/
+	return instance()->mPgpHandler->keyOldVersionsState(instance()->mOwnGpgId);
+}
+
+bool AuthPGP::makeOwnKeyReadableByOldVersions(const std::string& passphrase,std::string& error_string)
+{
+	RsStackMutex stack(instance()->gpgMtxData); /******* LOCKED ******/
+	return instance()->mPgpHandler->makeKeyReadableByOldVersions(instance()->mOwnGpgId,passphrase,error_string);
+}
+
+bool AuthPGP::restoreOwnKeySelfSignature(std::string& error_string)
+{
+	RsStackMutex stack(instance()->gpgMtxData); /******* LOCKED ******/
+	return instance()->mPgpHandler->restoreKeySelfSignature(instance()->mOwnGpgId,error_string);
+}
+
 bool AuthPGP::RevokeCertificate(const RsPgpId &id)
 {
 	/* remove unused parameter warnings */
