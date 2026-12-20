@@ -71,7 +71,14 @@ class RsNxsItem : public RsItem
 public:
 	RsNxsItem(uint16_t servtype, uint8_t subtype):
 	    RsItem(RS_PKT_VERSION_SERVICE, servtype, subtype), transactionNumber(0)
-	{ setPriorityLevel(QOS_PRIORITY_RS_GXS_NET); }
+	{
+		setPriorityLevel(QOS_PRIORITY_RS_GXS_NET);
+
+		// Exchanged with the peer itself, never relayed. RsGxsNetService does not
+		// send a transaction item again: a lost one leaves its transaction waiting for
+		// its time-out on both sides. The congestion filter of pqiQoSstreamer keeps them.
+		setKeptWhenCongested(true);
+	}
 
 	virtual ~RsNxsItem() = default;
 
