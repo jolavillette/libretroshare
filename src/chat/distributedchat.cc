@@ -52,7 +52,7 @@ static const rstime_t 		MAX_KEEP_PUBLIC_LOBBY_RECORD        =   60 ; // keep ina
 static const rstime_t 		MIN_DELAY_BETWEEN_PUBLIC_LOBBY_REQ  =   20 ; // don't ask for lobby list more than once every 30 secs.
 static const rstime_t 		LOBBY_LIST_AUTO_UPDATE_TIME         =  121 ; // regularly ask for available lobbies every 5 minutes, to allow auto-subscribe to work
 
-static const uint32_t 		MAX_ALLOWED_LOBBIES_IN_LIST_WARNING =   50 ;
+static const uint32_t 		MAX_ALLOWED_LOBBIES_IN_LIST         =  500 ; // chat rooms taken from the list a friend sends; a friend can be in 100 rooms, the limit only bounds the memory
 //static const uint32_t 	MAX_MESSAGES_PER_SECONDS_NUMBER     =    5 ; // max number of messages from a given peer in a window for duration below
 static const uint32_t 		MAX_MESSAGES_PER_SECONDS_PERIOD     =   10 ; // duration window for max number of messages before messages get dropped.
 
@@ -536,8 +536,8 @@ void DistributedChatService::handleRecvChatLobbyListRequest(RsChatLobbyListReque
 
 void DistributedChatService::handleRecvChatLobbyList(RsChatLobbyListItem *item)
 {
-    if(item->lobbies.size() > MAX_ALLOWED_LOBBIES_IN_LIST_WARNING)
-        std::cerr << "Warning: Peer " << item->PeerId() << "(" << rsPeers->getPeerName(item->PeerId()) << ") is sending a lobby list of " << item->lobbies.size() << " lobbies. This is unusual, and probably a attempt to crash you." << std::endl;
+    if(item->lobbies.size() > MAX_ALLOWED_LOBBIES_IN_LIST)
+        RsWarn() << __PRETTY_FUNCTION__ << " friend " << item->PeerId() << " (" << rsPeers->getPeerName(item->PeerId()) << ") sends a list of " << item->lobbies.size() << " chat rooms: only the first " << MAX_ALLOWED_LOBBIES_IN_LIST << " are used." ;
 
     std::list<ChatLobbyId> chatLobbyToSubscribe;
 	 std::list<ChatLobbyId> invitationNeeded ;
@@ -550,7 +550,7 @@ void DistributedChatService::handleRecvChatLobbyList(RsChatLobbyListItem *item)
 
 		RsStackMutex stack(mDistributedChatMtx); /********** STACK LOCKED MTX ******/
 
-        for(uint32_t i=0;i<item->lobbies.size() && i < MAX_ALLOWED_LOBBIES_IN_LIST_WARNING;++i)
+        for(uint32_t i=0;i<item->lobbies.size() && i < MAX_ALLOWED_LOBBIES_IN_LIST;++i)
 		{
             VisibleChatLobbyRecord& rec(_visible_lobbies[item->lobbies[i].id]) ;
 
