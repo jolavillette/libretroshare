@@ -1166,15 +1166,10 @@ bool p3Peers::setProxyServer(const uint32_t type, const std::string &addr_str, c
 	addrv4p->sin_family = AF_INET;
 	addrv4p->sin_port = htons(port);
 
-	int ret = 1;
-/********************************** WINDOWS/UNIX SPECIFIC PART *******************/
-#ifndef WINDOWS_SYS
-	if (ret && (0 != inet_aton(addr_str.c_str(), &(addrv4p->sin_addr))))
-#else
-	addrv4p->sin_addr.s_addr = inet_addr(addr_str.c_str());
-	if (ret)
-#endif
-/********************************** WINDOWS/UNIX SPECIFIC PART *******************/
+	/* An IPv4 address only: inet_aton refuses a host name such as "localhost".
+	 * On Windows it is the one of pqi/pqinetwork, which refuses what inet_addr
+	 * cannot read. */
+	if (0 != inet_aton(addr_str.c_str(), &(addrv4p->sin_addr)))
 	{
 		return mPeerMgr->setProxyServerAddress(type, addr);
 	}
