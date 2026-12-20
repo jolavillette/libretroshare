@@ -21,6 +21,7 @@
  *                                                                             *
  *******************************************************************************/
 
+#include <iterator>
 #include <limits>
 #include <system_error>
 
@@ -512,4 +513,15 @@ void ftExtraList::getExtraFileList(std::vector<FileInfo>& files) const
 
     for(auto it(mFiles.begin());it!=mFiles.end();++it)
         files.push_back(it->second.info);
+}
+
+bool ftExtraList::getExtraFile(uint32_t index, FileInfo& info) const
+{
+	RS_STACK_MUTEX(extMutex);
+
+    if(index >= mFiles.size())
+        return false;
+
+    info = std::next(mFiles.begin(),index)->second.info;
+    return true;
 }

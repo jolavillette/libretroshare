@@ -1228,11 +1228,15 @@ bool p3FileDatabase::removeExtraFile(const RsFileHash& hash)
 
 void p3FileDatabase::getExtraFilesDirDetails_locked(void *ref,DirectoryStorage::EntryIndex e,DirDetails& d) const
 {
-    std::vector<FileInfo> tmp_extrafiles;	// cache for extra files, to avoid requesting them too often.
-    mExtraFiles->getExtraFileList(tmp_extrafiles);
+    // A view that sorts the extra files asks for the details of one file at every comparison: only the virtual
+    // directory needs the whole list.
+    FileInfo f;
 
     if(e == 0)	// "virtual extra files directory" => create a dir with as many child as they are extra files
 	{
+        std::vector<FileInfo> tmp_extrafiles;
+        mExtraFiles->getExtraFileList(tmp_extrafiles);
+
 		d.parent = NULL ;
 
 		d.prow = 0;//fi-1 ;
@@ -1241,8 +1245,8 @@ void p3FileDatabase::getExtraFilesDirDetails_locked(void *ref,DirectoryStorage::
         // as for a real directory: the number of files, and their total size
         d.count  = tmp_extrafiles.size();
         d.size   = 0;
-        for(const FileInfo& f: tmp_extrafiles)
-            d.size += f.size;
+        for(const FileInfo& file: tmp_extrafiles)
+            d.size += file.size;
 		d.max_mtime = time(NULL);
 		d.mtime     = time(NULL);
 		d.name = "[Extra List]";
@@ -1259,12 +1263,10 @@ void p3FileDatabase::getExtraFilesDirDetails_locked(void *ref,DirectoryStorage::
 			d.children.push_back(stub);
 		}
 	}
-    else if(e < tmp_extrafiles.size() + 1)	// extra file. Just query the corresponding data from ftExtra
+    else if(mExtraFiles->getExtraFile(e-1,f))	// extra file. Just query the corresponding data from ftExtra
 	{
 		d.prow = 1;//fi-1 ;
 		d.type = DIR_TYPE_EXTRA_FILE;
-
-        FileInfo& f(tmp_extrafiles[(int)e-1]) ;
 
 		d.hash      = f.hash;
         d.size     = f.size;
