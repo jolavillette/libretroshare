@@ -24,18 +24,21 @@
 #include <map>
 #include "fsitem.h"
 #include "pqi/pqi_base.h"
+#include "util/rsthreads.h"
 
 // This class runs a client connection to the friend server. It opens a socket at each connection.
 
 class FsClient: public PQInterface
 {
 public:
-    FsClient() :PQInterface(RsPeerId()) {}
+    FsClient() :PQInterface(RsPeerId()), mIncomingMtx("FsClient") {}
+    ~FsClient() override;
 
     enum class FsClientErrorCode: uint8_t {
         FS_CLIENT_NO_ERROR  = 0x00,
         NO_CONNECTION       = 0x01,
         UNKNOWN_ERROR       = 0x02,
+        NO_RESPONSE         = 0x03,
     };
 
     /*!
@@ -69,10 +72,11 @@ protected:
 private:
     bool sendItem(const std::string &server_address, uint16_t server_port,
                   const std::string &proxy_address, uint16_t proxy_port,
-                  RsFriendServerItem *item, std::list<RsItem *> &response);
+                  RsFriendServerItem *item, std::list<RsItem *> &response, FsClientErrorCode &error_code);
 
     void handleServerResponse(RsFriendServerServerResponseItem *item, std::map<RsPeerId, std::pair<std::string, RsFriendServer::PeerFriendshipLevel> > &friend_certificates);
 
+    RsMutex mIncomingMtx;
     std::list<RsItem*> mIncomingItems;
 };
 
