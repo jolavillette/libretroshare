@@ -118,6 +118,10 @@ option(
 	"Friend server client: a Tor node asks a friend server for its first friends"
 	OFF )
 
+set(
+	RS_EFS_SERVER "" CACHE STRING
+	"Friend server built in, <onion address>:<port>: used until the user sets another, on by default" )
+
 option(
 	RS_DH_PRIME_INIT_CHECK
 	"Check Diffie Hellman prime at each startup. This is not necessary and on \
@@ -586,6 +590,11 @@ endif(RS_BRODCAST_DISCOVERY)
 
 if(RS_EFS)
 	target_compile_definitions(${PROJECT_NAME} PUBLIC RS_EMBEDED_FRIEND_SERVER)
+
+	if(RS_EFS_SERVER)
+		target_compile_definitions(
+			${PROJECT_NAME} PRIVATE RS_EFS_DEFAULT_SERVER="${RS_EFS_SERVER}" )
+	endif()
 endif(RS_EFS)
 
 ################################################################################
