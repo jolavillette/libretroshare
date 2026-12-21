@@ -599,6 +599,23 @@ if(RS_BRODCAST_DISCOVERY)
 		services/broadcastdiscoveryservice.h )
 endif(RS_BRODCAST_DISCOVERY)
 
+if(RS_EFS)
+	list(
+		APPEND RS_PUBLIC_HEADERS
+		retroshare/rsfriendserver.h )
+
+	list(
+		APPEND RS_SOURCES
+		friend_server/fsclient.cc
+		friend_server/fsmanager.cc )
+
+	list(
+		APPEND RS_IMPLEMENTATION_HEADERS
+		friend_server/fsclient.h
+		friend_server/fsitem.h
+		friend_server/fsmanager.h )
+endif(RS_EFS)
+
 list(
 	APPEND RS_SOURCES
 	tcponudp/tcppacket.cc
