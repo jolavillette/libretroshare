@@ -874,9 +874,11 @@ endif(RS_BRODCAST_DISCOVERY)
 if(RS_EFS)
 	target_compile_definitions(${PROJECT_NAME} PUBLIC RS_EMBEDED_FRIEND_SERVER)
 
+	# On the one file that reads it: changing the server does not rebuild the whole lib.
 	if(RS_EFS_SERVER)
-		target_compile_definitions(
-			${PROJECT_NAME} PRIVATE RS_EFS_DEFAULT_SERVER="${RS_EFS_SERVER}" )
+		set_source_files_properties(
+			src/friend_server/fsmanager.cc PROPERTIES
+			COMPILE_DEFINITIONS "RS_EFS_DEFAULT_SERVER=\"${RS_EFS_SERVER}\"" )
 	endif()
 endif(RS_EFS)
 
