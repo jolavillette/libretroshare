@@ -260,11 +260,11 @@ public:
 		const std::string _pgp_lock_filename ;
 
 		std::atomic<bool> _pubring_changed ;		// atomic: syncDatabase() sets it again without the mutex if the write fails
-		mutable bool _trustdb_changed ;
+		mutable std::atomic<bool> _trustdb_changed ;	// atomic, as _pubring_changed
 
 		std::atomic<rstime_t> _pubring_last_update_time ;	// atomic: syncDatabase() sets it without the mutex after the write
 		rstime_t _secring_last_update_time ;
-		rstime_t _trustdb_last_update_time ;
+		std::atomic<rstime_t> _trustdb_last_update_time ;	// atomic, as _pubring_last_update_time
 
 		static PassphraseCallback _passphrase_callback ;
 };

@@ -611,9 +611,9 @@ bool PGPHandler::syncDatabase()
 
     if(write_trustdb)
     {
+        // No mutex here either: the lock of the PGP directory is held, and the other functions take it under
+        // the mutex. Waiting for the mutex now would block both threads for ever.
         const bool ok = writeTrustDatabaseFile(trustdb_data) ;
-
-        RsStackMutex mtx(pgphandlerMtx) ;	// the trust database flags are not atomic
 
         if(ok)
             _trustdb_last_update_time = time(NULL) ;
