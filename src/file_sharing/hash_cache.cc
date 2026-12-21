@@ -130,7 +130,13 @@ void HashStorage::threadTick()
         {
             RS_STACK_MUTEX(mHashMtx) ;
 
-            if(mChanged && mLastSaveTime + MIN_INTERVAL_BETWEEN_HASH_CACHE_SAVE < time(NULL))
+            // Written once the queue has stayed empty for one sleep (mInactivitySleepTime grows past its default
+            // after the first sleep with nothing to hash), so that the files just hashed are not hashed again when
+            // the node is quit soon after; while a long queue is being hashed, at most every
+            // MIN_INTERVAL_BETWEEN_HASH_CACHE_SAVE seconds.
+            const bool queueDone = mFilesToHash.empty() && mInactivitySleepTime > DEFAULT_INACTIVITY_SLEEP_TIME ;
+
+            if(mChanged && (queueDone || mLastSaveTime + MIN_INTERVAL_BETWEEN_HASH_CACHE_SAVE < time(NULL)))
             {
                 locked_save();
                 mLastSaveTime = time(NULL) ;
@@ -462,6 +468,24 @@ bool HashStorage::requestHash(const std::string& full_path,uint64_t size,rstime_
     startHashThread();
 
     return false;
+}
+
+void HashStorage::run()
+{
+    while(!shouldStop())
+        threadTick();
+
+    // The thread stops by itself only once everything is written (see threadTick()). Stopped from outside, by
+    // p3FileDatabase::stopThreads() at shutdown, it writes the files hashed since its last write, so that they are
+    // not hashed again at the next start.
+    RS_STACK_MUTEX(mHashMtx) ;
+
+    if(mChanged)
+    {
+        locked_save();
+        mLastSaveTime = time(NULL) ;
+        mChanged = false ;
+    }
 }
 
 void HashStorage::startHashThread()
