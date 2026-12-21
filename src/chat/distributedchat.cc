@@ -2122,6 +2122,7 @@ ChatLobbyId DistributedChatService::createChatLobby(const std::string& lobby_nam
 		entry.last_connexion_challenge_time = now ;
 		entry.joined_lobby_packet_sent = false;
 		entry.last_keep_alive_packet_time = now ;
+		entry.gxs_ids[lobby_identity] = now ;	// the creator is the first participant, listed before any keep alive
 
 		_chat_lobbys[lobby_id] = entry ;
 	}
