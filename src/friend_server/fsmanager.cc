@@ -6,7 +6,7 @@
 
 // #define DEBUG_FS_MANAGER 1
 
-RsFriendServer *rsFriendServer = nullptr;
+// rsFriendServer is defined in rsinit.cc, also in builds without the client: the JSON API refers to it.
 
 static const rstime_t MIN_DELAY_BETWEEN_FS_REQUESTS =   30;
 static const rstime_t MAX_DELAY_BETWEEN_FS_REQUESTS = 3600;

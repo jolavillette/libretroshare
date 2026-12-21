@@ -57,6 +57,11 @@
 #ifdef RS_EMBEDED_FRIEND_SERVER
 #include "friend_server/fsmanager.h"
 #endif
+#include "retroshare/rsfriendserver.h"
+
+// Defined in every build: the JSON API refers to it, and answers "not ready" while it is null (no friend server
+// client in the build, or a profile that is not an automatic Tor one).
+/*extern*/ RsFriendServer *rsFriendServer = nullptr;
 
 #include <list>
 #include <string>
