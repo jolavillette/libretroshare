@@ -24,18 +24,21 @@
 #include <map>
 #include "fsitem.h"
 #include "pqi/pqi_base.h"
+#include "util/rsthreads.h"
 
 // This class runs a client connection to the friend server. It opens a socket at each connection.
 
 class FsClient: public PQInterface
 {
 public:
-    FsClient() :PQInterface(RsPeerId()) {}
+    FsClient() :PQInterface(RsPeerId()), mIncomingMtx("FsClient") {}
+    ~FsClient() override;
 
     enum class FsClientErrorCode: uint8_t {
         FS_CLIENT_NO_ERROR  = 0x00,
         NO_CONNECTION       = 0x01,
         UNKNOWN_ERROR       = 0x02,
+        NO_RESPONSE         = 0x03,
     };
 
     /*!
@@ -45,7 +48,6 @@ public:
      * \param proxy_address
      * \param proxy_port
      * \param reqs
-     * \param pgp_passphrase
      * \param already_received_peers
      * \param friend_certificates
      * \param error_code
@@ -54,7 +56,6 @@ public:
     bool requestFriends(const std::string& address, uint16_t port,
                         const std::string &proxy_address, uint16_t proxy_port,
                         uint32_t reqs,
-                        const std::string &pgp_passphrase,
                         const std::map<RsPeerId,RsFriendServer::PeerFriendshipLevel>& already_received_peers,
                         std::map<RsPeerId, std::pair<std::string, RsFriendServer::PeerFriendshipLevel> > &friend_certificates, FsClientErrorCode &error_code);
 
@@ -69,10 +70,11 @@ protected:
 private:
     bool sendItem(const std::string &server_address, uint16_t server_port,
                   const std::string &proxy_address, uint16_t proxy_port,
-                  RsFriendServerItem *item, std::list<RsItem *> &response);
+                  RsFriendServerItem *item, std::list<RsItem *> &response, FsClientErrorCode &error_code);
 
     void handleServerResponse(RsFriendServerServerResponseItem *item, std::map<RsPeerId, std::pair<std::string, RsFriendServer::PeerFriendshipLevel> > &friend_certificates);
 
+    RsMutex mIncomingMtx;
     std::list<RsItem*> mIncomingItems;
 };
 
