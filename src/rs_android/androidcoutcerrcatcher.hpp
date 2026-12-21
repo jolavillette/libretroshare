@@ -26,6 +26,8 @@
 #include <pthread.h>
 #include <unistd.h>
 #include <fcntl.h>           // for O_NONBLOCK
+#include <poll.h>
+#include <sys/eventfd.h>
 #include <android/log.h>
 #include <atomic>
 #include <string>
@@ -57,15 +59,20 @@ public:
 		pipe2(perr_fd, O_NONBLOCK);
 		dup2(perr_fd[1], STDERR_FILENO);
 
+		// wakes the logging thread up when it has to stop
+		stop_fd = eventfd(0, EFD_NONBLOCK);
+
 		// spawn the logging thread
 		pthread_create(&thr, 0, thread_func, this);
-		pthread_detach(thr);
+		pthread_setname_np(thr, "rs_log_catcher");
 	}
 
 	~AndroidCoutCerrCatcher()
 	{
 		should_stop = true;
+		eventfd_write(stop_fd, 1);
 		pthread_join(thr, nullptr);
+		close(stop_fd);
 	}
 
 private:
@@ -75,8 +82,27 @@ private:
 
 	int pout_fd[2];
 	int perr_fd[2];
+	int stop_fd;
 	pthread_t thr;
 	std::atomic<bool> should_stop;
+
+	/** Forward to the log every whole line available, keep the rest in buf */
+	static void forward(
+	        int fd, android_LogPriority prio, const std::string& tag,
+	        std::string& buf )
+	{
+		char chunk[1024];
+		for(ssize_t n; (n = read(fd, chunk, sizeof(chunk))) > 0;)
+			for(ssize_t k = 0; k < n; ++k)
+			{
+				buf += chunk[k];
+				if(chunk[k] == '\n')
+				{
+					__android_log_write(prio, tag.c_str(), buf.c_str());
+					buf.clear();
+				}
+			}
+	}
 
 	static void* thread_func(void* instance)
 	{
@@ -91,27 +117,21 @@ private:
 
 		while (!i.should_stop)
 		{
-			for(char c; read(i.pout_fd[0], &c, 1) == 1;)
-			{
-				out_buf += c;
-				if(c == '\n')
-				{
-					__android_log_write(i.cout_pri, i.tag.c_str(), out_buf.c_str());
-					out_buf.clear();
-				}
-			}
+			/* Sleep until something is written: this thread lives as long as
+			 * the app, polling would keep the CPU of the phone busy for
+			 * nothing. */
+			pollfd fds[] = { { i.pout_fd[0], POLLIN, 0 },
+			                 { i.perr_fd[0], POLLIN, 0 },
+			                 { i.stop_fd,    POLLIN, 0 } };
+			poll(fds, 3, -1);
 
-			for(char c; read(i.perr_fd[0], &c, 1) == 1;)
-			{
-				err_buf += c;
-				if(c == '\n')
-				{
-					__android_log_write(i.cerr_pri, i.tag.c_str(), err_buf.c_str());
-					err_buf.clear();
-				}
-			}
-
+			/* The streams are unbuffered, a line comes in many small writes:
+			 * let it complete, so it costs one wake-up instead of one per
+			 * write. */
 			usleep(10000);
+
+			forward(i.pout_fd[0], i.cout_pri, i.tag, out_buf);
+			forward(i.perr_fd[0], i.cerr_pri, i.tag, err_buf);
 		}
 
 		__android_log_write(
