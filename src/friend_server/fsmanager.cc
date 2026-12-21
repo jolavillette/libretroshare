@@ -203,6 +203,14 @@ void FriendServerManager::threadTick()
         return;
     }
 
+    // Our invite must carry our onion address, or the peers it is handed to can never reach us. The
+    // front end sets it once Tor has published our hidden service, after the manager has started.
+
+    RsPeerDetails own_details;
+
+    if(!rsPeers->getPeerDetails(rsPeers->getOwnId(),own_details) || own_details.hiddenNodeAddress.empty())
+        return;
+
     // Enough friends already: nothing to ask for until one goes away.
 
     std::vector<RsPgpId> friends;
