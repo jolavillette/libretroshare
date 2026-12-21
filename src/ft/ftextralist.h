@@ -150,6 +150,14 @@ public:
      */
     void getExtraFileList(std::vector<FileInfo>& files) const ;
 
+    /*!
+     * \brief getExtraFile
+     * 				Retrieves one file of the list given by getExtraFileList(), without copying the list
+     * \param index	position in that list, from 0
+     * \return false when the list has no such position
+     */
+    bool getExtraFile(uint32_t index, FileInfo& info) const ;
+
 	void threadTick() override; /// @see RsTickingThread
 
 	/***
