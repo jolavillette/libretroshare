@@ -103,6 +103,13 @@ public:
     virtual void startServer() =0;
     virtual void stopServer() =0;
 
+    /// On (started by the user, by default or again at startup) and saved as such.
+    virtual bool isEnabled() =0;
+
+    /// Whether the client has the profile passphrase (typed at login, or given by setProfilePassphrase()).
+    /// Without it every answer of the server would ask the user for it.
+    virtual bool hasProfilePassphrase() =0;
+
     // Testing system. Since the test can take some time (contacting the proxy, setting the connection,
     // getting some ack from the server). The whole test is synchronous and might be blocking for a while.
     // Consequently, the client needs to take care to avoid blocking e.g. the UI when calling this.
