@@ -283,6 +283,12 @@ public class RetroShareServiceAndroid extends Service
     /** MobileLink: the keep-alive interval, in seconds; 0 before login. */
     protected static native int nativeMobileLinkKeepAliveInterval();
 
+    /**
+     * MobileLink: sets the keep-alive interval, in seconds, and tells the
+     * homes. Saved. Does nothing before login.
+     */
+    protected static native void nativeMobileLinkSetKeepAliveInterval(int seconds);
+
     @Override
 	public IBinder onBind(Intent arg0) { return null; }
 
