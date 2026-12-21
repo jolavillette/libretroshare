@@ -34,6 +34,10 @@
 #include <stdio.h>
 #include <algorithm>
 
+#ifdef __APPLE__
+#include <CoreFoundation/CoreFoundation.h>
+#endif
+
 namespace librs { namespace util {
 
 bool ConvertUtf8ToUtf16(const std::string& source, std::wstring& dest)
@@ -206,6 +210,54 @@ bool ConvertUtf16ToUtf8(const std::wstring& source, std::string& dest)
 
 	return true;
 }
+
+#ifdef __APPLE__
+bool ConvertUtf8ToNfc(const std::string& source, std::string& dest)
+{
+	bool ascii = true;
+	for(unsigned char c : source)
+		if(c >= 0x80)
+		{
+			ascii = false;
+			break;
+		}
+
+	if(ascii)
+	{
+		dest = source;
+		return true;
+	}
+
+	CFStringRef str = CFStringCreateWithBytes(
+	            kCFAllocatorDefault,
+	            reinterpret_cast<const UInt8*>(source.data()),
+	            static_cast<CFIndex>(source.size()), kCFStringEncodingUTF8,
+	            false );
+	if(!str) return false;
+
+	CFMutableStringRef nfc = CFStringCreateMutableCopy(kCFAllocatorDefault, 0, str);
+	CFRelease(str);
+	if(!nfc) return false;
+
+	CFStringNormalize(nfc, kCFStringNormalizationFormC);
+
+	const CFRange all = CFRangeMake(0, CFStringGetLength(nfc));
+	CFIndex size = 0;
+	bool ok = CFStringGetBytes( nfc, all, kCFStringEncodingUTF8, 0, false,
+	                            nullptr, 0, &size ) == all.length;
+	if(ok)
+	{
+		std::string res(static_cast<size_t>(size), '\0');
+		ok = size == 0 || CFStringGetBytes(
+		            nfc, all, kCFStringEncodingUTF8, 0, false,
+		            reinterpret_cast<UInt8*>(&res[0]), size, nullptr ) == all.length;
+		if(ok) dest.swap(res);
+	}
+
+	CFRelease(nfc);
+	return ok;
+}
+#endif
 
 #if 0
 bool is_alphanumeric(char c)
