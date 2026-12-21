@@ -114,6 +114,11 @@ option(
 	ON )
 
 option(
+	RS_EFS
+	"Friend server client: a Tor node asks a friend server for its first friends"
+	OFF )
+
+option(
 	RS_DH_PRIME_INIT_CHECK
 	"Check Diffie Hellman prime at each startup. This is not necessary and on \
 	all Android mobile phones tested this take at least one minute at startup \
@@ -575,6 +580,13 @@ if(RS_BRODCAST_DISCOVERY)
 	)
 	target_compile_definitions(${PROJECT_NAME} PUBLIC RS_BROADCAST_DISCOVERY)
 endif(RS_BRODCAST_DISCOVERY)
+
+################################################################################
+### Friend server client
+
+if(RS_EFS)
+	target_compile_definitions(${PROJECT_NAME} PUBLIC RS_EMBEDED_FRIEND_SERVER)
+endif(RS_EFS)
 
 ################################################################################
 ### cpptrace
