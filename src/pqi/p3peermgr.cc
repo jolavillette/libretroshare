@@ -1569,7 +1569,7 @@ bool p3PeerMgrIMPL::UpdateOwnAddress( const sockaddr_storage& pLocalAddr,
 		pqiIpAddress ipAddressTimed;
 		sockaddr_storage_copy(localAddr, ipAddressTimed.mAddr);
 		ipAddressTimed.mSeenTime = time(NULL);
-		ipAddressTimed.mSrc = 0;
+		ipAddressTimed.mSrc = RS_ADDR_SRC_SELF;
 		mOwnState.ipAddrs.updateLocalAddrs(ipAddressTimed);
 
 		if(!mOwnState.hiddenNode)
@@ -1612,7 +1612,7 @@ bool p3PeerMgrIMPL::UpdateOwnAddress( const sockaddr_storage& pLocalAddr,
 						            pqiIp.mAddr,
 						            sockaddr_storage_port(localAddr) );
 						pqiIp.mSeenTime = time(nullptr);
-						pqiIp.mSrc = 0;
+						pqiIp.mSrc = RS_ADDR_SRC_SELF;
 						mOwnState.ipAddrs.updateLocalAddrs(pqiIp);
 					}
 				}
@@ -1630,7 +1630,7 @@ bool p3PeerMgrIMPL::UpdateOwnAddress( const sockaddr_storage& pLocalAddr,
 		pqiIpAddress ipAddressTimed;
 		sockaddr_storage_copy(extAddr, ipAddressTimed.mAddr);
 		ipAddressTimed.mSeenTime = time(NULL);
-		ipAddressTimed.mSrc = 0;
+		ipAddressTimed.mSrc = RS_ADDR_SRC_SELF;
 		mOwnState.ipAddrs.updateExtAddrs(ipAddressTimed);
 
         /* Attempted Fix to MANUAL FORWARD Mode....
@@ -1689,6 +1689,7 @@ bool p3PeerMgrIMPL::addPeerLocator(const RsPeerId &sslId, const RsUrl& locator)
 	   !sockaddr_storage_inet_pton(ip.mAddr, host) ||
 	   !sockaddr_storage_setport(ip.mAddr, locator.port())) return false;
 	ip.mSeenTime = time(NULL);
+	ip.mSrc = RS_ADDR_SRC_USER;
 
 	bool changed = false;
 
