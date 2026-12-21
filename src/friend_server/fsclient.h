@@ -22,6 +22,7 @@
 
 #include <string>
 #include <map>
+#include <functional>
 #include "fsitem.h"
 #include "pqi/pqi_base.h"
 #include "util/rsthreads.h"
@@ -31,7 +32,9 @@
 class FsClient: public PQInterface
 {
 public:
-    FsClient() :PQInterface(RsPeerId()), mIncomingMtx("FsClient") {}
+    // should_stop: polled while waiting for Tor and for the server, so that a shutdown does not wait for them.
+    explicit FsClient(std::function<bool()> should_stop = nullptr)
+        : PQInterface(RsPeerId()), mIncomingMtx("FsClient"), mShouldStop(should_stop) {}
     ~FsClient() override;
 
     enum class FsClientErrorCode: uint8_t {
@@ -74,7 +77,10 @@ private:
 
     void handleServerResponse(RsFriendServerServerResponseItem *item, std::map<RsPeerId, std::pair<std::string, RsFriendServer::PeerFriendshipLevel> > &friend_certificates);
 
+    bool stopRequested() const { return mShouldStop && mShouldStop(); }
+
     RsMutex mIncomingMtx;
     std::list<RsItem*> mIncomingItems;
+    std::function<bool()> mShouldStop;
 };
 

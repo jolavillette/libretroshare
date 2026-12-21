@@ -289,7 +289,7 @@ void FriendServerManager::threadTick()
     std::map<RsPeerId,std::pair<std::string,PeerFriendshipLevel> > friend_certificates;
     FsClient::FsClientErrorCode error_code = FsClient::FsClientErrorCode::FS_CLIENT_NO_ERROR;
 
-    if(!FsClient().requestFriends(server_address,          // blocking call
+    if(!FsClient([this]() { return shouldStop(); }).requestFriends(server_address,          // blocking call
                                   server_port,
                                   rs_tor_addr,
                                   rs_tor_port,

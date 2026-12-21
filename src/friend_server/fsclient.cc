@@ -62,7 +62,8 @@ struct SocketCloser
 // Connects to the Tor SOCKS proxy and asks it for a connection to the onion address. Returns the
 // socket, non blocking, or -1. Gives up after timeout_ms: the proxy may never answer.
 int connectThroughProxy(const std::string& onion_address, uint16_t port,
-                        const std::string& proxy_address, uint16_t proxy_port, uint32_t timeout_ms)
+                        const std::string& proxy_address, uint16_t proxy_port, uint32_t timeout_ms,
+                        const std::function<bool()>& should_stop = nullptr)
 {
     int fd = unix_socket(PF_INET, SOCK_STREAM, 0);
 
@@ -114,6 +115,8 @@ int connectThroughProxy(const std::string& onion_address, uint16_t port,
             RsErr() << "FriendServer client: no connection to " << onion_address << ":" << port << " after " << timeout_ms << " ms.";
             return -1;
         }
+        if(should_stop && should_stop())
+            return -1;
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
 }
@@ -249,7 +252,7 @@ bool FsClient::sendItem(const std::string& server_address,uint16_t server_port,
 {
     RsDbg() << "Sending item to friend server at \"" << server_address << ":" << server_port << " through proxy " << proxy_address << ":" << proxy_port;
 
-    int fd = connectThroughProxy(server_address,server_port,proxy_address,proxy_port,FS_PROXY_CONNECT_TIMEOUT_MS);
+    int fd = connectThroughProxy(server_address,server_port,proxy_address,proxy_port,FS_PROXY_CONNECT_TIMEOUT_MS,mShouldStop);
 
     if(fd < 0)
     {
@@ -282,7 +285,7 @@ bool FsClient::sendItem(const std::string& server_address,uint16_t server_port,
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(FS_RESPONSE_TIMEOUT_MS);
     bool got_response = false;
 
-    while(std::chrono::steady_clock::now() < deadline)
+    while(std::chrono::steady_clock::now() < deadline && !stopRequested())
     {
         p.tick(); // ticks bio
 

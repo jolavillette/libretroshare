@@ -1290,6 +1290,10 @@ int RsServer::StartupRetroShare()
         auto tmp = new FriendServerManager();
         rsFriendServer = tmp;
         friendServerManager = tmp;
+
+        // Stopped with the other service threads at shutdown: left running, it called rsPeers after AuthPGP
+        // was gone (crash at quit). Started by startIfEnabled() below, or by the user.
+        mRegisteredServiceThreads.push_back(tmp);
         mConfigMgr->addConfiguration("fsmanager.cfg", tmp);
         RsFileHash tmpHash;
         tmp->loadConfiguration(tmpHash) ;
