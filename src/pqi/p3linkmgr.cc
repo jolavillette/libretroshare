@@ -1583,6 +1583,13 @@ bool p3LinkMgrIMPL::retryConnectTCP(const RsPeerId &id)
 	// A phone in background dials only its homes (MobileLink).
 	if (mMobileLink && !mMobileLink->wantsDial(id)) return false;
 
+	// A phone dials its homes without the 3 s wait that precedes each TCP
+	// connect (P3CONNMGR_TCP_DEFAULT_DELAY). That wait only keeps two
+	// friends that dial each other from connecting at the same moment, and
+	// it delays each reconnection of the phone: at start-up and after every
+	// network change.
+	const bool dialNow = mMobileLink && mMobileLink->isKnownHome(id);
+
 	{
 		RS_STACK_MUTEX(mLinkMtx);
 		std::map<RsPeerId, peerConnectState>::iterator it = mFriendList.find(id);
@@ -1640,6 +1647,10 @@ bool p3LinkMgrIMPL::retryConnectTCP(const RsPeerId &id)
 				locked_ConnectAttempt_AddDynDNS(&(it->second), dyndns, dynPort);
 
 			locked_ConnectAttempt_HistoricalAddresses(&(it->second), histAddrs);
+
+			if (dialNow)
+				for (peerConnectAddress& pca: it->second.connAddrs)
+					if (pca.type & RS_NET_CONN_TCP_ALL) pca.delay = 0;
 
 			// finish it off
 			return locked_ConnectAttempt_Complete(&(it->second));
