@@ -94,6 +94,12 @@ bool FriendServerManager::isEnabled()
     return mEnabled;
 }
 
+bool FriendServerManager::hasProfilePassphrase()
+{
+    RS_STACK_MUTEX(fsMgrMtx);
+    return !mCachedPGPPassphrase.empty();
+}
+
 void FriendServerManager::startIfEnabled()
 {
     {
