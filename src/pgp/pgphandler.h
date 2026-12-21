@@ -221,6 +221,22 @@ public:
         // when the handler cannot do it: the keyring is then saved whole, if it changed.
         virtual bool locked_serialiseNewKeys(std::string& /*data*/) { return false; }
 
+        // True when locked_serialiseNewKeys() has keys to add to the keyring file.
+        virtual bool locked_hasNewKeys() const { return false; }
+
+        // True when syncDatabase() has something to read from disk or to write: a keyring or trust database
+        // changed in memory, new keys, or a file changed on disk (or that cannot be read) since it was last read.
+        bool locked_syncNeeded() const;
+
+        // Reads and parses a public keyring file changed on disk, without pgphandlerMtx, and keeps it for the
+        // next locked_updateKeyringFromDisk() of that file, which then imports only its new and changed keys.
+        // file_time is the modification time of the file, read before. A handler that cannot do it does
+        // nothing: the file is then read whole under the mutex.
+        virtual void preloadPublicKeyring(const std::string& /*path*/,rstime_t /*file_time*/) {}
+
+        // Modification time of a file. False when the file cannot be read.
+        static bool fileModificationTime(const std::string& path,rstime_t& time);
+
         void locked_updateOwnSignatureFlag(PGPCertificateInfo&, const RsPgpId&, PGPCertificateInfo&, const RsPgpId&) ;
 
         // When deferred_keyring is given and the handler can serialise the keyring, a keyring that needs saving
@@ -258,7 +274,7 @@ public:
 		const std::string _pgp_lock_filename ;
 
 		std::atomic<bool> _pubring_changed ;		// atomic: syncDatabase() sets it again without the mutex if the write fails
-		mutable bool _trustdb_changed ;
+		mutable std::atomic<bool> _trustdb_changed ;	// atomic, as _pubring_changed
 
 		std::atomic<rstime_t> _pubring_last_update_time ;	// atomic: syncDatabase() sets it without the mutex after the write
 
@@ -267,7 +283,7 @@ public:
 		long _probe_pubring_reload_ms = 0 ;
 		long _probe_pubring_serialise_ms = 0 ;
 		rstime_t _secring_last_update_time ;
-		rstime_t _trustdb_last_update_time ;
+		std::atomic<rstime_t> _trustdb_last_update_time ;	// atomic, as _pubring_last_update_time
 
 		static PassphraseCallback _passphrase_callback ;
 };

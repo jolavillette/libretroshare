@@ -98,6 +98,7 @@ public:
         bool locked_writeKeyringToDisk(bool secret, const std::string& keyring_file) override;
         bool locked_serialiseKeyring(bool secret, std::string& data) override;
         bool locked_serialiseNewKeys(std::string& data) override;
+        bool locked_hasNewKeys() const override { return !_new_public_keys.empty(); }
 
         // Public keys imported as new since the keyring file was last written, and not in it yet.
         std::set<RsPgpId> _new_public_keys;
@@ -125,6 +126,19 @@ public:
         // RNP structures
 
         rnp_ffi_t mRnpFfi;
+
+        void preloadPublicKeyring(const std::string& keyring_file, rstime_t file_time) override;
+
+        // Imports the new and changed keys of the public keyring file read by preloadPublicKeyring(), when it
+        // is still the current file. False when there is none, or on any failure: the file is then read whole.
+        bool locked_importPreloadedPubring(const std::string& keyring_file);
+
+        // Public keyring file read and parsed by preloadPublicKeyring(), waiting for the next
+        // locked_updateKeyringFromDisk() of that file. Guarded by mPreloadMtx, not by pgphandlerMtx.
+        std::mutex mPreloadMtx;
+        rnp_ffi_t mPreloadedPubring = nullptr;
+        std::string mPreloadedPubringPath;
+        rstime_t mPreloadedPubringTime = 0;
 
         void initCertificateInfo(const rnp_key_handle_t& key_handle);
 

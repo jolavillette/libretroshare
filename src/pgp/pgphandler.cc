@@ -435,6 +435,42 @@ bool PGPHandler::writeTrustDatabaseFile(const std::string& data) const
 		return true ;
 }
 
+static bool pgpFileModificationTime(const std::string& path,rstime_t& time)
+{
+    struct stat64 buf ;
+#ifdef WINDOWS_SYS
+    std::wstring wfullname;
+    librs::util::ConvertUtf8ToUtf16(path, wfullname);
+    if(-1 == _wstati64(wfullname.c_str(), &buf))
+#else
+    if(-1 == stat64(path.c_str(), &buf))
+#endif
+        return false ;
+
+    time = buf.st_mtime ;
+    return true ;
+}
+
+bool PGPHandler::fileModificationTime(const std::string& path,rstime_t& time)
+{
+    return pgpFileModificationTime(path,time) ;
+}
+
+// True when the file was modified after time, or cannot be read: the caller then syncs as usual.
+static bool pgpFileModifiedAfter(const std::string& path, rstime_t time)
+{
+    rstime_t file_time = 0 ;
+
+    return !pgpFileModificationTime(path,file_time) || time < file_time ;
+}
+
+bool PGPHandler::locked_syncNeeded() const
+{
+    return _pubring_changed || _trustdb_changed || locked_hasNewKeys()
+            || pgpFileModifiedAfter(_pubring_path,_pubring_last_update_time)
+            || pgpFileModifiedAfter(_trustdb_path,_trustdb_last_update_time) ;
+}
+
 bool PGPHandler::locked_syncTrustDatabase(std::string *deferred_trustdb, bool *deferred_write)
 {
 	if(deferred_write != nullptr)
@@ -527,6 +563,28 @@ bool PGPHandler::syncDatabase()
     //
     // The lock of the PGP directory is taken under the mutex, as everywhere else, and kept until the files are
     // written: the other functions that sync the keyring take it too, so none of them can run in between.
+    //
+    // Most syncs have nothing to read from disk nor to write: then neither the directory lock nor the free
+    // space are asked for. Taking the lock creates and truncates the lock file, which waited 460 ms under the
+    // mutex on a busy disk.
+    //
+    // A public keyring changed on disk, written by another process that uses the same PGP directory, is read
+    // and parsed before, without the mutex: read under it, a keyring of thousands of keys held it 8.7 s while
+    // every reader of the keyring waited. Under the mutex only its new and changed keys are then imported.
+    rstime_t pubring_file_time = 0 ;
+    bool pubring_changed_on_disk = false ;
+    {
+        RsStackMutex mtx(pgphandlerMtx) ;				// lock access to PGP memory structures.
+
+        if(!locked_syncNeeded())
+            return true ;
+
+        pubring_changed_on_disk = fileModificationTime(_pubring_path,pubring_file_time)
+                                  && _pubring_last_update_time < pubring_file_time ;
+    }
+
+    if(pubring_changed_on_disk)
+        preloadPublicKeyring(_pubring_path,pubring_file_time) ;
 
     std::unique_ptr<RsStackFileLock> flck ;
     std::string keyring_data ;
@@ -638,9 +696,9 @@ bool PGPHandler::syncDatabase()
 
     if(write_trustdb)
     {
+        // No mutex here either: the lock of the PGP directory is held, and the other functions take it under
+        // the mutex. Waiting for the mutex now would block both threads for ever.
         const bool ok = writeTrustDatabaseFile(trustdb_data) ;
-
-        RsStackMutex mtx(pgphandlerMtx) ;	// the trust database flags are not atomic
 
         if(ok)
             _trustdb_last_update_time = time(NULL) ;
