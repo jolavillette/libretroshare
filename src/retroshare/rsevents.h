@@ -297,6 +297,31 @@ enum class RsSystemEventCode: uint8_t
     DATA_STREAMING_ERROR                  = 0x04,    // streaming error, mostly from the pqistreamer components
     PASSWORD_REQUESTED                    = 0x05,    // ask the user for a passwd. This may be sent using the synchroneous sendEvent() if needed
     NEW_PLUGIN_FOUND                      = 0x06,    // ask the user to validate a new plugin. This may be sent synchroneously is needed.
+    STARTUP_PROGRESS                      = 0x07,    // a step of the startup begins, see mStartupStep. Sent with the synchronous sendEvent().
+};
+
+/**
+ * Steps of the startup, in the order they happen. The first three belong to
+ * RsInit::InitRetroShare(), before the login; the others to
+ * RsControl::StartupRetroShare(). Each one is announced when it begins.
+ */
+enum class RsStartupStep: uint8_t
+{
+    NONE                                  = 0x00,
+    LOADING_KEYRING                       = 0x01,    // PGP keyrings and trust database
+    READING_ACCOUNTS                      = 0x02,    // profiles and nodes found in the base directory
+    CHECKING_SAVED_PASSWORD               = 0x03,    // auto-login: password asked to the system keyring
+    LOADING_CERTIFICATES                  = 0x04,    // own certificates, managers of peers, links and network
+    SETTING_UP_NETWORK                    = 0x05,    // UDP stacks, DHT
+    LOADING_PLUGINS                       = 0x06,
+    OPENING_IDENTITIES                    = 0x07,    // reputations, identities and circles
+    OPENING_BOARDS                        = 0x08,
+    OPENING_FORUMS                        = 0x09,
+    OPENING_CHANNELS                      = 0x0a,
+    OPENING_MAIL                          = 0x0b,    // distant mail, messages, chat
+    OPENING_FILES                         = 0x0c,    // shared files, turtle router and the remaining services
+    LOADING_CONFIGURATION                 = 0x0d,    // configuration files of all the services
+    STARTING_SERVICES                     = 0x0e,    // service threads
 };
 
 struct RsSystemEvent : RsEvent
@@ -304,20 +329,38 @@ struct RsSystemEvent : RsEvent
     RsSystemEvent() : RsEvent(RsEventType::SYSTEM) {}
     virtual ~RsSystemEvent() override = default;
 
-    RsSystemEventCode mEventCode;
+    RsSystemEventCode mEventCode = RsSystemEventCode::UNKNOWN;
 
-    float mTimeShift;
-    int mDiskErrorLocation;	//	{ RS_PARTIALS_DIRECTORY, RS_CONFIG_DIRECTORY,  RS_DOWNLOAD_DIRECTORY }
-    int mDiskErrorSizeLimit;// size limit in MB
+    float mTimeShift = 0.0f;
+    int mDiskErrorLocation = 0;	//	{ RS_PARTIALS_DIRECTORY, RS_CONFIG_DIRECTORY,  RS_DOWNLOAD_DIRECTORY }
+    int mDiskErrorSizeLimit = 0;// size limit in MB
     std::string mErrorMsg;  // generic error message info string. Can be anything.
 
     std::string passwd_request_title;
     std::string passwd_request_key_details;
-    bool passwd_request_prev_is_bad;
+    bool passwd_request_prev_is_bad = false;
 
     std::string plugin_file_name;
     RsFileHash plugin_file_hash;
-    bool plugin_first_time;
+    bool plugin_first_time = false;
+
+    RsStartupStep mStartupStep = RsStartupStep::NONE;
+
+    /**
+     * Announces that a step of the startup begins. The handlers run on the
+     * calling thread and have returned when this returns, so a user interface
+     * can show the step before the work starts.
+     */
+    static void sendStartupStep(RsStartupStep step)
+    {
+        if(!rsEvents)
+            return;
+
+        auto ev = std::make_shared<RsSystemEvent>();
+        ev->mEventCode = RsSystemEventCode::STARTUP_PROGRESS;
+        ev->mStartupStep = step;
+        rsEvents->sendEvent(ev);
+    }
 
     ///* @see RsEvent @see RsSerializable
     void serial_process( RsGenericSerializer::SerializeJob j, RsGenericSerializer::SerializeContext& ctx ) override
@@ -335,6 +378,8 @@ struct RsSystemEvent : RsEvent
         RS_SERIAL_PROCESS(plugin_file_name);
         RS_SERIAL_PROCESS(plugin_file_hash);
         RS_SERIAL_PROCESS(plugin_first_time);
+
+        RS_SERIAL_PROCESS(mStartupStep);
     }
 };
 
