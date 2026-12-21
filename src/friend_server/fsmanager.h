@@ -12,6 +12,7 @@ public:
 
     virtual void startServer() override ;
     virtual void stopServer() override ;
+    virtual bool isEnabled() override ;
 
     // At startup: starts the manager if it was on when the node stopped (on by default when the build
     // has a friend server built in) and the profile passphrase is known.

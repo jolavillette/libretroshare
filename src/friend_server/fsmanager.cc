@@ -88,6 +88,12 @@ void FriendServerManager::stopServer()
     }
 }
 
+bool FriendServerManager::isEnabled()
+{
+    RS_STACK_MUTEX(fsMgrMtx);
+    return mEnabled;
+}
+
 void FriendServerManager::startIfEnabled()
 {
     {
