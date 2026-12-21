@@ -363,6 +363,9 @@ public:
 public:
     virtual bool activateTunnels(const RsFileHash& hash, TransferRequestFlags flags, bool onoff);
 
+    /// Asks the friends for tunnels to the sources of a download now, instead of at the next periodic digging.
+    virtual void reDiggTunnels(const RsFileHash& hash);
+
     virtual bool sendData(const RsPeerId& peerId, const RsFileHash& hash, uint64_t size, uint64_t offset, uint32_t chunksize, void *data);
     virtual bool sendDataRequest(const RsPeerId& peerId, const RsFileHash& hash, uint64_t size, uint64_t offset, uint32_t chunksize);
     virtual bool sendChunkMapRequest(const RsPeerId& peer_id,const RsFileHash& hash,bool is_client) ;
