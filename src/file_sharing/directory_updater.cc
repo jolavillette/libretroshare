@@ -297,6 +297,7 @@ void LocalDirectoryUpdater::recursUpdateSharedDir(
 		// collect subdirs and subfiles
 		std::map<std::string, DirectoryStorage::FileTS> subfiles;
 		std::set<std::string> subdirs;
+		bool files_not_ready_here = false;
 
 		for( ; dirIt.isValid(); dirIt.next() )
 			if(filterFile(dirIt.file_name()))
@@ -314,6 +315,7 @@ void LocalDirectoryUpdater::recursUpdateSharedDir(
 					else
 					{
 						some_files_not_ready = true;
+						files_not_ready_here = true;
 						RS_INFO( "file: \"", dirIt.file_fullpath(), "\" is "
 						         "probably being written to. Keep it for later");
 					}
@@ -377,8 +379,19 @@ void LocalDirectoryUpdater::recursUpdateSharedDir(
 			}
 
 		/* update folder modificatoin time, which is the only way to detect
-		 * e.g. removed or renamed files. */
-		mSharedDirectories->setDirectoryLocalModTime(indx,dirIt.dir_modtime());
+		 * e.g. removed or renamed files.
+		 * When a file was left out because it is still being written, keep the
+		 * time one second short: the folder time is also the lower bound of the
+		 * time friends compare to know whether their copy of the folder is up
+		 * to date, and the left out file may carry the folder's own time. Once
+		 * the file is taken in, the time goes up by one second and friends that
+		 * synced in between fetch the folder again. */
+		rstime_t dir_modtime = dirIt.dir_modtime();
+
+		if(files_not_ready_here && dir_modtime > 0)
+			--dir_modtime;
+
+		mSharedDirectories->setDirectoryLocalModTime(indx,dir_modtime);
 
 		// update file and dir lists for current directory.
 		mSharedDirectories->updateSubDirectoryList(indx,subdirs,mHashSalt);
