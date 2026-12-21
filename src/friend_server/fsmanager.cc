@@ -11,10 +11,10 @@ RsFriendServer *rsFriendServer = nullptr;
 static const rstime_t MIN_DELAY_BETWEEN_FS_REQUESTS =   30;
 static const rstime_t MAX_DELAY_BETWEEN_FS_REQUESTS = 3600;
 
-// When the server has no new peer to hand, the delay doubles up to this. It stays below the time after
-// which the server forgets an idle client (600 s): a node that stops asking is no longer introduced to
-// newcomers.
-static const rstime_t MAX_DELAY_WHEN_NOTHING_NEW    =  480;
+// When the server has no new peer to hand, the delay doubles up to this. A newcomer is introduced to a node
+// at that node's next request, so this is also how long a newcomer may wait for it (8 min was too long).
+// It must stay below the time after which the server forgets an idle client (600 s).
+static const rstime_t MAX_DELAY_WHEN_NOTHING_NEW    =  120;
 static const uint32_t DEFAULT_FRIENDS_TO_REQUEST    =   10;
 
 static const uint16_t    DEFAULT_FRIEND_SERVER_PORT = 9878;
@@ -39,6 +39,7 @@ FriendServerManager::FriendServerManager() : fsMgrMtx("FriendServerManager")
 {
     mLastFriendReqestCampain = 0;
     mEmptyAnswers = 0;
+    mLastRequestFailed = false;
     mFriendsToRequest = DEFAULT_FRIENDS_TO_REQUEST;
     mServerPort = DEFAULT_FRIEND_SERVER_PORT;
     mAutoAddFriends = true;
@@ -257,6 +258,10 @@ void FriendServerManager::threadTick()
     rstime_t backoff = MIN_DELAY_BETWEEN_FS_REQUESTS << std::min(mEmptyAnswers,4u);
     delay_for_request = std::max(delay_for_request,std::min(backoff,MAX_DELAY_WHEN_NOTHING_NEW));
 
+    // A request that failed (a Tor circuit may take long to build) is tried again soon.
+    if(mLastRequestFailed)
+        delay_for_request = MIN_DELAY_BETWEEN_FS_REQUESTS;
+
     rstime_t now = time(nullptr);
 
     if(mLastFriendReqestCampain + delay_for_request >= now)
@@ -306,9 +311,11 @@ void FriendServerManager::threadTick()
         if(error_code == FsClient::FsClientErrorCode::NO_CONNECTION || error_code == FsClient::FsClientErrorCode::NO_RESPONSE)
             updateStatus(RsFriendServerStatus::OFFLINE);
 
+        mLastRequestFailed = true;
         return;
     };
 
+    mLastRequestFailed = false;
     updateStatus(RsFriendServerStatus::ONLINE);
 
     if(!friend_certificates.empty())

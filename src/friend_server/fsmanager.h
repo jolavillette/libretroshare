@@ -53,6 +53,7 @@ private:
     uint32_t mFriendsToRequest;
     rstime_t mLastFriendReqestCampain;
     uint32_t mEmptyAnswers;    // answers in a row that brought no new peer (manager thread only)
+    bool mLastRequestFailed;   // the last request got no answer (manager thread only)
 
     // encode the current list of friends obtained through the friendserver and their status
 

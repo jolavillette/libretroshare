@@ -43,8 +43,8 @@
 
 #define DEBUG_FSCLIENT
 
-// A Tor circuit to a hidden service usually takes a few seconds; past this, give up.
-static const uint32_t FS_PROXY_CONNECT_TIMEOUT_MS = 30000;
+// A Tor circuit to a hidden service usually takes a few seconds, sometimes more than 30 s; past this, give up.
+static const uint32_t FS_PROXY_CONNECT_TIMEOUT_MS = 60000;
 static const uint32_t FS_RESPONSE_TIMEOUT_MS      = 15000;
 
 namespace {
