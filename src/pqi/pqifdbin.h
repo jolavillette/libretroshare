@@ -21,6 +21,7 @@
  ******************************************************************************/
 
 #include "pqi/pqi_base.h"
+#include "util/rsthreads.h"
 
 class RsFdBinInterface: public BinInterface
 {
@@ -66,8 +67,15 @@ protected:
     void clean();
 
 private:
+    // Called with mBufMtx held.
     int read_pending();
     int write_pending();
+    int locked_readdata(void *data, int len);
+    int locked_close();
+
+    // The buffers are filled by tick() and emptied by readdata(), which a pqithreadstreamer calls from two
+    // threads (its own one, and whoever ticks it): without this mutex they corrupted each other's data.
+    RsMutex mBufMtx;
 
     int mCLintConnt;
     bool mIsSocket;
