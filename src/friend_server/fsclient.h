@@ -48,7 +48,6 @@ public:
      * \param proxy_address
      * \param proxy_port
      * \param reqs
-     * \param pgp_passphrase
      * \param already_received_peers
      * \param friend_certificates
      * \param error_code
@@ -57,7 +56,6 @@ public:
     bool requestFriends(const std::string& address, uint16_t port,
                         const std::string &proxy_address, uint16_t proxy_port,
                         uint32_t reqs,
-                        const std::string &pgp_passphrase,
                         const std::map<RsPeerId,RsFriendServer::PeerFriendshipLevel>& already_received_peers,
                         std::map<RsPeerId, std::pair<std::string, RsFriendServer::PeerFriendshipLevel> > &friend_certificates, FsClientErrorCode &error_code);
 

@@ -33,10 +33,10 @@
 
 #include "fsclient.h"
 #include "pqi/authgpg.h"
+#include "pqi/authssl.h"
 #include "pqi/pqifdbin.h"
 #include "pqi/pqiproxy.h"
 #include "pqi/pqinetwork.h"
-#include "rsserver/rsloginhandler.h"
 
 #include <chrono>
 #include <memory>
@@ -130,15 +130,16 @@ FsClient::~FsClient()
 bool FsClient::requestFriends(const std::string& address, uint16_t port,
                               const std::string& proxy_address, uint16_t proxy_port,
                               uint32_t reqs,
-                              const std::string& pgp_passphrase,
                               const std::map<RsPeerId,RsFriendServer::PeerFriendshipLevel>& already_received_peers,
                               std::map<RsPeerId,std::pair<std::string, RsFriendServer::PeerFriendshipLevel> >& friend_certificates,
                               FsClientErrorCode& error_code)
 {
-    // Send our own certificate to publish and expects response from the server, decrypts it and returns friend list
+    // Send our own certificate to publish and expects response from the server, decrypts it and returns friend list.
+    // The request carries our TLS certificate: the answer comes encrypted to its key, which the node has unlocked
+    // while it runs. No PGP decryption, so no profile passphrase, and never a passphrase prompt from this thread.
 
     error_code = FsClientErrorCode::FS_CLIENT_NO_ERROR;
-    RsFriendServerClientPublishItem *pitem = new RsFriendServerClientPublishItem();
+    RsFriendServerClientPublishTlsItem *pitem = new RsFriendServerClientPublishTlsItem();
 
     pitem->n_requested_friends = reqs;
     pitem->already_received_peers = already_received_peers;
@@ -155,6 +156,15 @@ bool FsClient::requestFriends(const std::string& address, uint16_t port,
 
     pitem->pgp_public_key_b64 = pgp_base64_string;
     pitem->short_invite = short_invite;
+    pitem->ssl_certificate = AuthSSL::instance().SaveOwnCertificateToString();
+
+    if(pitem->ssl_certificate.empty())
+    {
+        RsErr() << "Cannot read own TLS certificate.";
+        delete pitem;
+        error_code = FsClientErrorCode::UNKNOWN_ERROR;
+        return false;
+    }
 
     std::list<RsItem*> response;
 
@@ -176,14 +186,13 @@ bool FsClient::requestFriends(const std::string& address, uint16_t port,
             continue;
         }
 
-        uint32_t decrypted_data_size = encrypted_response_item->bin_len;
-        RsTemporaryMemory decrypted_data(decrypted_data_size);
+        void *decrypted_raw = nullptr;
+        int decrypted_len = 0;
 
-        RsLoginHandler::cachePgpPassphrase(pgp_passphrase) ;
+        bool decrypted = AuthSSL::instance().decrypt(decrypted_raw,decrypted_len,encrypted_response_item->bin_data,encrypted_response_item->bin_len);
 
-        bool decrypted = AuthPGP::decryptDataBin(encrypted_response_item->bin_data,encrypted_response_item->bin_len,  decrypted_data,&decrypted_data_size);
-
-        RsLoginHandler::clearPgpPassphrase();
+        std::unique_ptr<void,void(*)(void*)> decrypted_data(decrypted_raw,free);
+        uint32_t decrypted_data_size = decrypted && decrypted_len > 0 ? decrypted_len : 0;
 
         if(!decrypted)
         {
@@ -196,7 +205,7 @@ bool FsClient::requestFriends(const std::string& address, uint16_t port,
             continue;
         }
 
-        std::unique_ptr<RsItem> decrypted_item(FsSerializer().deserialise(decrypted_data,&decrypted_data_size));
+        std::unique_ptr<RsItem> decrypted_item(FsSerializer().deserialise(decrypted_data.get(),&decrypted_data_size));
 
         // Check that the item has the correct type.
 

@@ -97,8 +97,8 @@ bool FriendServerManager::isEnabled()
 
 bool FriendServerManager::hasProfilePassphrase()
 {
-    RS_STACK_MUTEX(fsMgrMtx);
-    return !mCachedPGPPassphrase.empty();
+    // The answers are encrypted to the node's TLS key: the profile passphrase is not needed any more.
+    return true;
 }
 
 void FriendServerManager::startIfEnabled()
@@ -112,12 +112,6 @@ void FriendServerManager::startIfEnabled()
         if(mServerAddress.empty())
         {
             RsInfo() << "Friend server: on, but no server address. Not started.";
-            return;
-        }
-        // Without it the answers cannot be read, and every request would ask the user for it.
-        if(mCachedPGPPassphrase.empty())
-        {
-            RsInfo() << "Friend server: on, but the profile passphrase is unknown (autologin?). Not started.";
             return;
         }
     }
@@ -139,10 +133,9 @@ bool FriendServerManager::checkServerAddress(const std::string& addr,uint16_t po
     return FsClient::checkProxyConnection(addr,port,rs_tor_addr,rs_tor_port,timeout_ms);
 }
 
-void FriendServerManager::setProfilePassphrase(const std::string& passphrase)
+void FriendServerManager::setProfilePassphrase(const std::string&)
 {
-    RS_STACK_MUTEX(fsMgrMtx);
-    mCachedPGPPassphrase = passphrase;
+    // Not needed any more (answers encrypted to the TLS key): not kept, so the passphrase stays out of memory.
 }
 
 void FriendServerManager::setServerAddress(const std::string& addr,uint16_t port)
@@ -202,7 +195,6 @@ void FriendServerManager::threadTick()
     std::string server_address;
     uint16_t server_port;
     uint32_t friends_to_request;
-    std::string passphrase;
     bool auto_add_friends;
     std::map<RsPeerId,std::pair<std::string,PeerFriendshipLevel> > received_peers;
 
@@ -211,7 +203,6 @@ void FriendServerManager::threadTick()
         server_address     = mServerAddress;
         server_port        = mServerPort;
         friends_to_request = mFriendsToRequest;
-        passphrase         = mCachedPGPPassphrase;
         auto_add_friends   = mAutoAddFriends;
         received_peers     = mAlreadyReceivedPeers;
     }
@@ -303,7 +294,6 @@ void FriendServerManager::threadTick()
                                   rs_tor_addr,
                                   rs_tor_port,
                                   friends_to_request,
-                                  passphrase,
                                   already_received_peers,
                                   friend_certificates,
                                   error_code))

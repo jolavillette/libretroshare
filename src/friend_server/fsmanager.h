@@ -63,7 +63,6 @@ private:
     std::string mServerAddress ;
     uint16_t mServerPort;
     uint16_t mProxyPort;
-    std::string mCachedPGPPassphrase;
     bool mAutoAddFriends ; // should new friends be added automatically?
     bool mEnabled ;        // started by the user (or by default), saved
 

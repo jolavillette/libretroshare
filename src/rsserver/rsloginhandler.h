@@ -59,8 +59,6 @@ public:
 
     static bool askForPassword(const std::string& title, const std::string& key_details, bool prev_is_bad, std::string& password,bool& cancelled);
     static bool cachePgpPassphrase(const std::string& s);
-    /// The passphrase that the last login used, while it is still cached. Empty with autologin.
-    static std::string cachedPgpPassphrase() { return cached_pgp_passphrase; }
     static bool clearPgpPassphrase();
     static bool setDisableAskPgpPassphrase(const bool bValue);
 
