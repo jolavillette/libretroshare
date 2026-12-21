@@ -163,6 +163,11 @@ struct RsInitConfig
 
 		std::string passwd;
 		std::string gxs_passwd;
+#ifdef RS_EMBEDED_FRIEND_SERVER
+		// The friend server answers are encrypted to the profile key: the passphrase that opened
+		// the profile, kept until the friend server manager takes it. Empty with autologin.
+		std::string friend_server_passphrase;
+#endif
 
 		bool autoLogin;                  /* autoLogin allowed */
 		bool startMinimised; 		/* Icon or Full Window */
@@ -722,6 +727,11 @@ bool RsInit::LoadCertificates(bool autoLoginNT,LoadCertificateStatus& error_code
 	// ideally gxs should have its own password
 	rsInitConfig->gxs_passwd = rsInitConfig->passwd;
 	rsInitConfig->passwd = "";
+
+#ifdef RS_EMBEDED_FRIEND_SERVER
+	if(RsAccounts::isTorAuto())
+		rsInitConfig->friend_server_passphrase = RsLoginHandler::cachedPgpPassphrase();
+#endif
 	
 	RsAccounts::storeSelectedAccount();
     return true;
@@ -1278,14 +1288,20 @@ int RsServer::StartupRetroShare()
 #ifdef RS_EMBEDED_FRIEND_SERVER
     // setup friend server
 
+    FriendServerManager *friendServerManager = nullptr;
+
     if(RsAccounts::isTorAuto())
     {
         auto tmp = new FriendServerManager();
         rsFriendServer = tmp;
+        friendServerManager = tmp;
         mConfigMgr->addConfiguration("fsmanager.cfg", tmp);
         RsFileHash tmpHash;
         tmp->loadConfiguration(tmpHash) ;
+        tmp->setProfilePassphrase(rsInitConfig->friend_server_passphrase);
     }
+    for(char& c:rsInitConfig->friend_server_passphrase) c = 0;
+    rsInitConfig->friend_server_passphrase.clear();
 #endif
 
 	/****** New Ft Server **** !!! */
@@ -2058,6 +2074,11 @@ int RsServer::StartupRetroShare()
     if(broadcastDiscoveryService)
         startServiceThread(broadcastDiscoveryService, "Broadcast Discovery");
 #endif // def RS_BROADCAST_DISCOVERY
+
+#ifdef RS_EMBEDED_FRIEND_SERVER
+    if(friendServerManager)
+        friendServerManager->startIfEnabled();
+#endif
 
 	ftserver->StartupThreads();
 	ftserver->ResumeTransfers();

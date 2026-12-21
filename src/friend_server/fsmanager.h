@@ -13,6 +13,10 @@ public:
     virtual void startServer() override ;
     virtual void stopServer() override ;
 
+    // At startup: starts the manager if it was on when the node stopped (on by default when the build
+    // has a friend server built in) and the profile passphrase is known.
+    void startIfEnabled();
+
     virtual bool checkServerAddress(const std::string& addr,uint16_t port, uint32_t timeout_ms) override;
 
     virtual void setProfilePassphrase(const std::string& passphrase) override ;
@@ -57,6 +61,7 @@ private:
     uint16_t mProxyPort;
     std::string mCachedPGPPassphrase;
     bool mAutoAddFriends ; // should new friends be added automatically?
+    bool mEnabled ;        // started by the user (or by default), saved
 
     // Protects the members above: the GUI calls the setters and getters while the manager thread runs.
     // Never held while calling rsPeers or IndicateConfigChanged().

@@ -20,6 +20,15 @@ static const std::string KEY_SERVER_PORT        = "FRIEND_SERVER_ONION_PORT";
 static const std::string KEY_FRIENDS_TO_REQUEST = "FRIEND_SERVER_FRIENDS_TO_REQUEST";
 static const std::string KEY_AUTO_ADD_FRIENDS   = "FRIEND_SERVER_AUTO_ADD_FRIENDS";
 static const std::string KEY_RECEIVED_PEER      = "FRIEND_SERVER_RECEIVED_PEER";
+static const std::string KEY_ENABLED            = "FRIEND_SERVER_ENABLED";
+
+// A build can name its friend server, "<onion address>:<port>" (CMake RS_EFS_SERVER). The manager then uses
+// it until the user sets another, and is on by default.
+#ifdef RS_EFS_DEFAULT_SERVER
+static const std::string DEFAULT_FRIEND_SERVER = RS_EFS_DEFAULT_SERVER;
+#else
+static const std::string DEFAULT_FRIEND_SERVER;
+#endif
 
 FriendServerManager::FriendServerManager() : fsMgrMtx("FriendServerManager")
 {
@@ -28,9 +37,30 @@ FriendServerManager::FriendServerManager() : fsMgrMtx("FriendServerManager")
     mServerPort = DEFAULT_FRIEND_SERVER_PORT;
     mAutoAddFriends = true;
     mStatus = RsFriendServerStatus::OFFLINE;
+    mEnabled = false;
+
+    size_t colon = DEFAULT_FRIEND_SERVER.rfind(':');
+
+    if(colon != std::string::npos)
+    {
+        unsigned long port = strtoul(DEFAULT_FRIEND_SERVER.c_str()+colon+1,nullptr,10);
+
+        if(colon > 0 && port > 1024 && port < 65536)
+        {
+            mServerAddress = DEFAULT_FRIEND_SERVER.substr(0,colon);
+            mServerPort = static_cast<uint16_t>(port);
+            mEnabled = true;
+        }
+    }
 }
 void FriendServerManager::startServer()
 {
+    {
+        RS_STACK_MUTEX(fsMgrMtx);
+        mEnabled = true;
+    }
+    IndicateConfigChanged();
+
     if(!isRunning())
     {
         std::cerr << "Starting Friend Server Manager." << std::endl;
@@ -39,10 +69,43 @@ void FriendServerManager::startServer()
 }
 void FriendServerManager::stopServer()
 {
+    {
+        RS_STACK_MUTEX(fsMgrMtx);
+        mEnabled = false;
+    }
+    IndicateConfigChanged();
+
     if(isRunning() && !shouldStop())
     {
         std::cerr << "Stopping Friend Server Manager." << std::endl;
         RsTickingThread::askForStop() ;
+    }
+}
+
+void FriendServerManager::startIfEnabled()
+{
+    {
+        RS_STACK_MUTEX(fsMgrMtx);
+
+        if(!mEnabled)
+            return;
+
+        if(mServerAddress.empty())
+        {
+            RsInfo() << "Friend server: on, but no server address. Not started.";
+            return;
+        }
+        // Without it the answers cannot be read, and every request would ask the user for it.
+        if(mCachedPGPPassphrase.empty())
+        {
+            RsInfo() << "Friend server: on, but the profile passphrase is unknown (autologin?). Not started.";
+            return;
+        }
+    }
+    if(!isRunning())
+    {
+        RsInfo() << "Friend server: starting, server " << friendsServerAddress() << ":" << friendsServerPort();
+        RsTickingThread::start() ;
     }
 }
 
@@ -375,6 +438,9 @@ bool FriendServerManager::loadList(std::list<RsItem*>& items)
                 else if(v.key == KEY_AUTO_ADD_FRIENDS)
                     mAutoAddFriends = (v.value == "1");
 
+                else if(v.key == KEY_ENABLED)
+                    mEnabled = (v.value == "1");
+
                 else if(v.key == KEY_RECEIVED_PEER)
                 {
                     size_t sp1 = v.value.find(' ');
@@ -416,6 +482,7 @@ bool FriendServerManager::saveList(bool& cleanup,std::list<RsItem*>& items)
     add(KEY_SERVER_PORT,std::to_string(mServerPort));
     add(KEY_FRIENDS_TO_REQUEST,std::to_string(mFriendsToRequest));
     add(KEY_AUTO_ADD_FRIENDS,mAutoAddFriends? "1" : "0");
+    add(KEY_ENABLED,mEnabled? "1" : "0");
 
     for(const auto& it:mAlreadyReceivedPeers)
         add(KEY_RECEIVED_PEER,it.first.toStdString() + " " + std::to_string(static_cast<int>(it.second.second)) + " " + it.second.first);
