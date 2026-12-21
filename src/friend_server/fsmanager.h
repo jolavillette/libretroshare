@@ -15,17 +15,17 @@ public:
 
     virtual bool checkServerAddress(const std::string& addr,uint16_t port, uint32_t timeout_ms) override;
 
-    virtual void setProfilePassphrase(const std::string& passphrase) override { mCachedPGPPassphrase = passphrase; }
+    virtual void setProfilePassphrase(const std::string& passphrase) override ;
     virtual void setServerAddress(const std::string&,uint16_t) override ;
     virtual void setFriendsToRequest(uint32_t) override ;
 
-    virtual uint32_t    friendsToRequest()     override { return mFriendsToRequest ; }
-    virtual uint16_t    friendsServerPort()    override { return mServerPort ; }
-    virtual std::string friendsServerAddress() override { return mServerAddress ; }
+    virtual uint32_t    friendsToRequest()     override ;
+    virtual uint16_t    friendsServerPort()    override ;
+    virtual std::string friendsServerAddress() override ;
 
     virtual std::map<RsPeerId,RsFsPeerInfo> getPeersInfo() override;
-    virtual bool autoAddFriends() const override { return mAutoAddFriends; }
-    virtual void setAutoAddFriends(bool b) override { mAutoAddFriends = b; }
+    virtual bool autoAddFriends() const override ;
+    virtual void setAutoAddFriends(bool b) override ;
     virtual void allowPeer(const RsPeerId& pid) override;
 protected:
     virtual void threadTick() override;
@@ -58,5 +58,7 @@ private:
     std::string mCachedPGPPassphrase;
     bool mAutoAddFriends ; // should new friends be added automatically?
 
-    RsMutex fsMgrMtx;
+    // Protects the members above: the GUI calls the setters and getters while the manager thread runs.
+    // Never held while calling rsPeers or IndicateConfigChanged().
+    mutable RsMutex fsMgrMtx;
 };
