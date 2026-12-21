@@ -59,6 +59,12 @@
 #include "rnppgphandler.h"
 #include "rnp/rnp_err.h"
 
+#include <openssl/bn.h>
+#include <openssl/crypto.h>
+#include <openssl/objects.h>
+#include <openssl/rsa.h>
+#include <openssl/sha.h>
+
 static const uint32_t PGP_CERTIFICATE_LIMIT_MAX_NAME_SIZE   = 64 ;
 static const uint32_t PGP_CERTIFICATE_LIMIT_MAX_EMAIL_SIZE  = 64 ;
 static const uint32_t PGP_CERTIFICATE_LIMIT_MAX_PASSWD_SIZE = 1024 ;
@@ -2059,6 +2065,634 @@ bool RNPPGPHandler::privateSignCertificate(const RsPgpId& ownId,const RsPgpId& i
         RS_ERR(std::string("ERROR: Signature failed: ") + e.what());
         return false;
     }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// The profile key and RetroShare 0.6.7.x
+//
+// librnp writes the issuer fingerprint (subpacket 33) in every signature it makes, so also in the self-signature of
+// a key it generates. OpenPGP-SDK before 2024-08, the one of RetroShare 0.6.7 to 0.6.7.3, refuses a key whose
+// signature has a subpacket it does not know: the certificate of such a profile is "not valid" there. The key can
+// be given the same self-signature without that subpacket: the hashed part is copied as it is but for subpacket 33
+// and signed again with the secret key, here with OpenSSL since librnp cannot leave the subpacket out.
+// ---------------------------------------------------------------------------------------------------------------
+
+namespace
+{
+typedef std::vector<uint8_t> Bytes;
+
+void put(Bytes& out,const Bytes& b)                { out.insert(out.end(),b.begin(),b.end()); }
+void put16(Bytes& out,uint32_t v)                  { out.push_back(v >> 8); out.push_back(v); }
+void put32(Bytes& out,uint32_t v)                  { put16(out,v >> 16); put16(out,v & 0xffff); }
+
+void putLength(Bytes& out,size_t len)               // new format lengths, also those of the signature subpackets
+{
+    if(len < 192)
+        out.push_back(len);
+    else if(len < 8384)
+    {
+        out.push_back(192 + ((len - 192) >> 8));
+        out.push_back((len - 192) & 0xff);
+    }
+    else
+    {
+        out.push_back(0xff);
+        put32(out,len);
+    }
+}
+void putPacket(Bytes& out,uint8_t tag,const Bytes& body)
+{
+    out.push_back(0xc0 | tag);
+    putLength(out,body.size());
+    put(out,body);
+}
+
+struct PgpPacket
+{
+    uint8_t tag = 0;
+    const uint8_t *start = nullptr;                 // the packet with its header
+    const uint8_t *body = nullptr;
+    size_t length = 0;                              // of the body
+};
+
+// The packet at p, old or new header with a definite length; p moves after it.
+bool readPacket(const uint8_t *& p,const uint8_t *end,PgpPacket& pk)
+{
+    if(p >= end || !(*p & 0x80))
+        return false;
+
+    pk.start = p;
+    const uint8_t first = *p++;
+    size_t len = 0;
+
+    if(first & 0x40)
+    {
+        pk.tag = first & 0x3f;
+        if(p >= end)
+            return false;
+        const uint8_t l = *p++;
+        if(l < 192)
+            len = l;
+        else if(l < 224)
+        {
+            if(p >= end)
+                return false;
+            len = ((size_t(l) - 192) << 8) + *p++ + 192;
+        }
+        else if(l == 255)
+        {
+            if(end - p < 4)
+                return false;
+            len = (size_t(p[0]) << 24) | (size_t(p[1]) << 16) | (size_t(p[2]) << 8) | p[3];
+            p += 4;
+        }
+        else
+            return false;                           // partial lengths: not in a key
+    }
+    else
+    {
+        pk.tag = (first >> 2) & 0x0f;
+        if((first & 3) == 3)
+            return false;                           // length not given
+        const int n = 1 << (first & 3);
+        if(end - p < n)
+            return false;
+        for(int i = 0; i < n; ++i)
+            len = (len << 8) | *p++;
+    }
+    if(size_t(end - p) < len)
+        return false;
+
+    pk.body = p;
+    pk.length = len;
+    p += len;
+    return true;
+}
+
+bool readMpi(const uint8_t *& p,const uint8_t *end,BIGNUM *& n)
+{
+    if(end - p < 2)
+        return false;
+    const size_t bytes = (((size_t(p[0]) << 8) | p[1]) + 7) / 8;
+    if(size_t(end - p) < 2 + bytes)
+        return false;
+    n = BN_bin2bn(p + 2,bytes,nullptr);
+    p += 2 + bytes;
+    return n != nullptr;
+}
+
+// The hashed subpackets of a version 4 signature packet.
+bool hashedSubpackets(const PgpPacket& sig,const uint8_t *& area,size_t& len)
+{
+    if(sig.tag != 2 || sig.length < 6 || sig.body[0] != 4)
+        return false;
+    len = (size_t(sig.body[4]) << 8) | sig.body[5];
+    if(sig.length < 6 + len)
+        return false;
+    area = sig.body + 6;
+    return true;
+}
+
+// Goes through subpackets; those of another type than `without` are copied to out (when given). found: one of
+// type `without` was met.
+bool copySubpackets(const uint8_t *area,size_t len,uint8_t without,Bytes *out,bool& found)
+{
+    const uint8_t *p = area,*end = area + len;
+    found = false;
+
+    while(p < end)
+    {
+        const uint8_t *start = p;
+        size_t l = *p++;
+        if(l >= 192 && l < 255)
+        {
+            if(p >= end)
+                return false;
+            l = ((l - 192) << 8) + *p++ + 192;
+        }
+        else if(l == 255)
+        {
+            if(end - p < 4)
+                return false;
+            l = (size_t(p[0]) << 24) | (size_t(p[1]) << 16) | (size_t(p[2]) << 8) | p[3];
+            p += 4;
+        }
+        if(l == 0 || size_t(end - p) < l)
+            return false;
+
+        const uint8_t type = *p & 0x7f;
+        p += l;
+
+        if(type == without)
+            found = true;
+        else if(out)
+            out->insert(out->end(),start,p);
+    }
+    return true;
+}
+
+const uint8_t ISSUER_FINGERPRINT = 33;
+const uint8_t ISSUER_KEY_ID      = 16;
+
+bool outputBytes(rnp_output_t output,Bytes& bytes)
+{
+    uint8_t *buf = nullptr;
+    size_t len = 0;
+    if(rnp_output_memory_get_buf(output,&buf,&len,false) != RNP_SUCCESS || !buf)
+        return false;
+    bytes.assign(buf,buf + len);
+    return true;
+}
+
+// The only self-signature of the only user id of a key: the signature packet, and its handle when asked (the
+// caller destroys it). Keys RetroShare makes have exactly that; anything else is left alone.
+bool onlySelfSignature(rnp_key_handle_t key,Bytes& packet,rnp_signature_handle_t *handle,std::string& error_string)
+{
+    size_t uids = 0;
+    if(rnp_key_get_uid_count(key,&uids) != RNP_SUCCESS || uids != 1)
+    {
+        error_string = "The key does not have exactly one user id.";
+        return false;
+    }
+    RNP_UID_HANDLE_STRUCT(uid);
+    RNP_BUFFER_STRUCT(key_id);
+    size_t signatures = 0;
+
+    if(rnp_key_get_uid_handle_at(key,0,&uid) != RNP_SUCCESS || rnp_uid_get_signature_count(uid,&signatures) != RNP_SUCCESS
+            || rnp_key_get_keyid(key,&key_id) != RNP_SUCCESS)
+    {
+        error_string = "Cannot read the signatures of the key.";
+        return false;
+    }
+
+    int found = 0;
+    for(size_t i = 0; i < signatures; ++i)
+    {
+        RNP_SIGNATURE_HANDLE_STRUCT(sig);
+        RNP_BUFFER_STRUCT(signer);
+        RNP_OUTPUT_STRUCT(output);
+
+        if(rnp_uid_get_signature_at(uid,i,&sig) != RNP_SUCCESS)
+            continue;
+        if(rnp_signature_get_keyid(sig,&signer) != RNP_SUCCESS || !signer || strcmp(signer,key_id) != 0)
+            continue;                               // a friend's certification
+
+        if(++found > 1)
+            break;
+        if(rnp_output_to_memory(&output,0) != RNP_SUCCESS || rnp_signature_export(sig,output,0) != RNP_SUCCESS
+                || !outputBytes(output,packet))
+        {
+            error_string = "Cannot read the signature of the key.";
+            return false;
+        }
+        if(handle)
+        {
+            *handle = sig;
+            sig = nullptr;                          // kept by the caller
+        }
+    }
+    if(found != 1)
+    {
+        error_string = "The key does not have exactly one signature of its own.";
+        return false;
+    }
+    return true;
+}
+
+// The public key packet and the user id packet of a key, as librnp exports them.
+bool keyAndUserIdPackets(rnp_key_handle_t key,Bytes& exported,PgpPacket& key_packet,PgpPacket& uid_packet)
+{
+    RNP_OUTPUT_STRUCT(output);
+
+    if(rnp_output_to_memory(&output,0) != RNP_SUCCESS || rnp_key_export(key,output,RNP_KEY_EXPORT_PUBLIC) != RNP_SUCCESS
+            || !outputBytes(output,exported))
+        return false;
+
+    const uint8_t *p = exported.data(),*end = p + exported.size();
+
+    return readPacket(p,end,key_packet) && key_packet.tag == 6 && readPacket(p,end,uid_packet) && uid_packet.tag == 13;
+}
+}
+
+std::string RNPPGPHandler::originalSelfSignaturePath(const RsPgpId& id) const
+{
+    return _pubring_path + "." + id.toStdString() + ".original-self-signature";
+}
+
+uint32_t RNPPGPHandler::keyOldVersionsState(const RsPgpId& id) const
+{
+    RS_STACK_MUTEX(pgphandlerMtx);
+
+    RNP_KEY_HANDLE_STRUCT(key);
+    Bytes packet;
+    std::string error;
+    PgpPacket sig;
+    const uint8_t *area = nullptr;
+    size_t area_len = 0;
+    bool has_fingerprint = false;
+
+    if(rnp_locate_key(mRnpFfi,RNP_IDENTIFIER_KEYID,id.toStdString().c_str(),&key) != RNP_SUCCESS || !key
+            || !onlySelfSignature(key,packet,nullptr,error))
+        return RS_PROFILE_KEY_OLD_VERSIONS_READABLE;      // nothing we would change
+
+    const uint8_t *p = packet.data();
+    if(!readPacket(p,p + packet.size(),sig) || !hashedSubpackets(sig,area,area_len)
+            || !copySubpackets(area,area_len,ISSUER_FINGERPRINT,nullptr,has_fingerprint))
+        return RS_PROFILE_KEY_OLD_VERSIONS_READABLE;
+
+    if(has_fingerprint)
+        return RS_PROFILE_KEY_OLD_VERSIONS_NOT_READABLE;
+
+    return RsDirUtil::fileExists(originalSelfSignaturePath(id)) ? RS_PROFILE_KEY_OLD_VERSIONS_MADE_READABLE
+                                                                 : RS_PROFILE_KEY_OLD_VERSIONS_READABLE;
+}
+
+// Replaces the self-signature of the key by the one of `block` (public key, user id, signature), checks the key and
+// writes both keyrings. On a failure before the keyrings are written, the key gets `rollback` back.
+bool RNPPGPHandler::locked_replaceSelfSignature(const RsPgpId& id,const std::vector<uint8_t>& block,bool expect_fingerprint,
+                                                const std::vector<uint8_t>& rollback,std::string& error_string)
+{
+    const auto import = [this](const Bytes& b)
+    {
+        RNP_INPUT_STRUCT(input);
+        return rnp_input_from_memory(&input,b.data(),b.size(),false) == RNP_SUCCESS
+            && rnp_import_keys(mRnpFfi,input,RNP_LOAD_SAVE_PUBLIC_KEYS,nullptr) == RNP_SUCCESS;
+    };
+    const auto remove = [this,&id](std::string& err)
+    {
+        RNP_KEY_HANDLE_STRUCT(key);
+        RNP_SIGNATURE_HANDLE_STRUCT(sig);
+        Bytes packet;
+        return rnp_locate_key(mRnpFfi,RNP_IDENTIFIER_KEYID,id.toStdString().c_str(),&key) == RNP_SUCCESS && key
+            && onlySelfSignature(key,packet,&sig,err) && rnp_signature_remove(key,sig) == RNP_SUCCESS;
+    };
+
+    std::string err;
+    if(!remove(err))
+    {
+        error_string = "Cannot remove the present signature of the key. " + err;
+        return false;
+    }
+
+    bool ok = import(block);
+    if(ok)
+    {
+        RNP_KEY_HANDLE_STRUCT(key);
+        Bytes packet;
+        PgpPacket sig;
+        const uint8_t *area = nullptr;
+        size_t area_len = 0;
+        bool valid = false,has_fingerprint = false;
+
+        ok =   rnp_locate_key(mRnpFfi,RNP_IDENTIFIER_KEYID,id.toStdString().c_str(),&key) == RNP_SUCCESS && key
+            && rnp_key_is_valid(key,&valid) == RNP_SUCCESS && valid
+            && onlySelfSignature(key,packet,nullptr,err);
+
+        const uint8_t *p = packet.data();
+        ok = ok && readPacket(p,p + packet.size(),sig) && hashedSubpackets(sig,area,area_len)
+                && copySubpackets(area,area_len,ISSUER_FINGERPRINT,nullptr,has_fingerprint)
+                && has_fingerprint == expect_fingerprint;
+
+        if(ok)
+            initCertificateInfo(key);
+    }
+    if(!ok)
+    {
+        std::string ignored;
+        remove(ignored);                            // whatever the failed import left
+        if(!import(rollback))
+            RsErr() << "PGP key " << id << ": the signature it had could not be put back in memory. The keyring files were not written: restart to get the key back.";
+        error_string = "The key was not valid with the new signature. Nothing was changed.";
+        return false;
+    }
+
+    // Both keyrings hold the signature. The public one is written here and not by syncDatabase(): the time of the
+    // last write must follow, or the next sync would read the file and merge it into the keys in memory.
+    const std::string tmp_secring = _secring_path + ".tmp",tmp_pubring = _pubring_path + ".tmp";
+
+    if(   !locked_writeKeyringToDisk(true ,tmp_secring) || !RsDirUtil::renameFile(tmp_secring,_secring_path)
+       || !locked_writeKeyringToDisk(false,tmp_pubring) || !RsDirUtil::renameFile(tmp_pubring,_pubring_path))
+    {
+        error_string = "Cannot write the keyring files. The key is changed in memory only; the copies made before are beside the keyring files.";
+        return false;
+    }
+    _pubring_last_update_time = time(nullptr);
+    _pubring_changed = false;
+    return true;
+}
+
+bool RNPPGPHandler::makeKeyReadableByOldVersions(const RsPgpId& id,const std::string& passphrase,std::string& error_string)
+{
+    if(!RsDiscSpace::checkForDiscSpace(RS_PGP_DIRECTORY))
+    {
+        error_string = "Low disc space in the PGP directory.";
+        return false;
+    }
+    RS_STACK_MUTEX(pgphandlerMtx);                  // lock access to PGP memory structures.
+    RsStackFileLock flck(_pgp_lock_filename);       // lock access to PGP directory.
+
+    // 1 - the key and the signature it has
+
+    RNP_KEY_HANDLE_STRUCT(key);
+    RNP_BUFFER_STRUCT(alg);
+    bool secret = false;
+
+    if(rnp_locate_key(mRnpFfi,RNP_IDENTIFIER_KEYID,id.toStdString().c_str(),&key) != RNP_SUCCESS || !key
+            || rnp_key_have_secret(key,&secret) != RNP_SUCCESS || !secret)
+    {
+        error_string = "No secret key " + id.toStdString() + ".";
+        return false;
+    }
+    if(rnp_key_get_alg(key,&alg) != RNP_SUCCESS || !alg || strcmp(alg,"RSA") != 0)
+    {
+        error_string = "Only an RSA key can be changed.";
+        return false;
+    }
+
+    Bytes old_packet,exported;
+    PgpPacket old_sig,key_packet,uid_packet;
+    const uint8_t *area = nullptr;
+    size_t area_len = 0;
+    bool has_fingerprint = false;
+    Bytes hashed;
+
+    if(!onlySelfSignature(key,old_packet,nullptr,error_string))
+        return false;
+
+    const uint8_t *p = old_packet.data();
+    if(!readPacket(p,p + old_packet.size(),old_sig) || !hashedSubpackets(old_sig,area,area_len)
+            || old_sig.body[2] != 1                 // signed with RSA
+            || !copySubpackets(area,area_len,ISSUER_FINGERPRINT,&hashed,has_fingerprint))
+    {
+        error_string = "The signature of the key has a form that is not handled.";
+        return false;
+    }
+    if(!has_fingerprint)
+    {
+        error_string = "RetroShare 0.6.7 already reads this key.";
+        return false;
+    }
+    if(!keyAndUserIdPackets(key,exported,key_packet,uid_packet))
+    {
+        error_string = "Cannot read the key.";
+        return false;
+    }
+
+    // 2 - the secret numbers, from a copy of the key opened with the password in a keyring of its own: the key of
+    //     the profile keeps its protection as it is
+
+    struct Secret
+    {
+        RSA *rsa = RSA_new();
+        Bytes packet;
+        ~Secret() { RSA_free(rsa); OPENSSL_cleanse(packet.data(),packet.size()); }
+    } secret_key;
+    {
+        RNP_FFI_STRUCT(tmp_ffi);
+        FFI_CREATE(tmp_ffi);
+
+        RNP_OUTPUT_STRUCT(protected_output);
+        RNP_OUTPUT_STRUCT(clear_output);
+        RNP_INPUT_STRUCT(protected_input);
+        RNP_KEY_HANDLE_STRUCT(tmp_key);
+        Bytes protected_key;
+
+        if(   rnp_output_to_memory(&protected_output,0) != RNP_SUCCESS
+           || rnp_key_export(key,protected_output,RNP_KEY_EXPORT_SECRET) != RNP_SUCCESS
+           || !outputBytes(protected_output,protected_key)
+           || rnp_input_from_memory(&protected_input,protected_key.data(),protected_key.size(),false) != RNP_SUCCESS
+           || rnp_import_keys(tmp_ffi,protected_input,RNP_LOAD_SAVE_SECRET_KEYS,nullptr) != RNP_SUCCESS
+           || rnp_locate_key(tmp_ffi,RNP_IDENTIFIER_KEYID,id.toStdString().c_str(),&tmp_key) != RNP_SUCCESS || !tmp_key)
+        {
+            error_string = "Cannot copy the secret key.";
+            return false;
+        }
+        if(rnp_key_unprotect(tmp_key,passphrase.c_str()) != RNP_SUCCESS)
+        {
+            error_string = "Wrong password.";
+            return false;
+        }
+        if(   rnp_output_to_memory(&clear_output,0) != RNP_SUCCESS
+           || rnp_key_export(tmp_key,clear_output,RNP_KEY_EXPORT_SECRET) != RNP_SUCCESS
+           || !outputBytes(clear_output,secret_key.packet))
+        {
+            error_string = "Cannot read the secret key.";
+            return false;
+        }
+        uint8_t *buf = nullptr;                     // librnp's own copy of the key in clear
+        size_t len = 0;
+        if(rnp_output_memory_get_buf(clear_output,&buf,&len,false) == RNP_SUCCESS && buf)
+            OPENSSL_cleanse(buf,len);
+    }
+    {
+        PgpPacket sk;
+        const uint8_t *q = secret_key.packet.data();
+        BIGNUM *n = nullptr,*e = nullptr,*d = nullptr;
+
+        bool ok = secret_key.rsa && readPacket(q,q + secret_key.packet.size(),sk) && sk.tag == 5 && sk.length > 6
+               && sk.body[0] == 4 && sk.body[5] == 1;
+        const uint8_t *b = sk.body + 6,*end = sk.body + sk.length;
+
+        ok = ok && readMpi(b,end,n) && readMpi(b,end,e) && b < end && *b++ == 0 && readMpi(b,end,d);
+
+        if(!ok || !RSA_set0_key(secret_key.rsa,n,e,d))
+        {
+            BN_free(n); BN_free(e); BN_clear_free(d);
+            error_string = "The secret key has a form that is not handled.";
+            return false;
+        }
+    }
+
+    // 3 - the same signature without the issuer fingerprint
+
+    Bytes sig{4,old_sig.body[1],1,8};               // version 4, the same type, RSA, SHA256
+    put16(sig,hashed.size());
+    put(sig,hashed);
+
+    Bytes for_hash;
+    for_hash.push_back(0x99); put16(for_hash,key_packet.length);
+    for_hash.insert(for_hash.end(),key_packet.body,key_packet.body + key_packet.length);
+    for_hash.push_back(0xb4); put32(for_hash,uid_packet.length);
+    for_hash.insert(for_hash.end(),uid_packet.body,uid_packet.body + uid_packet.length);
+    put(for_hash,sig);
+    for_hash.push_back(4); for_hash.push_back(0xff); put32(for_hash,sig.size());
+
+    uint8_t digest[SHA256_DIGEST_LENGTH];
+    SHA256(for_hash.data(),for_hash.size(),digest);
+
+    Bytes signature(RSA_size(secret_key.rsa));
+    unsigned int signature_length = 0;
+
+    if(!RSA_sign(NID_sha256,digest,sizeof(digest),signature.data(),&signature_length,secret_key.rsa))
+    {
+        error_string = "Cannot sign the key.";
+        return false;
+    }
+    size_t zeros = 0;
+    while(zeros < signature_length && signature[zeros] == 0)
+        ++zeros;
+
+    uint8_t fingerprint[SHA_DIGEST_LENGTH];         // of the key: its last 8 bytes are the key id
+    {
+        Bytes k;
+        k.push_back(0x99); put16(k,key_packet.length);
+        k.insert(k.end(),key_packet.body,key_packet.body + key_packet.length);
+        SHA1(k.data(),k.size(),fingerprint);
+    }
+    Bytes unhashed;
+    putLength(unhashed,9); unhashed.push_back(ISSUER_KEY_ID);
+    unhashed.insert(unhashed.end(),fingerprint + SHA_DIGEST_LENGTH - 8,fingerprint + SHA_DIGEST_LENGTH);
+
+    put16(sig,unhashed.size());
+    put(sig,unhashed);
+    sig.push_back(digest[0]); sig.push_back(digest[1]);
+    {
+        BIGNUM *s = BN_bin2bn(signature.data() + zeros,signature_length - zeros,nullptr);
+        put16(sig,s ? BN_num_bits(s) : 0);
+        BN_free(s);
+    }
+    sig.insert(sig.end(),signature.begin() + zeros,signature.begin() + signature_length);
+
+    const Bytes head(key_packet.start,uid_packet.body + uid_packet.length);    // key and user id packets
+
+    Bytes block(head),rollback(head);
+    putPacket(block,2,sig);
+    put(rollback,old_packet);
+
+    // 4 - the new key is checked in a keyring of its own before the profile's key is touched
+
+    {
+        RNP_FFI_STRUCT(check_ffi);
+        FFI_CREATE(check_ffi);
+        RNP_INPUT_STRUCT(input);
+        RNP_KEY_HANDLE_STRUCT(check_key);
+        bool valid = false;
+
+        if(   rnp_input_from_memory(&input,block.data(),block.size(),false) != RNP_SUCCESS
+           || rnp_import_keys(check_ffi,input,RNP_LOAD_SAVE_PUBLIC_KEYS,nullptr) != RNP_SUCCESS
+           || rnp_locate_key(check_ffi,RNP_IDENTIFIER_KEYID,id.toStdString().c_str(),&check_key) != RNP_SUCCESS || !check_key
+           || rnp_key_is_valid(check_key,&valid) != RNP_SUCCESS || !valid)
+        {
+            error_string = "The new signature of the key is not valid. Nothing was changed.";
+            return false;
+        }
+    }
+
+    // 5 - copies: both keyring files, and the signature the key had (kept when one is already there: it is the
+    //     original one)
+
+    const std::string original = originalSelfSignaturePath(id);
+
+    if(   !RsDirUtil::copyFile(_pubring_path,_pubring_path + ".before-0.6.7-option")
+       || !RsDirUtil::copyFile(_secring_path,_secring_path + ".before-0.6.7-option"))
+    {
+        error_string = "Cannot copy the keyring files. Nothing was changed.";
+        return false;
+    }
+    if(!RsDirUtil::fileExists(original))
+    {
+        FILE *f = RsDirUtil::rs_fopen(original.c_str(),"wb");
+        const bool written = f && fwrite(old_packet.data(),1,old_packet.size(),f) == old_packet.size();
+        if(f)
+            fclose(f);
+        if(!written)
+        {
+            remove(original.c_str());
+            error_string = "Cannot keep the present signature of the key. Nothing was changed.";
+            return false;
+        }
+    }
+
+    // 6 - the profile's key
+
+    return locked_replaceSelfSignature(id,block,false,rollback,error_string);
+}
+
+bool RNPPGPHandler::restoreKeySelfSignature(const RsPgpId& id,std::string& error_string)
+{
+    RS_STACK_MUTEX(pgphandlerMtx);                  // lock access to PGP memory structures.
+    RsStackFileLock flck(_pgp_lock_filename);       // lock access to PGP directory.
+
+    const std::string original = originalSelfSignaturePath(id);
+
+    Bytes old_packet;
+    {
+        FILE *f = RsDirUtil::rs_fopen(original.c_str(),"rb");
+        if(!f)
+        {
+            error_string = "No original signature was kept for this key.";
+            return false;
+        }
+        uint8_t buf[4096];
+        size_t n;
+        while((n = fread(buf,1,sizeof(buf),f)) > 0 && old_packet.size() < 65536)
+            old_packet.insert(old_packet.end(),buf,buf + n);
+        fclose(f);
+    }
+
+    RNP_KEY_HANDLE_STRUCT(key);
+    Bytes present_packet,exported;
+    PgpPacket key_packet,uid_packet;
+
+    if(rnp_locate_key(mRnpFfi,RNP_IDENTIFIER_KEYID,id.toStdString().c_str(),&key) != RNP_SUCCESS || !key
+            || !onlySelfSignature(key,present_packet,nullptr,error_string)
+            || !keyAndUserIdPackets(key,exported,key_packet,uid_packet))
+    {
+        if(error_string.empty())
+            error_string = "Cannot read the key.";
+        return false;
+    }
+    const Bytes head(key_packet.start,uid_packet.body + uid_packet.length);
+
+    Bytes block(head),rollback(head);
+    put(block,old_packet);
+    put(rollback,present_packet);
+
+    if(!locked_replaceSelfSignature(id,block,true,rollback,error_string))
+        return false;
+
+    remove(original.c_str());
+    return true;
 }
 
 bool RNPPGPHandler::getKeyFingerprint(const RsPgpId& id, RsPgpFingerprint& fp) const
