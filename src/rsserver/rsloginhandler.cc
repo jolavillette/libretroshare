@@ -1072,6 +1072,20 @@ bool RsLoginHandler::enableAutoLogin(const RsPeerId& ssl_id,const std::string& s
 	const char *userid = idtemp.c_str();
 	UInt32 uidLength = strlen(userid);
 
+	// The Keychain lets the program that made an item read it, and asks the
+	// user, twice, when another build of this program does. The item is
+	// therefore made again at each store: it belongs to the build that logged
+	// in last, which then reads it without a question. The password is not
+	// asked for here, so that this lookup needs no authorisation.
+	SecKeychainItemRef previousItem = NULL;
+
+	if(SecKeychainFindGenericPassword(NULL, 10, "Retroshare", uidLength, userid, NULL, NULL, &previousItem) == errSecSuccess && previousItem)
+	{
+		OSStatus deleteStatus = SecKeychainItemDelete(previousItem);
+		std::cerr << "RsStoreAutoLogin() SecKeychainItemDelete of the previous item returned: " << deleteStatus << std::endl;
+	}
+	if(previousItem) CFRelease(previousItem);
+
 	OSStatus status = SecKeychainAddGenericPassword (
 			NULL,            // default keychain
 			10,              // length of service name
