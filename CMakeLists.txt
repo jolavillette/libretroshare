@@ -122,6 +122,15 @@ option(
 	ON )
 
 option(
+	RS_EFS
+	"Friend server client: a Tor node asks a friend server for its first friends"
+	OFF )
+
+set(
+	RS_EFS_SERVER "" CACHE STRING
+	"Friend server built in, <onion address>:<port>: used until the user sets another, on by default" )
+
+option(
 	RS_DH_PRIME_INIT_CHECK
 	"Check Diffie Hellman prime at each startup. This is not necessary and on \
 	all Android mobile phones tested this take at least one minute at startup \
@@ -622,6 +631,20 @@ if(RS_BRODCAST_DISCOVERY)
 	)
 	target_compile_definitions(${PROJECT_NAME} PUBLIC RS_BROADCAST_DISCOVERY)
 endif(RS_BRODCAST_DISCOVERY)
+
+################################################################################
+### Friend server client
+
+if(RS_EFS)
+	target_compile_definitions(${PROJECT_NAME} PUBLIC RS_EMBEDED_FRIEND_SERVER)
+
+	# On the one file that reads it: changing the server does not rebuild the whole lib.
+	if(RS_EFS_SERVER)
+		set_source_files_properties(
+			src/friend_server/fsmanager.cc PROPERTIES
+			COMPILE_DEFINITIONS "RS_EFS_DEFAULT_SERVER=\"${RS_EFS_SERVER}\"" )
+	endif()
+endif(RS_EFS)
 
 ################################################################################
 ### cpptrace
