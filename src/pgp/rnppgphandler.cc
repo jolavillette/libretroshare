@@ -1805,9 +1805,8 @@ bool RNPPGPHandler::encryptTextToFile(const RsPgpId& key_id,const std::string& t
 
 bool RNPPGPHandler::encryptDataBin(const RsPgpId& key_id,const void *data, const uint32_t len, unsigned char *encrypted_data, unsigned int *encrypted_data_len)
 {
-	RsStackMutex mtx(pgphandlerMtx) ;				// lock access to PGP memory structures.
-
-    locked_timeStampKey(key_id);
+    // No lock here: encryptData() takes pgphandlerMtx and stamps the key itself. pgphandlerMtx is not
+    // recursive, so taking it here too blocked the thread for good (like encryptTextToFile()).
 
     try
     {
