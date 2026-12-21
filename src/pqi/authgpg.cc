@@ -136,6 +136,12 @@ void AuthPGP::exit()
 	if(_instance)
 	{
 		_instance->fullstop();
+
+		// The thread writes the keyring and the trust database only every 10 s:
+		// write what changed since its last pass (a friend's key received just
+		// before the quit), now that it no longer runs.
+		_instance->mPgpHandler->syncDatabase();
+
 		delete _instance;
 		_instance = nullptr;
 	}
