@@ -10,6 +10,11 @@ RsFriendServer *rsFriendServer = nullptr;
 
 static const rstime_t MIN_DELAY_BETWEEN_FS_REQUESTS =   30;
 static const rstime_t MAX_DELAY_BETWEEN_FS_REQUESTS = 3600;
+
+// When the server has no new peer to hand, the delay doubles up to this. It stays below the time after
+// which the server forgets an idle client (600 s): a node that stops asking is no longer introduced to
+// newcomers.
+static const rstime_t MAX_DELAY_WHEN_NOTHING_NEW    =  480;
 static const uint32_t DEFAULT_FRIENDS_TO_REQUEST    =   10;
 
 static const uint16_t    DEFAULT_FRIEND_SERVER_PORT = 9878;
@@ -33,6 +38,7 @@ static const std::string DEFAULT_FRIEND_SERVER;
 FriendServerManager::FriendServerManager() : fsMgrMtx("FriendServerManager")
 {
     mLastFriendReqestCampain = 0;
+    mEmptyAnswers = 0;
     mFriendsToRequest = DEFAULT_FRIENDS_TO_REQUEST;
     mServerPort = DEFAULT_FRIEND_SERVER_PORT;
     mAutoAddFriends = true;
@@ -235,6 +241,10 @@ void FriendServerManager::threadTick()
     double s = (friends_to_request - friends.size())/(double)friends_to_request;
     rstime_t delay_for_request = MIN_DELAY_BETWEEN_FS_REQUESTS + (int)floor(exp(-1*s + log(MAX_DELAY_BETWEEN_FS_REQUESTS)*(1.0-s)));
 
+    // A small network: every node with few friends asked every 30 s forever, though the server had nobody new.
+    rstime_t backoff = MIN_DELAY_BETWEEN_FS_REQUESTS << std::min(mEmptyAnswers,4u);
+    delay_for_request = std::max(delay_for_request,std::min(backoff,MAX_DELAY_WHEN_NOTHING_NEW));
+
     rstime_t now = time(nullptr);
 
     if(mLastFriendReqestCampain + delay_for_request >= now)
@@ -298,6 +308,7 @@ void FriendServerManager::threadTick()
     rsPeers->getFriendList(lst);
     std::set<RsPeerId> friend_locations_set(lst.begin(),lst.end());
     bool changed = false;
+    bool new_peer = false;
 
     for(const auto& invite:friend_certificates)
     {
@@ -327,12 +338,15 @@ void FriendServerManager::threadTick()
         }
 
         changed = true;
+        new_peer = true;
 
         RsDbg() << "    New -- Distant status: " << static_cast<int>(invite.second.second) << " " << det.gpg_id << " " << det.id << " " << det.dyndns;
 
         if(auto_add_friends)
             rsPeers->addSslOnlyFriend(det.id,det.gpg_id,det);
     }
+
+    mEmptyAnswers = new_peer? 0 : mEmptyAnswers+1;
 
     if(changed)
     {
