@@ -1367,6 +1367,17 @@ bool    p3MsgService::MessageDelete(const std::string& mid)
 
             goto end_deleteMessage;
         }
+        mit = mDraftMessages.find(msgId);
+
+        if (mit != mDraftMessages.end())
+        {
+            changed = true;
+            delete mit->second;
+            mDraftMessages.erase(mit);
+            pEvent->mChangedMsgIds.insert(mid);
+
+            goto end_deleteMessage;
+        }
 
         for(auto& m:msgOutgoing)
         {
@@ -1798,8 +1809,10 @@ bool p3MsgService::MessageToDraft(MessageInfo& info, const std::string& msgParen
 
     msg->parentId = strtoul(msgParentId.c_str(), NULL, 10);
 
+    // A draft saved again comes with its id in info.msgId: it replaces the stored draft and keeps that id (and its
+    // tags). Otherwise the draft takes a new id, asked for first since getNewUniqueMsgId() takes the mutex.
+    uint32_t savedMsgId = strtoul(info.msgId.c_str(), NULL, 10);
     uint32_t msgId = getNewUniqueMsgId(); /* grabs Mtx as well */
-    msg->msg.msgId = msgId;
 
     {
         RsStackMutex stack(mMsgMtx); /********** STACK LOCKED MTX ******/
@@ -1809,9 +1822,16 @@ bool p3MsgService::MessageToDraft(MessageInfo& info, const std::string& msgParen
 
         /* STORE MsgID */
 
-        if(mDraftMessages.find(msgId) != mDraftMessages.end())
-            delete mDraftMessages[msgId];
+        auto mit = mDraftMessages.find(savedMsgId);
 
+        if(mit != mDraftMessages.end())
+        {
+            msgId = savedMsgId;
+            msg->tagIds = mit->second->tagIds;
+            delete mit->second;
+        }
+
+        msg->msg.msgId = msgId;
         mDraftMessages[msgId] = msg;
 
         // return new message id
