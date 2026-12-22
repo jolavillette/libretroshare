@@ -67,6 +67,7 @@ uint32_t msecs_of_day()
 //static const uint32_t RS_DISTANT_CHAT_DH_STATUS_KEY_AVAILABLE = 0x0002 ;
 
 static const uint32_t DISTANT_CHAT_GXS_TUNNEL_SERVICE_ID = 0xa0001 ;
+static const rstime_t DISTANT_CHAT_CLIENT_SIDE_REFUSAL_PERIOD = 60 ;
 
 DistantChatService::DistantChatService() :
     // default: accept everyone
@@ -189,8 +190,16 @@ void DistantChatService::handleRecvChatStatusItem(RsChatStatusItem *cs)
 
 bool DistantChatService::acceptDataFromPeer(const RsGxsId& gxs_id,const RsGxsTunnelId& tunnel_id,bool am_I_client_side)
 {
-    if(am_I_client_side)	// always accept distant chat when we're the client side.
-        return true ;
+    // A chat this node started is always accepted: the peer answers in it.
+    // Every other chat gets the permission check, whichever side opened the
+    // tunnel: the tunnel of two identities is shared by both directions and by
+    // other services, so its direction says nothing about who started the chat.
+    {
+        RS_STACK_MUTEX(mDistantChatMtx) ;
+
+        if(mStartedChats.find(DistantChatPeerId(tunnel_id)) != mStartedChats.end())
+            return true ;
+    }
     
     bool res = true ;
 
@@ -208,6 +217,26 @@ bool DistantChatService::acceptDataFromPeer(const RsGxsId& gxs_id,const RsGxsTun
     
     if(!res)
     {
+        // On a tunnel this node opened, the refused data may be the peer's own
+        // refusal, when neither side started the chat: answering every refusal
+        // with another one would never end. From that side a refusal goes out
+        // at most once a minute per tunnel.
+        if(am_I_client_side)
+        {
+            RS_STACK_MUTEX(mDistantChatMtx) ;
+
+            rstime_t now = time(NULL) ;
+
+            for(auto it(mClientSideRefusals.begin());it!=mClientSideRefusals.end();)
+                if(it->second + DISTANT_CHAT_CLIENT_SIDE_REFUSAL_PERIOD <= now)
+                    it = mClientSideRefusals.erase(it) ;
+                else
+                    ++it ;
+
+            if(!mClientSideRefusals.insert(std::make_pair(DistantChatPeerId(tunnel_id),now)).second)
+                return false ;
+        }
+
 #ifdef DEBUG_DISTANT_CHAT    
 	    DISTANT_CHAT_DEBUG() << "(II) refusing distant chat from peer " << gxs_id << ". Sending a notification back to tunnel " << tunnel_id << std::endl;
 #endif
@@ -356,6 +385,9 @@ void DistantChatService::markDistantChatAsClosed(const DistantChatPeerId& dcpid)
     
     if(it != mDistantChatContacts.end())
         mDistantChatContacts.erase(it) ;
+
+    // The peer closed it: a new chat from the peer is checked again.
+    mStartedChats.erase(dcpid) ;
 }
 
 bool DistantChatService::initiateDistantChatConnexion(
@@ -366,6 +398,12 @@ bool DistantChatService::initiateDistantChatConnexion(
 
     if(!mGxsTunnels->requestSecuredTunnel(to_gxs_id,from_gxs_id,tunnel_id,DISTANT_CHAT_GXS_TUNNEL_SERVICE_ID,error_code))
 	    return false ;
+
+    // The peer's answers in this chat are accepted whatever the permissions.
+    {
+        RS_STACK_MUTEX(mDistantChatMtx) ;
+        mStartedChats.insert(DistantChatPeerId(tunnel_id)) ;
+    }
 
     dcpid = DistantChatPeerId(tunnel_id) ;
 
@@ -462,6 +500,9 @@ bool DistantChatService::closeDistantChatConnexion(const DistantChatPeerId &tunn
             mDistantChatContacts.erase(it) ;
             contact_removed = true ;
         }
+
+        // A new chat from the peer is checked again.
+        mStartedChats.erase(tunnel_id) ;
     }
 
     // The two can disagree in one direction only: p3GxsTunnelService prunes
