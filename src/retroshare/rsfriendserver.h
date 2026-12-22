@@ -100,8 +100,32 @@ public:
         PeerFriendshipLevel mOwnLevel ;
     };
 
+    /**
+     * @brief Switch the friend server client on (saved): it asks the server for friends until it has enough
+     * @jsonapi{development}
+     */
     virtual void startServer() =0;
+
+    /**
+     * @brief Switch the friend server client off (saved); the friends already received stay
+     * @jsonapi{development}
+     */
     virtual void stopServer() =0;
+
+    /**
+     * @brief Whether the client is on (started by the user, by default or again at startup)
+     * @jsonapi{development}
+     * @return true when on
+     */
+    virtual bool isEnabled() =0;
+
+    /**
+     * @brief Whether the client has the profile passphrase (typed at login, or given by
+     * setProfilePassphrase()); without it every answer of the server would ask the user for it
+     * @jsonapi{development}
+     * @return true when known
+     */
+    virtual bool hasProfilePassphrase() =0;
 
     // Testing system. Since the test can take some time (contacting the proxy, setting the connection,
     // getting some ack from the server). The whole test is synchronous and might be blocking for a while.
@@ -109,10 +133,33 @@ public:
     //
     virtual bool checkServerAddress(const std::string& addr,uint16_t port, uint32_t timeout_ms) =0;
 
-    virtual void setServerAddress(const std::string&,uint16_t) =0;
-    virtual void setFriendsToRequest(uint32_t) =0;
+    /**
+     * @brief Set the friend server to ask (saved)
+     * @jsonapi{development}
+     * @param[in] addr onion address of the server, 56 characters + ".onion"
+     * @param[in] port port of the server
+     */
+    virtual void setServerAddress(const std::string& addr,uint16_t port) =0;
 
+    /**
+     * @brief Set how many friends the client wants; it stops asking once it has them (saved)
+     * @jsonapi{development}
+     * @param[in] n number of friends
+     */
+    virtual void setFriendsToRequest(uint32_t n) =0;
+
+    /**
+     * @brief Whether the peers received from the server are made friends without asking
+     * @jsonapi{development}
+     * @return true when automatic
+     */
     virtual bool autoAddFriends() const =0;
+
+    /**
+     * @brief Make the peers received from the server friends without asking, or not (saved)
+     * @jsonapi{development}
+     * @param[in] b true for automatic
+     */
     virtual void setAutoAddFriends(bool b) =0;
     /*!
      * \brief setProfilePassphrase
@@ -122,8 +169,25 @@ public:
      */
     virtual void setProfilePassphrase(const std::string& passphrase) =0;
 
+    /**
+     * @brief Number of friends the client wants
+     * @jsonapi{development}
+     * @return number of friends
+     */
     virtual uint32_t friendsToRequest() =0;
+
+    /**
+     * @brief Port of the friend server
+     * @jsonapi{development}
+     * @return port
+     */
     virtual uint16_t friendsServerPort() =0;
+
+    /**
+     * @brief Onion address of the friend server
+     * @jsonapi{development}
+     * @return onion address, empty when none
+     */
     virtual std::string friendsServerAddress() =0;
 
     /*!
@@ -135,4 +199,9 @@ public:
     virtual std::map<RsPeerId,RsFsPeerInfo> getPeersInfo() =0 ;
 };
 
+/**
+ * Pointer to the friend server client, null when the build has no friend server client (RS_EFS off) or the
+ * profile is not an automatic Tor one
+ * @jsonapi{development}
+ */
 extern RsFriendServer *rsFriendServer;
