@@ -34,9 +34,11 @@ mark_as_advanced(FETCH_udp-discovery-cpp_GIT_TAG)
 if(NOT FETCH_udp-discovery-cpp_GIT_TAG)
 	# A commit, not a branch: everybody builds the same sources, and git does
 	# not go back to the network once they are there.
-	# RetroShare's udp-discovery-cpp submodule.
+	# Same commit as the supportlibs/udp-discovery-cpp submodule of combo, on our
+	# fork: peers on the local network only find each other with the same
+	# protocol.
 	set(FETCH_udp-discovery-cpp_GIT_TAG
-		f3a3103a6c52e5707629e8d0a7e279a7758fe845
+		437786ad13b98be829505afd5a679ebca8c032ae
 	)
 endif()
 
@@ -44,7 +46,7 @@ set(BUILD_TEST FALSE)
 
 include(FetchContent)
 FetchContent_Declare(udp-discovery-cpp
-	GIT_REPOSITORY "https://github.com/truvorskameikin/udp-discovery-cpp.git"
+	GIT_REPOSITORY "https://github.com/jolavillette/udp-discovery-cpp.git"
 	GIT_TAG ${FETCH_udp-discovery-cpp_GIT_TAG}
 	GIT_PROGRESS TRUE
 )
