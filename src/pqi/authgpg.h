@@ -209,6 +209,11 @@ public:
         static bool AllowConnection(const RsPgpId &gpg_id, bool accept);
 
         static bool SignCertificateLevel0(const RsPgpId &id);
+
+        /* Our own key and RetroShare 0.6.7.x, see RsPeers::profileKeyOldVersionsState() */
+        static uint32_t ownKeyOldVersionsState();
+        static bool makeOwnKeyReadableByOldVersions(const std::string& passphrase,std::string& error_string);
+        static bool restoreOwnKeySelfSignature(std::string& error_string);
         static bool RevokeCertificate(const RsPgpId &id);  /* Particularly hard - leave for later */
 
         static bool TrustCertificate(const RsPgpId& id,  int trustlvl); //trustlvl is 2 for none, 3 for marginal and 4 for full trust
