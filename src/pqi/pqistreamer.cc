@@ -1415,6 +1415,9 @@ void    pqistreamer::inReadBytes(uint32_t inb)
 	}
 #endif
 
+	// Called by handleincoming(), which does not hold mStreamerMtx; the totals
+	// are read under it (getRates(), getTotals()).
+	RsStackMutex stack(mStreamerMtx); /**** LOCKED MUTEX ****/
 	mTotalRead += inb;
 	mCurrRead += inb;
 	mAvgReadCount += inb;
@@ -1547,6 +1550,13 @@ void pqistreamer::getRates(RsBwRates &rates)
 		/* Debus message */ 
 		//RsDbg() << "OUTQUEUEBYTES [Streamer] Peer: " << PeerId() << " | Bytes: " << rates.mQueueOutBytes;
 	}
+}
+
+void pqistreamer::getTotals(uint64_t& in, uint64_t& out)
+{
+	RsStackMutex stack(mStreamerMtx); /**** LOCKED MUTEX ****/
+	in = mTotalRead;
+	out = mTotalSent;
 }
 
 // this method is overloaded by pqiqosstreamer
