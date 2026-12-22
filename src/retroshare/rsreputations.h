@@ -242,4 +242,14 @@ public:
 	RS_DEPRECATED
 	virtual RsReputationLevel overallReputationLevel(
 	        const RsGxsId& id, uint32_t* identity_flags ) = 0;
+
+	/**
+	 * @brief Give the automatic positive opinion of a contact. The own opinion
+	 *	becomes positive only when the automatic positive opinion for contacts
+	 *	is enabled and no own opinion was ever set for this identity: an
+	 *	opinion the user chose, neutral included, stays.
+	 * @param[in] id Id of the identity
+	 * @return true if the own opinion was set to positive, false otherwise
+	 */
+	virtual bool applyAutoPositiveOpinion(const RsGxsId& id) = 0;
 };
