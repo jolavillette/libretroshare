@@ -289,6 +289,11 @@ uint32_t ftTransferModule::getDataRate(const RsPeerId& peerId)
   else
     return (uint32_t) (mit->second).actualRate;
 }
+void ftTransferModule::setPaused(bool paused)
+{
+	RsStackMutex stack(tfMtx); /******* STACK LOCKED ******/
+	mPaused = paused;
+}
 void ftTransferModule::resetActvTimeStamp()
 {
 	RsStackMutex stack(tfMtx); /******* STACK LOCKED ******/
@@ -327,6 +332,16 @@ bool ftTransferModule::recvFileData(const RsPeerId& peerId, uint64_t offset, uin
 		std::cerr << " peer not found in sources";
 		std::cerr << std::endl;
 #endif
+		return false;
+	}
+
+	if (mPaused)
+	{
+		// Data asked before the pause: it is not written, and its slice is asked again once the download is
+		// resumed. It still counts for the source's activity and rate.
+		locked_recvPeerData(mit->second, offset, chunk_size, data);
+		mFileCreator->askSliceAgain(offset);
+		free(data) ;
 		return false;
 	}
 	ok = locked_recvPeerData(mit->second, offset, chunk_size, data);
