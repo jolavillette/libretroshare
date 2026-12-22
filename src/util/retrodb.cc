@@ -26,6 +26,7 @@
 #include <memory>
 #include <cstdint>
 #include <cerrno>
+#include <chrono>
 
 #include "util/rstime.h"
 #include "util/retrodb.h"
@@ -34,6 +35,40 @@
 #include "util/rsdir.h"
 
 //#define RETRODB_DEBUG
+
+namespace {
+/* The steps of a database opening, logged when it takes 500 ms or more
+ * (SQLCipher derives the key, cipher_migrate checks the file through a
+ * connection of its own). */
+struct OpenTimer
+{
+	explicit OpenTimer(const std::string& path) :
+	    mPath(path), mStart(std::chrono::steady_clock::now()), mLast(mStart) {}
+
+	void lap(const char* name)
+	{
+		const auto now = std::chrono::steady_clock::now();
+		mSteps += std::string(mSteps.empty() ? "" : ", ") + name + " " +
+		        std::to_string( std::chrono::duration_cast<
+		                        std::chrono::milliseconds>(now - mLast).count() )
+		        + " ms";
+		mLast = now;
+	}
+
+	~OpenTimer()
+	{
+		const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+		            std::chrono::steady_clock::now() - mStart ).count();
+		if(ms >= 500)
+			RsInfo() << "RetroDb: " << mPath << " opened in " << ms << " ms ("
+			         << mSteps << ")";
+	}
+
+	std::string mPath;
+	std::chrono::steady_clock::time_point mStart, mLast;
+	std::string mSteps;
+};
+}
 
 const int RetroDb::OPEN_READONLY = SQLITE_OPEN_READONLY;
 const int RetroDb::OPEN_READWRITE = SQLITE_OPEN_READWRITE;
@@ -46,9 +81,11 @@ const int RetroDb::OPEN_READWRITE_CREATE = SQLITE_OPEN_READWRITE | SQLITE_OPEN_C
 RetroDb::RetroDb(const std::string& dbPath, int flags, const std::string& key):
     mDb(nullptr), mKey(key),mDbNeedsCleaning(false),mPath(dbPath)
 {
+	OpenTimer timer(dbPath);
 	bool alreadyExists = RsDirUtil::fileExists(dbPath);
 
 	int rc = sqlite3_open_v2(dbPath.c_str(), &mDb, flags, nullptr);
+	timer.lap("sqlite3_open_v2");
 	if(rc)
 	{
 		RsErr() << __PRETTY_FUNCTION__ << " Can't open database, Error: "
@@ -74,6 +111,7 @@ RetroDb::RetroDb(const std::string& dbPath, int flags, const std::string& key):
 
 		rc = sqlite3_exec( mDb, "PRAGMA schema_version;",
 		                   nullptr, nullptr, nullptr );
+		timer.lap("plain read test");
 		if( rc == SQLITE_OK )
 		{
 #ifndef NO_SQLCIPHER
@@ -102,6 +140,7 @@ RetroDb::RetroDb(const std::string& dbPath, int flags, const std::string& key):
 	if(!mKey.empty())
 	{
 		rc = sqlite3_key(mDb, mKey.c_str(), static_cast<int>(mKey.size()));
+		timer.lap("key");
 
 		if(rc)
 		{
@@ -112,19 +151,42 @@ RetroDb::RetroDb(const std::string& dbPath, int flags, const std::string& key):
 		}
 	}
 
-	char* err = nullptr;
-	rc = sqlite3_exec(mDb, "PRAGMA cipher_migrate;", nullptr, nullptr, &err);
-	if (rc != SQLITE_OK)
+	/* A file in the current SQLCipher format reads with the key at once,
+	 * with a single key derivation (PBKDF2, 200-400 ms). cipher_migrate
+	 * checks the file through a connection of its own, which derives the key
+	 * once more: it runs only when this first read fails, on a connection
+	 * opened again and keyed just before it. */
+	bool versionRead = sqlite3_exec(
+	            mDb, "PRAGMA user_version;",
+	            nullptr, nullptr, nullptr ) == SQLITE_OK;
+	timer.lap("user_version");
+
+	if(!versionRead)
 	{
-		RsErr() << __PRETTY_FUNCTION__ << " Error upgrading database, error "
-		        << "code: " << rc << " " << err << std::endl;
-		sqlite3_free(err);
+		closeDb();
+		rc = sqlite3_open_v2(dbPath.c_str(), &mDb, flags, nullptr);
+		if(!rc && !mKey.empty())
+			rc = sqlite3_key(mDb, mKey.c_str(), static_cast<int>(mKey.size()));
+
+		char* err = nullptr;
+		if(!rc)
+			rc = sqlite3_exec(mDb, "PRAGMA cipher_migrate;", nullptr, nullptr, &err);
+		timer.lap("cipher_migrate");
+		if (rc != SQLITE_OK)
+		{
+			RsErr() << __PRETTY_FUNCTION__ << " Error upgrading database, error "
+			        << "code: " << rc << " " << (err ? err : "") << std::endl;
+			sqlite3_free(err);
+		}
+
+		versionRead = !rc && sqlite3_exec(
+		            mDb, "PRAGMA user_version;",
+		            nullptr, nullptr, nullptr ) == SQLITE_OK;
+		timer.lap("user_version after cipher_migrate");
 	}
 
 	// Test DB for correct sqlcipher version
-	if(sqlite3_exec(
-	            mDb, "PRAGMA user_version;",
-	            nullptr, nullptr, nullptr ) != SQLITE_OK)
+	if(!versionRead)
 	{
 		RsWarn() << __PRETTY_FUNCTION__ << " Failed to open database: "
 		         << dbPath << std::endl;
