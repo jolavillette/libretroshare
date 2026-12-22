@@ -17,6 +17,9 @@ static const rstime_t MAX_DELAY_BETWEEN_FS_REQUESTS = 3600;
 static const rstime_t MAX_DELAY_WHEN_NOTHING_NEW    =  120;
 static const uint32_t DEFAULT_FRIENDS_TO_REQUEST    =   10;
 
+static const uint32_t FRIENDS_TO_REQUEST_EVERYBODY     = 1000;
+static const rstime_t DELAY_BETWEEN_REQUESTS_EVERYBODY =   10;
+
 static const uint16_t    DEFAULT_FRIEND_SERVER_PORT = 9878;
 
 // Configuration keys. A received peer is saved as "<ssl id> <level> <short invite>".
@@ -249,9 +252,13 @@ void FriendServerManager::threadTick()
     rstime_t backoff = MIN_DELAY_BETWEEN_FS_REQUESTS << std::min(mEmptyAnswers,4u);
     delay_for_request = std::max(delay_for_request,std::min(backoff,MAX_DELAY_WHEN_NOTHING_NEW));
 
+    // A node set to take everybody (a bridge): a newcomer waits until this node has accepted it.
+    if(friends_to_request >= FRIENDS_TO_REQUEST_EVERYBODY)
+        delay_for_request = DELAY_BETWEEN_REQUESTS_EVERYBODY;
+
     // A request that failed (a Tor circuit may take long to build) is tried again soon.
     if(mLastRequestFailed)
-        delay_for_request = MIN_DELAY_BETWEEN_FS_REQUESTS;
+        delay_for_request = std::min(delay_for_request,MIN_DELAY_BETWEEN_FS_REQUESTS);
 
     rstime_t now = time(nullptr);
 
@@ -351,7 +358,8 @@ void FriendServerManager::threadTick()
 
         RsDbg() << "    New -- Distant status: " << static_cast<int>(invite.second.second) << " " << det.gpg_id << " " << det.id << " " << det.dyndns;
 
-        if(auto_add_friends)
+        // Received before and no longer a friend: the user removed it.
+        if(auto_add_friends && received_peers.find(det.id) == received_peers.end())
             rsPeers->addSslOnlyFriend(det.id,det.gpg_id,det);
     }
 
@@ -359,7 +367,8 @@ void FriendServerManager::threadTick()
 
     if(changed)
     {
-        IndicateConfigChanged();
+        // A new peer is saved at once, as the friend list is: lost in a crash, a friend that the user removed would come back.
+        IndicateConfigChanged(new_peer? RsConfigMgr::CheckPriority::SAVE_NOW : RsConfigMgr::CheckPriority::SAVE_WHEN_CLOSING);
 
         auto ev = std::make_shared<RsFriendServerEvent>();
         ev->mFriendServerEventType = RsFriendServerEventCode::PEER_INFO_CHANGED;
