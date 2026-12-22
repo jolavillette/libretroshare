@@ -3907,6 +3907,8 @@ bool p3IdService::pgphash_handlerequest(uint32_t token)
         RsGenExchange::getTokenService()->requestGroupInfo(token, ansType, opts,groups_to_process);
         GxsTokenQueue::queueRequest(token, GXSIDREQ_LOAD_PGPIDDATA);
     }
+    else
+        CacheArbitrationDone(BG_PGPHASH);	// nothing to check: the next run must be able to start
 
     return true;
 }
@@ -3921,6 +3923,12 @@ bool p3IdService::pgphash_load_group_data(uint32_t token)
     // Add the loaded groups into the list of groups to process
 
     getGroupData(token, groups);
+
+    if(groups.empty())
+    {
+        CacheArbitrationDone(BG_PGPHASH);	// nothing to check: the next run must be able to start
+        return true;
+    }
 
     RsStackMutex stack(mIdMtx); /********** STACK LOCKED MTX ******/
     for(auto grp:groups)
@@ -3939,12 +3947,14 @@ bool p3IdService::pgphash_process()
     /* each time this is called - process one Id from mGroupsToProcess */
 	RsGxsIdGroup pg;
 	bool isDone = false;
+	bool isLast = false;
 	{
 		RsStackMutex stack(mIdMtx); /********** STACK LOCKED MTX ******/
 		if (!mGroupsToProcess.empty())
 		{
             pg = mGroupsToProcess.begin()->second;
             mGroupsToProcess.erase(mGroupsToProcess.begin());
+            isLast = mGroupsToProcess.empty();
 
 #ifdef DEBUG_IDS
 			std::cerr << "p3IdService::pgphash_process() Popped Group: " << pg.mMeta.mGroupId;
@@ -4021,6 +4031,12 @@ bool p3IdService::pgphash_process()
 
         cache_update_if_cached(RsGxsId(pg.mMeta.mGroupId), serviceString);
     }
+
+    // service_tick() calls this function only while groups are waiting, so the run ends with the last one: the next
+    // run (every PGPHASH_PERIOD) must be able to start and check the identities received meanwhile.
+    if(isLast)
+        CacheArbitrationDone(BG_PGPHASH);
+
     return true;
 }
 
