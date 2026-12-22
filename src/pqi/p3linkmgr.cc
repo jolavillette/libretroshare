@@ -1687,6 +1687,8 @@ bool p3LinkMgrIMPL::retryConnectThroughTor(const RsPeerId& id)
 		locked_ConnectAttempt_ProxyAddress(peer, RS_HIDDEN_TYPE_TOR, proxyAddr, dyndns, dynPort, false);
 
 	for (const pqiIpAddress& a : histAddrs.mExt.mAddrs) addAttempt(a.mAddr);
+	// An address that came with an invite is among the local ones, public or not.
+	for (const pqiIpAddress& a : histAddrs.mLocal.mAddrs) addAttempt(a.mAddr);
 
 	return locked_ConnectAttempt_Complete(peer);
 }
