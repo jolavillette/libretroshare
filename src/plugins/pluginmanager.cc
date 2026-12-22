@@ -202,23 +202,39 @@ void RsPluginManager::loadPlugins(const std::vector<std::string>& plugin_directo
 	saveConfiguration();
 }
 
+#include <chrono>
+#include "util/rsdebug.h"
+
 void RsPluginManager::stopPlugins(p3ServiceServer *pqih)
 {
 	std::cerr << "  Stopping plugins." << std::endl;
 
 	for (uint32_t i = 0; i < _plugins.size(); ++i)
 	{
+		std::string name = _plugins[i].file_name;
 		if (_plugins[i].plugin != NULL)
 		{
+			using sclock = std::chrono::steady_clock;
+			auto ms = [](sclock::time_point a, sclock::time_point b)
+			{ return std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count(); };
+			auto t0 = sclock::now();
+			name = _plugins[i].plugin->getPluginName();
 			p3Service *service = _plugins[i].plugin->p3_service();
 			if (service)
 			{
 				pqih->removeService(service);
 			}
+			auto t1 = sclock::now();
 
 			_plugins[i].plugin->stop();
+			auto t2 = sclock::now();
 			delete _plugins[i].plugin;
 			_plugins[i].plugin = NULL;
+			auto t3 = sclock::now();
+			RsInfo() << "shutdown: plugin " << name << " stopped in " << ms(t0, t3)
+			         << " ms (remove service " << ms(t0, t1)
+			         << " ms, stop() " << ms(t1, t2)
+			         << " ms, delete " << ms(t2, t3) << " ms)";
 		}
 		// Do not dlclose() the plugin: the process is exiting, and code or data of
 		// the plugin can still be referenced after this point. Qt events posted by
