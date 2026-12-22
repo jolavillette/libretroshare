@@ -111,6 +111,16 @@ private:
     bool locked_load() ;
     bool try_load_import_old_hash_cache();
 
+#ifdef __APPLE__
+    /* The scan of shared directories gives the names of files in Unicode NFC
+     * (see LocalDirectoryUpdater), the disk most often in NFD. A path asked
+     * that is not in mFiles may be there under another normalization: that
+     * entry is moved to the path asked, if both reach the same file, so that
+     * the file is not hashed again. */
+    std::map<std::string, HashStorageInfo>::iterator locked_findOtherNormalization(const std::string& path) ;
+    std::map<std::string, std::string> mNfcPaths ;	// NFC form of the paths of mFiles that are not in NFC -> path
+#endif
+
     bool readHashStorageInfo(const unsigned char *data,uint32_t total_size,uint32_t& offset,HashStorageInfo& info) const;
     bool writeHashStorageInfo(unsigned char *& data,uint32_t&  total_size,uint32_t& offset,const HashStorageInfo& info) const;
 
