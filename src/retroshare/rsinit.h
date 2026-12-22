@@ -622,4 +622,9 @@ public:
      */
 
     static bool cachePgpPassphrase(const std::string& passwd);
+
+private:
+	/// After a login of an automatic Tor node: its onion address, local address and Tor proxy, from
+	/// the running Tor. Not in the JSON API.
+	static void setOwnTorAddresses();
 };
