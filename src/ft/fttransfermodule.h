@@ -152,6 +152,9 @@ public:
   rstime_t lastActvTimeStamp() ;
   void resetActvTimeStamp() ;
 
+  // A paused download writes none of the data it receives: see recvFileData()
+  void setPaused(bool paused) ;
+
 private:
 
   bool locked_tickPeerTransfer(peerInfo &info);
@@ -188,6 +191,7 @@ private:
 
   HashThread *_hash_thread ;
   DwlSpeed mPriority ;	// transfer speed priority
+  bool mPaused = false ;	// the download is paused (ftController)
 };
 
 #endif  //FT_TRANSFER_MODULE_HEADER
