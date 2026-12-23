@@ -435,21 +435,22 @@ void p3GxsTunnelService::flush()
         #endif
        }
 
-        // clean old received data prints.
+    }
 
-        for(std::map<uint64_t,rstime_t>::iterator it2=it->second.received_data_prints.begin();it2!=it->second.received_data_prints.end();)
+    // clean old received data prints.
+
+    for(auto tit=mReceivedDataPrints.begin();tit!=mReceivedDataPrints.end();)
+    {
+        for(auto it2=tit->second.begin();it2!=tit->second.end();)
             if(now > it2->second + RS_GXS_TUNNEL_DATA_PRINT_STORAGE_DELAY)
-            {
-#ifdef DEBUG_GXS_TUNNEL_MANAGEMENT
-                RsDbg() << "(II) erasing old data print for message #" << it2->first << " in tunnel " << it->first ;
-#endif
-                std::map<uint64_t,rstime_t>::iterator tmp(it2) ;
-                ++tmp ;
-                it->second.received_data_prints.erase(it2) ;
-                it2 = tmp ;
-           }
+                it2 = tit->second.erase(it2) ;
+            else
+                ++it2 ;
+
+        if(tit->second.empty())
+            tit = mReceivedDataPrints.erase(tit) ;
         else
-            ++it2 ;
+            ++tit ;
     }
 }
 
@@ -644,12 +645,12 @@ void p3GxsTunnelService::handleRecvTunnelDataItem(const TurtleVirtualPeerId& vir
 
         pendingGxsTunnelItems.push_back(ackitem) ;	// we use the queue that does not need an ACK, in order to avoid an infinite loop ;-)
 
-        if(pinfo.received_data_prints.find(item->unique_item_counter) != pinfo.received_data_prints.end())
+        if(mReceivedDataPrints[tunnel_id].find(item->unique_item_counter) != mReceivedDataPrints[tunnel_id].end())
         {
             std::cerr << "(WW) received the same data item #" << std::hex << item->unique_item_counter << std::dec << " twice in last 20 mins. Tunnel id=" << tunnel_id << ". Probably a replay. Item will be dropped." << std::endl;
             return ;
         }
-        pinfo.received_data_prints[item->unique_item_counter] = time(NULL) ;
+        mReceivedDataPrints[tunnel_id][item->unique_item_counter] = time(NULL) ;
 
         from_gxs_id = pinfo.to_gxs_id;
     }

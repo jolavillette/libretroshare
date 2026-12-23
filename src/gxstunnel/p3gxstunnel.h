@@ -177,7 +177,6 @@ private:
         TurtleFileHash remote_hash ;                          // hash that is used remotely with turtle. Actually unused, except for debugging.
         std::set<uint32_t> local_services;                    // services for which the tunnel was requested locally
         std::set<uint32_t> remote_services;					  // services for which we're acting as server (meaning requested remotely)
-        std::map<uint64_t,rstime_t> received_data_prints ;    // list of recently received messages, to avoid duplicates. Kept for 20 mins at most.
         uint32_t total_sent ;                                 // total data sent to this peer
         uint32_t total_received ;                             // total data received by this peer
     };
@@ -219,6 +218,10 @@ private:
 
     // List of items to be sent asap. Used to store items that we cannot pass directly to
     // sendTurtleData(), because of Mutex protection.
+
+    // Numbers of the items received in the last minutes, to refuse copies. Kept apart from the tunnels: a tunnel is
+    // erased after 20 s of silence, and the peer may still resend an item whose ACK was lost.
+    std::map<RsGxsTunnelId,std::map<uint64_t,rstime_t> > mReceivedDataPrints ;
 
     std::map<uint64_t,GxsTunnelData> 		pendingGxsTunnelDataItems ;	// items that need provable transport and encryption
     std::list<RsGxsTunnelItem*> 		    pendingGxsTunnelItems ;		// items that do not need provable transport, yet need encryption
