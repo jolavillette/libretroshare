@@ -968,6 +968,21 @@ bool p3GxsTunnelService::handleEncryptedData(const uint8_t *data_bytes,uint32_t 
 
         if(it2 == _gxs_tunnel_contacts.end())
         {
+            // An encrypted packet on a virtual peer whose DH exchange is not done here: the peer has our key and
+            // finished its side, but its own key never reached us (lost, or overtaken at a relay by the tunnel result
+            // it travels on). The peer will not send it again, so restart our DH session: the peer re-keys when it
+            // gets the new key. Limited like rejectPacket(), which also leaves time to a key that is only late.
+            if(tunnel_id.isNull() && it->second.status == RS_GXS_TUNNEL_DH_STATUS_HALF_KEY_DONE)
+            {
+                if(time(NULL) >= it->second.last_dh_restart + RS_GXS_TUNNEL_DH_RESTART_MIN_DELAY)
+                {
+                    std::cerr << "(WW) GxsTunnel: encrypted packet on virtual peer " << virtual_peer_id
+                              << " before its DH exchange is done here: the peer's key was lost. Restarting the DH session." << std::endl;
+                    locked_restartDHSession(virtual_peer_id,it->second.own_gxs_id) ;
+                }
+                return false ;
+            }
+
             std::cerr << "(EE) no tunnel data for tunnel ID=" << tunnel_id << ". This is a bug." << std::endl;
             return false ;
         }
