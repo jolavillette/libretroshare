@@ -1551,6 +1551,8 @@ bool p3DistantRooms::getRoomInfo(const RsDistantRoomId& roomId, RsDistantRoomInf
 	info.mIsConductor = room->isConductor;
 	info.mOwnRole = s.roleOf(room->ownId);
 	info.mPolicy = s.policy();
+	// Until the room's log has come, its rules are the defaults: the routing is the one of the invitation.
+	if(!s.initialised()) info.mPolicy.mRouting = room->routing;
 	const bool mesh = isMesh(*room);
 	const std::vector<RsGxsId> peers = mRouter->peers(roomId);
 	info.mLinks = static_cast<uint32_t>(peers.size());
