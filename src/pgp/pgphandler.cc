@@ -744,7 +744,14 @@ bool PGPHandler::locked_syncPublicKeyring(std::string *deferred_keyring,bool *de
     if(-1 == stat64(_pubring_path.c_str(), &buf))
 #endif
     {
-        RsErr() << "PGPHandler::syncPublicKeyring(): can't stat file " << _pubring_path << ". Can't sync public keyring." ;
+        // No file (a new profile writes none before it gets a friend's key):
+        // it is written below from the keys in memory, if there are any.
+        if(!_public_keyring_map.empty())
+        {
+            if(!_pubring_changed)
+                RsInfo() << "PGPHandler::syncPublicKeyring(): no file " << _pubring_path << ". Writing it." ;
+            _pubring_changed = true ;
+        }
         buf.st_mtime = 0;
     }
     _probe_pubring_stat_ms = pgpSyncProbeMs(t_probe,std::chrono::steady_clock::now()) ;
