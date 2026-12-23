@@ -79,6 +79,7 @@ public:
 	void setServePhones(bool serve) override;
 	bool getServePhones() override;
 	void getPhones(std::vector<RsMobileLinkPhoneInfo>& phones) override;
+	void getKnownPhones(std::set<RsPeerId>& phones) override;
 
 	/// Home side: whether to pass a tunnel request on to friend peer. False
 	/// only for a phone, when the request is for none of its identities.
@@ -329,6 +330,11 @@ private:
 	/// Phone side: the friends that said they serve this phone, connected or
 	/// not. Saved.
 	std::set<RsPeerId> mKnownHomes;
+
+	/// Home side: the friends' nodes that said they are phones, saved with
+	/// the configuration. Shown to the user only, it changes nothing in what
+	/// this node does.
+	std::set<RsPeerId> mKnownPhones;
 
 	/// Phone side: when a known home that is not connected is dialed next,
 	/// and the delay that led there.
