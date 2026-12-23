@@ -731,6 +731,24 @@ void p3GxsTunnelService::handleRecvStatusItem(const TurtleVirtualPeerId &virtual
             break ;
 
         case RS_GXS_TUNNEL_STATUS_KEEP_ALIVE:
+        {
+            // Answer the keep alives that come through a VPID dug by the peer, so that the peer receives something on it
+            // while nobody writes. The answer reaches the side that dug the VPID, which does not answer it. When the
+            // client leaves, its keep alives stop, the answers too, and the tunnel dies.
+
+            auto vpid_it = _gxs_tunnel_virtual_peer_ids.find(virtual_peer_id);
+
+            if(vpid_it != _gxs_tunnel_virtual_peer_ids.end() && vpid_it->second.direction == RsTurtleGenericDataItem::DIRECTION_CLIENT)
+            {
+                RsGxsTunnelStatusItem answer ;
+
+                answer.status = RS_GXS_TUNNEL_STATUS_KEEP_ALIVE;
+                answer.service_id = 0;
+                answer.PeerId(virtual_peer_id) ;
+
+                locked_sendEncryptedVPIDData(virtual_peer_id,&answer) ;
+            }
+        }
 #ifdef DEBUG_GXS_TUNNEL_MANAGEMENT
             RsDbg() << "GxsTunnelService::handleRecvGxsTunnelStatusItem(): received keep alive packet for tunnel! peerId=" << cs->PeerId() << " tunnel=" << tunnel_id ;
 #endif
@@ -1620,11 +1638,6 @@ bool p3GxsTunnelService::locked_sendEncryptedVPIDData(const TurtleVirtualPeerId&
         gitem2->data_size  = data_size ;
 
         mTurtle->sendTurtleData(virtual_peer_id,gitem2) ;
-
-        // Only stamp outgoing data for client slide tunnels.
-
-        if(vpid_it2->second.direction == RsTurtleGenericDataItem::DIRECTION_SERVER)
-            vpid_it2->second.last_data_TS = time(nullptr);
 
         return true ;
     }
