@@ -850,6 +850,8 @@ std::error_condition RsGxsNetService::checkUpdatesFromPeers(
 
 #ifndef GXS_DISABLE_SYNC_MSGS
 
+    locked_askAgainForUnbannedAuthors();
+
     RsGxsGrpMetaTemporaryMap grpMeta;
 
     mDataStore->retrieveGxsGrpMetaData(grpMeta);
@@ -1295,6 +1297,24 @@ void RsGxsNetService::locked_resetClientTS(const RsGxsGroupId& grpId)
 
     for(ClientMsgMap::iterator it(mClientMsgUpdateMap.begin());it!=mClientMsgUpdateMap.end();++it)
         it->second.msgUpdateInfos.erase(grpId) ;
+}
+
+// A friend's message list that offered posts of an author we banned was taken as up to date without them, so these
+// posts are never offered again. Once the ban is lifted, every friend is asked again for the whole list of the group.
+
+void RsGxsNetService::locked_askAgainForUnbannedAuthors()
+{
+	for(auto it = mSkippedBannedAuthors.begin(); it != mSkippedBannedAuthors.end();)
+		if(mReputations->overallReputationLevel(it->first) != RsReputationLevel::LOCALLY_NEGATIVE)
+		{
+			for(const RsGxsGroupId& grpId: it->second)
+				locked_resetClientTS(grpId);
+
+			it = mSkippedBannedAuthors.erase(it);
+			IndicateConfigChanged();
+		}
+		else
+			++it;
 }
 
 void RsGxsNetService::subscribeStatusChanged(
@@ -3443,6 +3463,9 @@ void RsGxsNetService::locked_genReqMsgTransaction(NxsTransaction* tr)
 			if( mReputations->overallReputationLevel(syncItem->authorId) ==
 			        RsReputationLevel::LOCALLY_NEGATIVE )
             {
+                // The list is still taken as up to date: remember the group, to ask for it again if the ban is lifted.
+                if(mSkippedBannedAuthors.size() < 1000 || mSkippedBannedAuthors.count(syncItem->authorId))
+                    mSkippedBannedAuthors[syncItem->authorId].insert(grpId);
 #ifdef NXS_NET_DEBUG_1
                 GXSNETDEBUG_PG(item->PeerId(),grpId) << ", Identity " << syncItem->authorId << " is banned. Not requesting message!" << std::endl;
 #endif
