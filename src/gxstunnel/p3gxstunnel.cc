@@ -72,7 +72,9 @@ p3GxsTunnelService::p3GxsTunnelService(RsGixs *pids)
             : mGixs(pids), mGxsTunnelMtx("GXS tunnel")
 {
     mTurtle = nullptr ;
-	mCurrentPacketCounter = 0 ;
+	// Random start: numbers of a previous run are still known to the peers as already received. The pending items are
+	// sent in the order of these numbers, so they must keep growing; the top bit is left clear so that they cannot wrap.
+	mCurrentPacketCounter = RSRandom::random_u64() >> 1 ;
     mVpidsChanged = false;
 }
 
@@ -1693,7 +1695,7 @@ bool p3GxsTunnelService::requestSecuredTunnel(const RsGxsId& to_gxs_id, const Rs
 
 uint64_t p3GxsTunnelService::locked_getPacketCounter()
 {
-    return RSRandom::random_u64();
+	return mCurrentPacketCounter++ ;
 }
 
 bool p3GxsTunnelService::sendData(const RsGxsTunnelId &tunnel_id, uint32_t service_id, const uint8_t *data, uint32_t size)
