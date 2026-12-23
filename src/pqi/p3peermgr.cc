@@ -82,6 +82,7 @@ static const std::string kConfigKeyProxyServerIpAddrTor = "PROXY_SERVER_IPADDR";
 static const std::string kConfigKeyProxyServerPortTor = "PROXY_SERVER_PORT";
 static const std::string kConfigKeyProxyServerIpAddrI2P = "PROXY_SERVER_IPADDR_I2P";
 static const std::string kConfigKeyProxyServerPortI2P = "PROXY_SERVER_PORT_I2P";
+static const std::string kConfigKeyNoDialNode = "NO_DIAL_NODE"; // one pair per node
 
 void  printConnectState(std::ostream &out, peerState &peer);
 
@@ -337,6 +338,54 @@ void p3PeerMgrIMPL::tick()
 const RsPeerId& p3PeerMgrIMPL::getOwnId()
 {
     return AuthSSL::getAuthSSL()->OwnId();
+}
+
+bool p3PeerMgrIMPL::addToNoDialList(const RsPeerId& sslId)
+{
+	{
+		RS_STACK_MUTEX(mPeerMtx);
+
+		if(mFriendList.find(sslId) == mFriendList.end()) return false;
+		if(!mNoDialList.insert(sslId).second) return true;
+	}
+
+	IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
+	mNetMgr->netAssistFriend(sslId, false);
+	return true;
+}
+
+bool p3PeerMgrIMPL::removeFromNoDialList(const RsPeerId& sslId)
+{
+	bool dhtVisible = false;
+	{
+		RS_STACK_MUTEX(mPeerMtx);
+
+		if(!mNoDialList.erase(sslId)) return false;
+
+		auto it = mFriendList.find(sslId);
+		dhtVisible = it != mFriendList.end() && it->second.vs_dht != RS_VS_DHT_OFF;
+	}
+
+	IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
+
+	if(!mLinkMgr->isOnline(sslId))
+	{
+		if(dhtVisible) mNetMgr->netAssistFriend(sslId, true);
+		mLinkMgr->retryConnect(sslId);
+	}
+	return true;
+}
+
+bool p3PeerMgrIMPL::isInNoDialList(const RsPeerId& sslId)
+{
+	RS_STACK_MUTEX(mPeerMtx);
+	return mNoDialList.find(sslId) != mNoDialList.end();
+}
+
+void p3PeerMgrIMPL::getNoDialList(std::set<RsPeerId>& sslIds)
+{
+	RS_STACK_MUTEX(mPeerMtx);
+	sslIds = mNoDialList;
 }
 
 
@@ -2398,6 +2447,13 @@ bool p3PeerMgrIMPL::saveList(bool &cleanup, std::list<RsItem *>& saveData)
 	kv.value = sockaddr_storage_porttostring(proxy_addr_i2p);
 	vitem->tlvkvs.pairs.push_back(kv) ;
 
+	for(const RsPeerId& id : mNoDialList)
+	{
+		kv.key = kConfigKeyNoDialNode;
+		kv.value = id.toStdString();
+		vitem->tlvkvs.pairs.push_back(kv) ;
+	}
+
 	saveData.push_back(vitem);
 
 	/* save groups */
@@ -2637,6 +2693,11 @@ bool  p3PeerMgrIMPL::loadList(std::list<RsItem *>& load)
 				    std::cerr << std::endl ;
 #endif
 			    }
+			    else if (kit->key == kConfigKeyNoDialNode)
+			    {
+				    RsPeerId id(kit->value);
+				    if(!id.isNull()) mNoDialList.insert(id);
+			    }
 			    else if (kit->key == kConfigKeyProxyServerPortI2P)
 			    {
                     uint16_t p = atoi(kit->value.c_str());
@@ -2741,6 +2802,13 @@ bool  p3PeerMgrIMPL::loadList(std::list<RsItem *>& load)
                 }
         }
     }
+
+    // The nodes were added, and their DHT search started, before this list
+    // was read.
+    std::set<RsPeerId> noDial;
+    getNoDialList(noDial);
+    for(const RsPeerId& id : noDial)
+	    mNetMgr->netAssistFriend(id, false);
 
     // If we are hidden - don't want ExtAddrFinder - ever!
     if (isHidden())
