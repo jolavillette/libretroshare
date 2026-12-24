@@ -205,6 +205,7 @@ class p3FileDatabase: public p3Service, public p3Config, public ftSearch //, pub
     protected:
         void getExtraFilesDirDetails_locked(void *ref,DirectoryStorage::EntryIndex e,DirDetails& d) const;
 
+        int searchMatchingFiles(RsRegularExpression::Expression *exp,std::list<DirDetails>& results,FileSearchFlags flags,const RsPeerId& peer_id) const;
         int filterResults(const std::list<void*>& firesults,std::list<DirDetails>& results,FileSearchFlags flags,const RsPeerId& peer_id) const;
         std::string makeRemoteFileName(const RsPeerId& pid) const;
 
