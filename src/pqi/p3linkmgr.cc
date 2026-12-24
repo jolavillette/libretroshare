@@ -1711,6 +1711,8 @@ bool   p3LinkMgrIMPL::tryConnectUDP(const RsPeerId &id, const struct sockaddr_st
  *  - id is hidden but of an unkown type
  *  - we are hidden but id is not
  */
+static bool otherNetworkPrivateAddress(const sockaddr_storage& addr);
+
 bool p3LinkMgrIMPL::retryConnectTCP(const RsPeerId &id)
 {
 #ifdef LINKMGR_DEBUG
@@ -1771,6 +1773,28 @@ bool p3LinkMgrIMPL::retryConnectTCP(const RsPeerId &id)
 	std::string dyndns;
 	if (mPeerMgr->getConnectAddresses(id, lAddr, eAddr, histAddrs, dyndns))
 	{
+		/* A friend's private addresses lead into its own network: from any
+		 * other they never connect, and each attempt costs 3 to 9 s before
+		 * the next address (a phone kept its home's container bridge and old
+		 * VPN addresses, eight of them). Behind the same router as the friend,
+		 * which has the same external address, they are all kept. */
+		sockaddr_storage ownExt;
+		sockaddr_storage_clear(ownExt);
+		bool sameRouter = false;
+		if (mNetMgr->getExtAddress(ownExt) && !sockaddr_storage_isnull(eAddr))
+		{
+			sockaddr_storage friendExt = eAddr;
+			sockaddr_storage_ipv6_to_ipv4(ownExt);
+			sockaddr_storage_ipv6_to_ipv4(friendExt);
+			sameRouter = sockaddr_storage_sameip(ownExt, friendExt);
+		}
+		if (!sameRouter)
+		{
+			if (otherNetworkPrivateAddress(lAddr)) sockaddr_storage_clear(lAddr);
+			histAddrs.mLocal.mAddrs.remove_if([](const pqiIpAddress& a)
+			{ return otherNetworkPrivateAddress(a.mAddr); });
+		}
+
 		RS_STACK_MUTEX(mLinkMtx);
 
 		std::map<RsPeerId, peerConnectState>::iterator it = mFriendList.find(id);
@@ -2210,6 +2234,89 @@ static bool unreachableTcpAddress( const sockaddr_storage& ownLocal,
 		return false; // we may share a private network with the friend
 
 	return privateScopeAddress(addr) && !routedFromPrivateSource(addr);
+}
+
+/* The source address the routing table picks towards addr: connect() on a
+ * UDP socket sends nothing. */
+static bool routeSource(const sockaddr_storage& addr, sockaddr_storage& src)
+{
+	int fd = unix_socket(addr.ss_family, SOCK_DGRAM, 0);
+	if (fd < 0) return false;
+
+	sockaddr_storage_clear(src);
+	socklen_t len = sizeof(src);
+	bool ok = unix_connect(fd, addr) == 0 &&
+	          getsockname(fd, reinterpret_cast<sockaddr*>(&src), &len) == 0;
+	unix_close(fd);
+	if (ok) sockaddr_storage_ipv6_to_ipv4(src);
+	return ok;
+}
+
+/* Whether a and b, of the same family, share their first prefix bits. */
+static bool samePrefix( const sockaddr_storage& a, const sockaddr_storage& b,
+                        uint8_t prefix )
+{
+	if (a.ss_family != b.ss_family) return false;
+
+	const uint8_t *pa, *pb;
+	size_t len;
+	switch (a.ss_family)
+	{
+	case AF_INET:
+		pa = reinterpret_cast<const uint8_t*>(
+		    &reinterpret_cast<const sockaddr_in&>(a).sin_addr );
+		pb = reinterpret_cast<const uint8_t*>(
+		    &reinterpret_cast<const sockaddr_in&>(b).sin_addr );
+		len = 4;
+		break;
+	case AF_INET6:
+		pa = reinterpret_cast<const sockaddr_in6&>(a).sin6_addr.s6_addr;
+		pb = reinterpret_cast<const sockaddr_in6&>(b).sin6_addr.s6_addr;
+		len = 16;
+		break;
+	default:
+		return false;
+	}
+
+	if (prefix > 8 * len) prefix = uint8_t(8 * len);
+	size_t whole = prefix / 8;
+	if (memcmp(pa, pb, whole) != 0) return false;
+	uint8_t rest = prefix % 8;
+	if (rest == 0) return true;
+	uint8_t mask = uint8_t(0xff << (8 - rest));
+	return (pa[whole] & mask) == (pb[whole] & mask);
+}
+
+/* A friend's private address that none of our networks reaches: the
+ * routing table sends it the way of the Internet, where it means nothing,
+ * and it is outside the network of the interface it would leave by. A
+ * route of its own (VPN, second LAN) or the same network keeps it. */
+static bool otherNetworkPrivateAddress(const sockaddr_storage& peerAddr)
+{
+	sockaddr_storage addr = peerAddr;
+	sockaddr_storage_ipv6_to_ipv4(addr); // ::ffff:a.b.c.d -> a.b.c.d
+	if (!privateScopeAddress(addr)) return false;
+
+	sockaddr_storage src;
+	if (!routeSource(addr, src)) return false;
+
+	/* Documentation addresses (RFC 5737, RFC 3849): only the route to the
+	 * Internet leads there. */
+	sockaddr_storage internet;
+	sockaddr_storage_clear(internet);
+	if ( !sockaddr_storage_inet_pton( internet,
+	                                  addr.ss_family == AF_INET
+	                                  ? "192.0.2.1" : "2001:db8::1" ) ||
+	     !sockaddr_storage_setport(internet, 9) )
+		return false;
+
+	sockaddr_storage internetSrc;
+	if (!routeSource(internet, internetSrc)) return false;
+	if (!sockaddr_storage_sameip(src, internetSrc)) return false;
+
+	uint8_t prefix = 0;
+	if (!getLocalAddressPrefixLength(src, prefix)) return false;
+	return !samePrefix(src, addr, prefix);
 }
 
 bool  p3LinkMgrIMPL::locked_ConnectAttempt_Complete(peerConnectState *peer)
