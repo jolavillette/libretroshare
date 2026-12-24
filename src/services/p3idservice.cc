@@ -4776,6 +4776,9 @@ void p3IdService::handleResponse(uint32_t token, uint32_t req_type
 	case GXSIDREQ_CACHEOWNIDS:
 		if (status == RsTokenService::COMPLETE) cache_load_ownids(token);
 		if (status == RsTokenService::CANCELLED) RsTickEvent::schedule_now(GXSID_EVENT_CACHEOWNIDS);//Cancelled by time-out so ask a new time
+		// A request left pending for more than 30 seconds (slow disk, suspended process) is deleted and reads FAILED.
+		// Without its own ids the node refuses every distant tunnel request, so ask again.
+		if (status == RsTokenService::FAILED) RsTickEvent::schedule_in(GXSID_EVENT_CACHEOWNIDS, OWNID_RELOAD_DELAY);
 		break;
 	case GXSIDREQ_CACHELOAD:
 		if (status == RsTokenService::COMPLETE) cache_load_for_token(token);
