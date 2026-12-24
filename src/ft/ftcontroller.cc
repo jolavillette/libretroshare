@@ -1541,7 +1541,7 @@ bool 	ftController::setDownloadDirectory(std::string path)
 		std::cerr << "ftController::setDownloadDirectory() Okay!";
 		std::cerr << std::endl;
 #endif
-        IndicateConfigChanged();
+        IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_NOW) ;	// else it is lost when the program does not end normally
 		return true;
 	}
 
