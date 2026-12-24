@@ -1633,7 +1633,7 @@ int RsServer::StartupRetroShare()
 
 	mGxsTunnels = new p3GxsTunnelService(mGxsIdService) ;
 	mGxsTunnels->connectToTurtleRouter(tr) ;
-	serviceCtrl->registerServiceMonitor(mGxsTunnels, RS_SERVICE_TYPE_TURTLE);	// tunnels need the turtle service of friends
+	serviceCtrl->registerServiceMonitor(mGxsTunnels, tr->getServiceInfo().mServiceType);	// tunnels need the turtle service of friends
 	rsGxsTunnel = mGxsTunnels;
 
 	mGxsNetTunnel->connectToTurtleRouter(tr) ;
