@@ -1255,6 +1255,37 @@ bool	ftDataMultiplex::handleSearchRequest(const RsPeerId& peerId, const RsFileHa
 	return false;
 }
 
+/* A provider is created when a file is first asked for, after a check that the
+ * file is shared, and then serves every request for that file until it is
+ * unused for a while. When a shared directory is removed from the shares, the
+ * friends downloading from it would keep getting its files: the providers of
+ * the files that are not shared anymore are deleted here, and the next request
+ * for such a file goes through handleSearchRequest(), which refuses it. */
+void ftDataMultiplex::deleteUnsharedServers()
+{
+	std::list<RsFileHash> hashes;
+	{
+		RsStackMutex stack(dataMtx); /******* LOCK MUTEX ******/
+
+		// The files being downloaded are served by their file creator: not checked.
+		for(auto sit(mServers.begin()); sit != mServers.end(); ++sit)
+			if(mClients.find(sit->first) == mClients.end())
+				hashes.push_back(sit->first);
+	}
+
+	// Same search as handleSearchRequest(), without dataMtx.
+	for(const RsFileHash& hash: hashes)
+	{
+		FileInfo info;
+
+		if(mSearch->search(hash, RS_FILE_HINTS_EXTRA | RS_FILE_HINTS_LOCAL | RS_FILE_HINTS_SPEC_ONLY, info))
+			continue;
+
+		if(deleteServer(hash))
+			RsInfo() << "File " << hash << " is not shared anymore: it is no longer served." << std::endl;
+	}
+}
+
 
 
 
