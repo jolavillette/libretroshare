@@ -1781,6 +1781,7 @@ int RsServer::StartupRetroShare()
 	serviceCtrl->registerServiceMonitor(mStatusSrv, mStatusSrv->getServiceInfo().mServiceType);
 	serviceCtrl->registerServiceMonitor(chatSrv, chatSrv->getServiceInfo().mServiceType);
 	serviceCtrl->registerServiceMonitor(mBwCtrl, mBwCtrl->getServiceInfo().mServiceType);
+	serviceCtrl->registerServiceMonitor(mGxsTunnels, RS_SERVICE_TYPE_TURTLE);	// tunnels need the turtle service of friends
 
 	/**************************************************************************/
     // Turtle search for GXS services
