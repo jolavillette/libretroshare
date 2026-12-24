@@ -147,7 +147,7 @@ void DistributedChatService::flush()
 	sendHeldItemsToReturnedPhones() ;
 
 	// A phone in background asks for no lobby list (MobileLink).
-	if(last_req_chat_lobby_list + LOBBY_LIST_AUTO_UPDATE_TIME < now && !(mMobileLink && mMobileLink->localQuiet()))
+	if(last_req_chat_lobby_list + LOBBY_LIST_AUTO_UPDATE_TIME < now && !skipLobbyListAsQuietPhone())
 	{
 		std::vector<VisibleChatLobbyRecord> visible_lobbies_tmp ;
 		getListOfNearbyChatLobbies(visible_lobbies_tmp) ;
@@ -932,6 +932,38 @@ void DistributedChatService::handleRecvChatLobbyEventItem(RsChatLobbyEventItem *
     rsEvents->postEvent(ev);
 }
 
+bool DistributedChatService::skipLobbyListAsQuietPhone()
+{
+	if(!(mMobileLink && mMobileLink->localQuiet()))
+		return false ;
+
+	rstime_t now = time(NULL) ;
+	RsStackMutex stack(mDistributedChatMtx); /********** STACK LOCKED MTX ******/
+
+	if(now < mLastQuietLobbyListRequest + 600)
+		return true ;
+
+	// A lobby is joined again when a friend lists it. Started in background,
+	// the phone would stay out of its lobbies until the app is opened.
+	for(const auto& known: _known_lobbies_flags)
+		if((known.second & RS_CHAT_LOBBY_FLAGS_AUTO_SUBSCRIBE) && _chat_lobbys.find(known.first) == _chat_lobbys.end())
+		{
+			mLastQuietLobbyListRequest = now ;
+			return false ;
+		}
+	return true ;
+}
+
+void DistributedChatService::requestLobbyListNow()
+{
+	{
+		RsStackMutex stack(mDistributedChatMtx); /********** STACK LOCKED MTX ******/
+		last_visible_lobby_info_request_time = 0 ;
+	}
+	std::vector<VisibleChatLobbyRecord> lobbies ;
+	getListOfNearbyChatLobbies(lobbies) ;
+}
+
 void DistributedChatService::getListOfNearbyChatLobbies(std::vector<VisibleChatLobbyRecord>& visible_lobbies)
 {
 	{
@@ -948,10 +980,11 @@ void DistributedChatService::getListOfNearbyChatLobbies(std::vector<VisibleChatL
 	// A phone in background asks for no lobby list, and nobody asks it for
 	// its own (MobileLink): it would wake its radio every two minutes.
 	if(now > MIN_DELAY_BETWEEN_PUBLIC_LOBBY_REQ + last_visible_lobby_info_request_time &&
-	   !(mMobileLink && mMobileLink->localQuiet()))
+	   !skipLobbyListAsQuietPhone())
 	{
 		std::set<RsPeerId> ids ;
 		mServControl->getPeersConnected(mServType, ids);
+		uint32_t asked = 0 ;
 
 		for(std::set<RsPeerId>::const_iterator it(ids.begin());it!=ids.end();++it)
 		{
@@ -964,9 +997,17 @@ void DistributedChatService::getListOfNearbyChatLobbies(std::vector<VisibleChatL
 			item->PeerId(*it) ;
 
 			sendChatItem(item);
+			++asked ;
 		}
-		last_visible_lobby_info_request_time = now ;
-		_should_reset_lobby_counts = true ;
+
+		// A request that went to nobody (no friend connected yet, right
+		// after the start) does not count: the next read asks again instead
+		// of waiting for the delay between two requests.
+		if(asked > 0)
+		{
+			last_visible_lobby_info_request_time = now ;
+			_should_reset_lobby_counts = true ;
+		}
 	}
 }
 
@@ -1024,9 +1065,20 @@ bool DistributedChatService::bounceLobbyObject(RsChatLobbyBouncingObject *item,c
 	lobby.msg_cache[item->msg_id] = now ;
 	lobby.last_activity = now ;
 
-	// Check that if we have a lobby bouncing object, it's not flooding the lobby
-	if(!locked_bouncingObjectCheck(item,peer_id,lobby.participating_friends.size()))
+	// Check that if we have a lobby bouncing object, it's not flooding the lobby.
+	// What a home kept for this phone while it was in background comes in one
+	// burst when it is back, the presence of every participant first: counted
+	// as a flood, the lines that followed were dropped. A phone passes
+	// nothing on, so there is nothing to protect from its home (MobileLink).
+	if(!(mMobileLink && mMobileLink->isHome(peer_id)) &&
+	   !locked_bouncingObjectCheck(item,peer_id,lobby.participating_friends.size()))
 		return false;
+
+	// A phone is a leaf of its lobbies: it shows what it receives and sends
+	// its own lines, it does not pass on those of the others. Its friends are
+	// desktop nodes that reach each other without it (MobileLink).
+	if(peer_id != mServControl->getOwnId() && mMobileLink && mMobileLink->getPhoneMode())
+		return true ;
 
 	// Forward to allparticipating friends, except this peer.
 
@@ -1472,6 +1524,9 @@ void DistributedChatService::sendConnectionChallenge(ChatLobbyId lobby_id)
 
 	for(std::set<RsPeerId>::const_iterator it(ids.begin());it!=ids.end();++it)
 	{
+		// Each challenge would wake a phone in background; it gets them again once back (MobileLink).
+		if(mMobileLink && mMobileLink->isQuietPhone(*it)) continue;
+
 		RsChatLobbyConnectChallengeItem *item = new RsChatLobbyConnectChallengeItem ;
 
 		uint64_t code = makeConnexionChallengeCode(*it,lobby_id,msg_id) ;
