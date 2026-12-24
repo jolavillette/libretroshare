@@ -133,7 +133,6 @@ RsIdentity* rsIdentity = nullptr;
 /* delays */
 
 #define CACHETEST_PERIOD	            60
-#define DELAY_BETWEEN_CONFIG_UPDATES   300
 #define GXS_MAX_KEY_TS_USAGE_MAP_SIZE    5
 
 #define OWNID_RELOAD_DELAY		10
@@ -164,7 +163,7 @@ p3IdService::p3IdService( RsGeneralDataService *gds
     , mKeyCache(GXSID_MAX_CACHE_SIZE, "GxsIdKeyCache")
     , mBgSchedule_Active(false), mBgSchedule_Mode(0)
     , mIdMtx("p3IdService"), mNes(nes), mPgpUtils(pgpUtils)
-    , mLastConfigUpdate(0), mOwnIdsLoaded(false)
+    , mOwnIdsLoaded(false)
     , mAutoAddFriendsIdentitiesAsContacts(true) /*default*/
     , mMaxKeepKeysBanned(MAX_KEEP_KEYS_BANNED_DEFAULT)
 {
@@ -321,13 +320,7 @@ bool p3IdService::setAsRegularContact(const RsGxsId& id,bool b)
 
 void p3IdService::slowIndicateConfigChanged()
 {
-    rstime_t now = time(NULL) ;
-
-    if(mLastConfigUpdate + DELAY_BETWEEN_CONFIG_UPDATES < now)
-    {
-        IndicateConfigChanged() ;
-    mLastConfigUpdate = now ;
-    }
+    IndicateConfigChanged() ;
 }
 rstime_t p3IdService::locked_getLastUsageTS(const RsGxsId& gxs_id)
 {
