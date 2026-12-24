@@ -110,6 +110,11 @@ class ftFileCreator: public ftFileProvider
 		//
 		bool 	addFileData(uint64_t offset, uint32_t chunk_size, void *data);
 
+		// Data received for the pending slice that holds this offset was not stored: that slice is asked again
+		// at the next request, instead of CHUNK_MAX_AGE after it was asked.
+		//
+		void	askSliceAgain(uint64_t offset) ;
+
 		// Load/save the availability map for the file being downloaded, in a compact/compressed form.
 		// This is used for
 		// 	- loading and saving info about the current transfers
