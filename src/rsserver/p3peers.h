@@ -140,6 +140,9 @@ public:
     virtual bool setProxyServer(const uint32_t type, const std::string &addr, const uint16_t port) override;
 	virtual bool isProxyAddress(const uint32_t type, const sockaddr_storage &addr);
 
+    virtual bool getNormalFriendsThroughTor() override;
+    virtual bool setNormalFriendsThroughTor(bool enabled) override;
+
     virtual void getIPServersList(std::list<std::string>& ip_servers) override;
     virtual void getCurrentExtIPList(std::list<std::string>& ip_list) override;
     virtual void allowServerIPDetermination(bool) override;

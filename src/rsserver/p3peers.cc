@@ -511,8 +511,8 @@ bool p3Peers::getPeerDetails(const RsPeerId& id, RsPeerDetails &d)
 			else
 			{
 				/* outgoing connection */
-				/* use peer hidden type to set connectState */
-				switch (ps.hiddenType) {
+				/* use peer hidden type to set connectState; a normal peer is dialed through our own proxy */
+				switch (ps.hiddenNode ? ps.hiddenType : mPeerMgr->getHiddenType(AuthSSL::getAuthSSL()->OwnId())) {
 				case RS_HIDDEN_TYPE_TOR:
 					d.connectState = RS_PEER_CONNECTSTATE_CONNECTED_TOR;
 					break;
@@ -1145,6 +1145,14 @@ bool p3Peers::getProxyServer(const uint32_t type, std::string &addr, uint16_t &p
 	port = sockaddr_storage_port(proxy_addr);
 	mPeerMgr->getProxyServerStatus(type, status);
     return true;
+}
+
+bool p3Peers::getNormalFriendsThroughTor() { return mPeerMgr->normalFriendsThroughTor(); }
+
+bool p3Peers::setNormalFriendsThroughTor(bool enabled)
+{
+	mPeerMgr->setNormalFriendsThroughTor(enabled);
+	return true;
 }
 
 bool p3Peers::setProxyServer(const uint32_t type, const std::string &addr_str, const uint16_t port)
