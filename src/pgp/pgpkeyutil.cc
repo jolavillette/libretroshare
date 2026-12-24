@@ -27,6 +27,7 @@
 
 #include <iostream>
 #include <stdexcept>
+#include <cstring>
 
 /****************************/
 /*  #define DEBUG_PGPUTIL 1 */
@@ -55,7 +56,7 @@ bool PGPKeyManagement::createMinimalKey(const std::string& pgp_certificate,std::
         std::vector<uint8_t> keydata = Radix64::decode(radix_cert) ;
 
 		size_t new_len ;
-        findLengthOfMinimalKey(keydata.data(), keydata.size(), new_len) ;
+        makeMinimalKey(keydata.data(), keydata.size(), new_len) ;
 
         cleaned_certificate = makeArmouredKey(keydata.data(), new_len, version_string) ;
 		return true ;
@@ -161,49 +162,61 @@ void PGPKeyManagement::removeSignatureSubPacketTag33(unsigned char *keydata,size
 }
 #endif
 
-void PGPKeyManagement::findLengthOfMinimalKey(const unsigned char *keydata,size_t len,size_t& new_len)
+void PGPKeyManagement::makeMinimalKey(unsigned char *keydata,size_t len,size_t& new_len)
 {
-	unsigned char *data = (unsigned char *)keydata ;
+	unsigned char *data = keydata ;
+	unsigned char *out = keydata ;
 
 #ifdef DEBUG_PGPUTIL
 	std::cerr << "Total size: " << len << std::endl;
 #endif
 
-	uint8_t packet_tag;
-	uint32_t packet_length ;
-
-	// 2 - parse key data, only keep public key data, user id and self-signature.
+	// Keeps the public key packet, its first user id and the signature right after that user id (its self-signature),
+	// moved to the start of the buffer. Signatures on the key itself, which come between the key packet and the user
+	// ids (RNP signs a friend's key that way), and every packet after the self-signature are left out.
 
 	bool public_key=false ;
-	bool own_signature=false ;
 	bool user_id=false ;
 
-	while(true) 
+	while( (uint64_t)data - (uint64_t)keydata < len )
 	{
+		unsigned char *packet_start = data ;
+		uint8_t packet_tag;
+		uint32_t packet_length ;
+
 		PGPKeyParser::read_packetHeader(data,packet_tag,packet_length) ;
 #ifdef DEBUG_PGPUTIL
 		std::cerr << "Header:" << std::endl;
 		std::cerr << "  Packet tag: " << (int)packet_tag << std::endl;
 		std::cerr << "  Packet length: " << packet_length << std::endl;
 #endif
+		if( (uint64_t)data - (uint64_t)keydata + packet_length > len )
+			break ;
 
 		data += packet_length ;
 
-		if(packet_tag == PGPKeyParser::PGP_PACKET_TAG_PUBLIC_KEY)
-			public_key = true ;
-		if(packet_tag == PGPKeyParser::PGP_PACKET_TAG_USER_ID)
-			user_id = true ;
+		bool keep = false ;
+
+		if(packet_tag == PGPKeyParser::PGP_PACKET_TAG_PUBLIC_KEY && !public_key)
+			keep = public_key = true ;
+		else if(packet_tag == PGPKeyParser::PGP_PACKET_TAG_USER_ID && public_key && !user_id)
+			keep = user_id = true ;
+		else if(packet_tag == PGPKeyParser::PGP_PACKET_TAG_SIGNATURE && user_id)
+			keep = true ;
+
+		if(!keep)
+			continue ;
+
+		size_t packet_size = data - packet_start ;
+		if(out != packet_start)
+			memmove(out,packet_start,packet_size) ;
+		out += packet_size ;
+
 		if(packet_tag == PGPKeyParser::PGP_PACKET_TAG_SIGNATURE)
-			own_signature = true ;
-
-		if(public_key && own_signature && user_id) 
-			break ;
-
-		if( (uint64_t)data - (uint64_t)keydata >= len )
 			break ;
 	}
 
-	new_len = (uint64_t)data - (uint64_t)keydata ;
+	new_len = (uint64_t)out - (uint64_t)keydata ;
 }
 	
 std::string PGPKeyParser::extractRadixPartFromArmouredKey(const std::string& pgp_certificate,std::string& version_string)
