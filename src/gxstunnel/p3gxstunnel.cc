@@ -1610,7 +1610,7 @@ void p3GxsTunnelService::startClientGxsTunnelConnection(const RsGxsId& to_gxs_id
     info.own_gxs_id = from_gxs_id ;
     info.to_gxs_id = to_gxs_id ;
     info.hash = hash ;
-    info.last_forced_dig = time(NULL) ;	// turtle digs a new hash by itself right away
+    info.last_forced_dig = now ;	// turtle digs a new hash by itself right away
     info.direction = RsTurtleGenericTunnelItem::DIRECTION_SERVER ;
     info.virtual_peer_id.clear();
     info.client_services.insert(service_id) ;
