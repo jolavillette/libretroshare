@@ -299,7 +299,7 @@ Expression *LinearizedExpression::toExpr(const LinearizedExpression& e,int& n_to
         if(!readStringExpr(e,n_ints,n_strings,strings,b,op))
             return nullptr;
 
-        return new ExtExpression(op,strings,b) ;
+        return new PathExpression(op,strings,b) ;
     }
     case EXPR_EXT: {
         std::list<std::string> strings ;
