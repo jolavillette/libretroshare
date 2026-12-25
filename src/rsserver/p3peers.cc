@@ -864,6 +864,8 @@ bool 	p3Peers::connectAttempt(const RsPeerId &id)
         std::cerr << "p3Peers::connectAttempt() " << id << std::endl;
 #endif
 
+	RsInfo() << "LINK-PROBE connection requested by the user or the API for "
+	         << id << std::endl;
 	return mLinkMgr->retryConnect(id);
 }
 
