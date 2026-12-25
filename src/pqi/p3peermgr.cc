@@ -2386,6 +2386,17 @@ bool    p3PeerMgrIMPL::updateCurrentAddress(const RsPeerId& id, const pqiIpAddre
 	std::cerr << "p3PeerMgrIMPL::updateCurrentAddress() called for id : " << id << std::endl;
 #endif
 
+	/* The address of a link we made is the one we dialed, which can be an
+	 * IPv4 address in its IPv4-mapped IPv6 form (from a certificate). Every
+	 * IPv6 address counts as private, so it is classified, and kept as the
+	 * friend's current address, in its IPv4 form. */
+	if (addr.mAddr.ss_family == AF_INET6)
+	{
+		pqiIpAddress ipv4Addr(addr);
+		if (sockaddr_storage_ipv6_to_ipv4(ipv4Addr.mAddr))
+			return updateCurrentAddress(id, ipv4Addr);
+	}
+
 	RsStackMutex stack(mPeerMtx); /****** STACK LOCK MUTEX *******/
 
 	/* cannot be own id */
