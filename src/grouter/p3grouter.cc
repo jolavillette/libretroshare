@@ -202,9 +202,9 @@ const std::string p3GRouter::SERVICE_INFO_APP_NAME = "Global Router" ;
 
 p3GRouter::p3GRouter(p3ServiceControl *sc, RsGixs *is) :
     p3Service(), p3Config(), mServiceControl(sc), mTurtle(nullptr), mGixs(is),
-    grMtx("GRouter"), _changed(false), _debug_enabled(true),
+    grMtx("GRouter"), _debug_enabled(true),
     _last_autowash_time(0), _last_matrix_update_time(0),
-    _last_debug_output_time(0),  _last_config_changed(0),
+    _last_debug_output_time(0),
     _random_salt(RsRandom::random_u64()),
     mMissingKeyQueueMtx("GRouterMissingKeyQueue")
 { addSerialType(new RsGRouterSerialiser()); }
@@ -299,20 +299,6 @@ int p3GRouter::tick()
             debugDump() ;
     }
 #endif
-
-    // If content has changed, save config, at most every RS_GROUTER_MIN_CONFIG_SAVE_PERIOD seconds appart
-    // Otherwise, always save at least every RS_GROUTER_MAX_CONFIG_SAVE_PERIOD seconds
-    //
-    if(_changed && now > _last_config_changed + RS_GROUTER_MIN_CONFIG_SAVE_PERIOD)
-    {
-#ifdef GROUTER_DEBUG
-        grouter_debug() << "p3GRouter::tick(): triggering config save." << std::endl;
-#endif
-
-        _changed = false ;
-        _last_config_changed = now ;
-        IndicateConfigChanged() ;
-    }
 
     return 0 ;
 }
@@ -1460,7 +1446,7 @@ void p3GRouter::autoWash()
     }
 
     if(items_deleted)
-        _changed = true ;
+        IndicateConfigChanged() ;
 }
 
 bool p3GRouter::sliceDataItem(RsGRouterAbstractMsgItem *item,std::list<RsGRouterTransactionChunkItem*>& chunks)
@@ -1967,7 +1953,7 @@ void p3GRouter::addRoutingClue(const RsGxsId& id, const RsPeerId& peer_id)
     grouter_debug() << "Received new routing clue for key " << id << " from peer " << peer_id << std::endl;
 #endif
     _routing_matrix.addRoutingClue(id,peer_id,RS_GROUTER_BASE_WEIGHT_GXS_PACKET) ;
-    _changed = true ;
+    IndicateConfigChanged() ;
 }
 
 bool p3GRouter::registerClientService(const GRouterServiceId& id,GRouterClientService *service)
