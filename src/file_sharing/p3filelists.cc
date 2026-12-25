@@ -1804,7 +1804,113 @@ int p3FileDatabase::SearchKeywords(
     return !results.empty() ;
 }
 
+namespace {
+
+/*!
+ * \brief Gives the path of our shared files as a given friend sees it: virtual name of the shared directory, then
+ * 		the sub-directories. The path is empty when the directory is not browsable by this friend.
+ */
+class FriendPathView
+{
+public:
+    FriendPathView(const std::list<SharedDirInfo>& shared_dirs,const RsPeerId& peer_id)
+    {
+        for(auto& dir: shared_dirs)
+        {
+            const bool browsable = !!(rsPeers->computePeerPermissionFlags(peer_id,dir.shareflags,dir.parent_groups) & RS_FILE_HINTS_BROWSABLE);
+            mDirs.push_back({ dir.filename, browsable ? dir.virtualname : std::string() });
+        }
+    }
+
+    std::string friendPath(const std::string& real_path) const
+    {
+        // When a shared directory is inside another one, the deepest is used.
+
+        const Dir *best = nullptr;
+
+        for(auto& dir: mDirs)
+            if(contains(dir.real_path,real_path) && (!best || dir.real_path.size() > best->real_path.size()))
+                best = &dir;
+
+        if(!best || best->virtual_name.empty())
+            return std::string();
+
+        size_t sub = best->real_path.size();
+
+        while(sub < real_path.size() && real_path[sub] == '/')
+            ++sub;
+
+        return sub < real_path.size() ? RsDirUtil::makePath(best->virtual_name,real_path.substr(sub)) : best->virtual_name;
+    }
+
+private:
+    struct Dir { std::string real_path; std::string virtual_name; };
+
+    static bool contains(const std::string& dir,const std::string& path)
+    {
+        return !dir.empty() && path.compare(0,dir.size(),dir) == 0
+                && (path.size() == dir.size() || dir.back() == '/' || path[dir.size()] == '/');
+    }
+
+    std::vector<Dir> mDirs;
+};
+
+/*!
+ * \brief Evaluates an expression on our shared files for a friend. The real path on the disk is never compared:
+ * 		repeated searches would let anyone guess it.
+ */
+class FriendSearchExpression: public RsRegularExpression::Expression
+{
+public:
+    FriendSearchExpression(RsRegularExpression::Expression& exp,const FriendPathView& view) : mExp(exp), mView(view) {}
+
+    bool eval(const RsRegularExpression::ExpFileEntry& file) override { return mExp.eval(FileEntry(file,mView)); }
+    void linearize(RsRegularExpression::LinearizedExpression& e) const override { mExp.linearize(e); }
+    std::string toStdString() const override { return mExp.toStdString(); }
+
+private:
+    class FileEntry: public RsRegularExpression::ExpFileEntry
+    {
+    public:
+        FileEntry(const RsRegularExpression::ExpFileEntry& file,const FriendPathView& view) : mFile(file), mView(view) {}
+
+        const std::string& file_name()        const override { return mFile.file_name(); }
+        uint64_t           file_size()        const override { return mFile.file_size(); }
+        rstime_t           file_modtime()     const override { return mFile.file_modtime(); }
+        uint32_t           file_popularity()  const override { return mFile.file_popularity(); }
+        std::string        file_parent_path() const override { return mView.friendPath(mFile.file_parent_path()); }
+        const RsFileHash&  file_hash()        const override { return mFile.file_hash(); }
+
+    private:
+        const RsRegularExpression::ExpFileEntry& mFile;
+        const FriendPathView& mView;
+    };
+
+    RsRegularExpression::Expression& mExp;
+    const FriendPathView& mView;
+};
+
+}
+
 int p3FileDatabase::SearchBoolExp(RsRegularExpression::Expression *exp, std::list<DirDetails>& results,FileSearchFlags flags,const RsPeerId& client_peer_id) const
+{
+    // A peer id means that the search comes from a friend, for itself or for another node.
+
+    if(!client_peer_id.isNull() && (flags & RS_FILE_HINTS_LOCAL))
+    {
+        std::list<SharedDirInfo> shared_dirs;
+        mLocalSharedDirs->getSharedDirectoryList(shared_dirs);
+
+        const FriendPathView view(shared_dirs,client_peer_id);
+        FriendSearchExpression friend_exp(*exp,view);
+
+        return searchMatchingFiles(&friend_exp,results,flags,client_peer_id);
+    }
+
+    return searchMatchingFiles(exp,results,flags,client_peer_id);
+}
+
+int p3FileDatabase::searchMatchingFiles(RsRegularExpression::Expression *exp, std::list<DirDetails>& results,FileSearchFlags flags,const RsPeerId& client_peer_id) const
 {
     if(flags & RS_FILE_HINTS_LOCAL)
     {
