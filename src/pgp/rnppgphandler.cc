@@ -1076,6 +1076,45 @@ bool RNPPGPHandler::importKeyPairData(rnp_input_t input)
     return true;
 }
 
+// RetroShare 0.6.7 and older end an exported profile with an empty line after the last armor block. librnp takes what
+// follows a block for the start of another one, and refuses all the keys when it finds none. Binary keys are left as
+// they are: their last byte may have the value of a white space.
+
+static std::string withoutSpaceAfterArmor(const std::string& data)
+{
+    static const std::string armor_end("-----");
+
+    const size_t size = data.find_last_not_of(" \t\r\n") + 1;    // 0 when there is nothing but white space
+
+    if(size < armor_end.size() || data.compare(size - armor_end.size(),armor_end.size(),armor_end) != 0)
+        return data;
+
+    return data.substr(0,size);
+}
+
+static std::string readKeyFile(const std::string& filename)
+{
+    FILE *f = RsDirUtil::rs_fopen(filename.c_str(),"rb");    // takes UTF-8 names on Windows too
+
+    if(!f)
+        throw std::runtime_error("Cannot open file " + filename);
+
+    std::string data;
+    char buffer[4096];
+    size_t n;
+
+    while((n = fread(buffer,1,sizeof(buffer),f)) > 0)
+        data.append(buffer,n);
+
+    const bool failed = ferror(f);
+    fclose(f);
+
+    if(failed)
+        throw std::runtime_error("Cannot read file " + filename);
+
+    return data;
+}
+
 bool RNPPGPHandler::importGPGKeyPair(const std::string& filename,RsPgpId& imported_key_id,std::string& import_error)
 {
     if(!RsDirUtil::fileExists(filename))
@@ -1086,11 +1125,13 @@ bool RNPPGPHandler::importGPGKeyPair(const std::string& filename,RsPgpId& import
 
     try
     {
+        const std::string key_data = withoutSpaceAfterArmor(readKeyFile(filename));
+
         {
             RNP_INPUT_STRUCT(keyfile);
 
             /* load public keyring */
-            if (rnp_input_from_path(&keyfile, filename.c_str()) != RNP_SUCCESS)
+            if (rnp_input_from_memory(&keyfile, (uint8_t*)key_data.c_str(),key_data.size(),false) != RNP_SUCCESS)
                 throw std::runtime_error("Cannot create input structure.") ;
 
             if(!testKeyPairInput(keyfile,imported_key_id))
@@ -1101,7 +1142,7 @@ bool RNPPGPHandler::importGPGKeyPair(const std::string& filename,RsPgpId& import
 
         RNP_INPUT_STRUCT(keyfile);
 
-        if (rnp_input_from_path(&keyfile, filename.c_str()) != RNP_SUCCESS)
+        if (rnp_input_from_memory(&keyfile, (uint8_t*)key_data.c_str(),key_data.size(),false) != RNP_SUCCESS)
             throw std::runtime_error("Cannot create input structure.") ;
 
         if(!importKeyPairData(keyfile))
@@ -1130,11 +1171,13 @@ bool RNPPGPHandler::importGPGKeyPairFromString(const std::string &data, RsPgpId 
 {
     try
     {
+        const std::string key_data = withoutSpaceAfterArmor(data);
+
         {
             RNP_INPUT_STRUCT(keyfile);
 
             /* load public keyring */
-            if (rnp_input_from_memory(&keyfile, (uint8_t*)data.c_str(),data.size(),false) != RNP_SUCCESS)
+            if (rnp_input_from_memory(&keyfile, (uint8_t*)key_data.c_str(),key_data.size(),false) != RNP_SUCCESS)
                 throw std::runtime_error("Cannot create input structure.") ;
 
             if(!testKeyPairInput(keyfile,imported_key_id))
@@ -1145,7 +1188,7 @@ bool RNPPGPHandler::importGPGKeyPairFromString(const std::string &data, RsPgpId 
 
         RNP_INPUT_STRUCT(keyfile);
 
-        if (rnp_input_from_memory(&keyfile, (uint8_t*)data.c_str(),data.size(),false) != RNP_SUCCESS)
+        if (rnp_input_from_memory(&keyfile, (uint8_t*)key_data.c_str(),key_data.size(),false) != RNP_SUCCESS)
             throw std::runtime_error("Cannot create input structure.") ;
 
         if(!importKeyPairData(keyfile))
