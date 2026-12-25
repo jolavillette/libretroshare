@@ -95,8 +95,10 @@ private:
 	void prune_locked(rstime_t now);
 	void estimate_locked(rstime_t now);
 	void load_locked();
-	void save_locked();
+	std::string serialise_locked() const;
+	bool update(UdpBitDht *dht, const std::vector<bdNodeId> &friendsInDht);
 
+	RsMutex mFileMtx; // one writer of the file at a time; taken before mMtx
 	RsMutex mMtx;
 	bool mLoaded;
 	std::string mFile;

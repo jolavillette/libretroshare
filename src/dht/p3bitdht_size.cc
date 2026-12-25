@@ -151,7 +151,7 @@ static std::string hexId(const bdNodeId &id)
 /*****************************************************************************/
 
 DhtSizeEstimator::DhtSizeEstimator()
-	: mMtx("DhtSizeEstimator"), mLoaded(false), mObsStart(0),
+	: mFileMtx("DhtSizeEstimator file"), mMtx("DhtSizeEstimator"), mLoaded(false), mObsStart(0),
 	  mLastPoll(0), mLastSave(0)
 {
 #ifdef BITDHT_QFLAGS_MEASURE
@@ -176,19 +176,45 @@ void DhtSizeEstimator::getEstimate(RsDhtSizeEstimate &est)
 	est = mEst;
 }
 
+/* The GUI reads the estimate under mMtx: the disk is never touched with it held. */
 void DhtSizeEstimator::save()
 {
-	RS_STACK_MUTEX(mMtx);
-	save_locked();
+	RS_STACK_MUTEX(mFileMtx);
+
+	std::string file, text;
+	{
+		RS_STACK_MUTEX(mMtx);
+		if (mFile.empty())
+			return;
+		file = mFile;
+		text = serialise_locked();
+	}
+
+	std::string tmp = file + ".tmp";
+	{
+		std::ofstream f(tmp, std::ios::trunc);
+		f << text;
+		f.close();
+		if (!f)
+			return;
+	}
+	RsDirUtil::renameFile(tmp, file);
 }
 
 void DhtSizeEstimator::tick(UdpBitDht *dht, const std::vector<bdNodeId> &friendsInDht)
+{
+	if (update(dht, friendsInDht))
+		save();
+}
+
+/* true when the data are due to be saved */
+bool DhtSizeEstimator::update(UdpBitDht *dht, const std::vector<bdNodeId> &friendsInDht)
 {
 	RS_STACK_MUTEX(mMtx);
 
 	rstime_t now = time(NULL);
 	if (!dht || now - mLastPoll < POLL_PERIOD)
-		return;
+		return false;
 
 	if (!mLoaded)
 	{
@@ -213,7 +239,6 @@ void DhtSizeEstimator::tick(UdpBitDht *dht, const std::vector<bdNodeId> &friends
 
 	if (now - mLastSave >= SAVE_PERIOD)
 	{
-		save_locked();
 		mLastSave = now;
 		RsInfo() << "DHT size estimate: RS " << mEst.rsMin << "-" << mEst.rsMax
 		         << (mEst.rsProvisional ? " provisional" : "")
@@ -227,7 +252,9 @@ void DhtSizeEstimator::tick(UdpBitDht *dht, const std::vector<bdNodeId> &friends
 		         << " (reachable " << mEst.allReachable << " +-" << mEst.allReachableErr
 		         << "%, heard " << mEst.allHeard << " +-" << mEst.allHeardErr
 		         << "%, " << mEst.allLookups << " lookups)";
+		return true;
 	}
+	return false;
 }
 
 void DhtSizeEstimator::lookup_locked(UdpBitDht *dht, Kind &k, int kind, rstime_t now)
@@ -425,34 +452,24 @@ void DhtSizeEstimator::estimate_locked(rstime_t now)
  *   W <dht id> <last seen>              RS node an RS lookup met
  *   L <kind> <time> <kA> <dA> <kH> <dH> lookup result (kind 0 all, 1 rs)
  */
-void DhtSizeEstimator::save_locked()
+std::string DhtSizeEstimator::serialise_locked() const
 {
-	if (mFile.empty())
-		return;
-
-	std::string tmp = mFile + ".tmp";
-	{
-		std::ofstream f(tmp, std::ios::trunc);
-		if (!f)
-			return;
-		f << FILE_HEADER << "\n";
-		f << "S " << mObsStart << "\n";
-		for (const auto &it : mTableSeen)
-			f << "T " << it.first << " " << it.second << "\n";
-		for (const auto &it : mWalkSeen)
-			f << "W " << it.first << " " << it.second << "\n";
-		char buf[128];
-		for (int i = 0; i < NKINDS; ++i)
-			for (const Sample &s : mKinds[i].samples)
-			{
-				snprintf(buf, sizeof(buf), "L %d %lld %d %.10g %d %.10g\n",
-				         i, (long long) s.t, s.kA, s.dA, s.kH, s.dH);
-				f << buf;
-			}
-		if (!f)
-			return;
-	}
-	RsDirUtil::renameFile(tmp, mFile);
+	std::ostringstream f;
+	f << FILE_HEADER << "\n";
+	f << "S " << mObsStart << "\n";
+	for (const auto &it : mTableSeen)
+		f << "T " << it.first << " " << it.second << "\n";
+	for (const auto &it : mWalkSeen)
+		f << "W " << it.first << " " << it.second << "\n";
+	char buf[128];
+	for (int i = 0; i < NKINDS; ++i)
+		for (const Sample &s : mKinds[i].samples)
+		{
+			snprintf(buf, sizeof(buf), "L %d %lld %d %.10g %d %.10g\n",
+			         i, (long long) s.t, s.kA, s.dA, s.kH, s.dH);
+			f << buf;
+		}
+	return f.str();
 }
 
 void DhtSizeEstimator::load_locked()
