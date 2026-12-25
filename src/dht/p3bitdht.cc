@@ -291,6 +291,7 @@ void    p3BitDht::shutdown() /* blocking call */
 {
 	mRsCensus.save(); /* DHT-RS diagnostics, temporary */
 	mUdpBitDht->stopDht();
+	mSizeEstimator.save();
 }
 
 
