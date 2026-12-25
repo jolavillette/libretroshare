@@ -130,6 +130,7 @@ static const uint16_t    kConfigDefaultProxyServerPortTor = 9050; // standard po
 static const uint16_t    kConfigDefaultProxyServerPortI2P = 4447; // I2Pd's standard port
 
 static const std::string kConfigKeyExtIpFinder = "USE_EXTR_IP_FINDER";
+static const std::string kConfigKeyNormalFriendsThroughTor = "NORMAL_FRIENDS_THROUGH_TOR";
 static const std::string kConfigKeyProxyServerIpAddrTor = "PROXY_SERVER_IPADDR";
 static const std::string kConfigKeyProxyServerPortTor = "PROXY_SERVER_PORT";
 static const std::string kConfigKeyProxyServerIpAddrI2P = "PROXY_SERVER_IPADDR_I2P";
@@ -777,6 +778,20 @@ bool p3PeerMgrIMPL::setProxyServerAddress(const uint32_t type, const struct sock
 	}
 
 	return true;
+}
+
+bool p3PeerMgrIMPL::normalFriendsThroughTor()
+{
+	RS_STACK_MUTEX(mPeerMtx);
+	return mNormalFriendsThroughTor;
+}
+
+void p3PeerMgrIMPL::setNormalFriendsThroughTor(bool enabled)
+{
+	RS_STACK_MUTEX(mPeerMtx);
+	if (mNormalFriendsThroughTor == enabled) return;
+	mNormalFriendsThroughTor = enabled;
+	IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
 }
 
 bool p3PeerMgrIMPL::resetOwnExternalAddressList()
@@ -2331,7 +2346,8 @@ bool    p3PeerMgrIMPL::updateAddressList(const RsPeerId& id, const pqiIpAddrSet 
     cleanIpList(clean_set.mExt.mAddrs,id,mLinkMgr) ;
     cleanIpList(clean_set.mLocal.mAddrs,id,mLinkMgr) ;
 
-	bool am_I_a_hidden_node = isHiddenNode(getOwnId()) ;
+	// A hidden node keeps the addresses of its friends only if it dials them.
+	bool am_I_a_hidden_node = isHiddenNode(getOwnId()) && !normalFriendsThroughTor() ;
 
 	RsStackMutex stack(mPeerMtx); /****** STACK LOCK MUTEX *******/
 
@@ -2744,6 +2760,10 @@ bool p3PeerMgrIMPL::saveList(bool &cleanup, std::list<RsItem *>& saveData)
 	RsConfigKeyValueSet *vitem = new RsConfigKeyValueSet ;
 
 	RsTlvKeyValue kv;
+	kv.key = kConfigKeyNormalFriendsThroughTor;
+	kv.value = mNormalFriendsThroughTor ? "TRUE" : "FALSE";
+	vitem->tlvkvs.pairs.push_back(kv) ;
+
 	kv.key = kConfigKeyExtIpFinder;
 	kv.value = (useExtAddrFinder)?"TRUE":"FALSE" ;
 	vitem->tlvkvs.pairs.push_back(kv) ;
@@ -2900,6 +2920,16 @@ bool  p3PeerMgrIMPL::loadList(std::list<RsItem *>& load)
     std::cerr << "p3PeerMgrIMPL::loadList() Item Count: " << load.size() << std::endl;
 #endif
 
+	// Read first: it decides whether the addresses of the friends are kept.
+	for(RsItem* item : load)
+		if(auto* config = dynamic_cast<RsConfigKeyValueSet*>(item))
+			for(const RsTlvKeyValue& kv : config->tlvkvs.pairs)
+				if(kv.key == kConfigKeyNormalFriendsThroughTor)
+				{
+					RS_STACK_MUTEX(mPeerMtx);
+					mNormalFriendsThroughTor = (kv.value == "TRUE");
+				}
+
     RsPeerId ownId = getOwnId();
 	bool am_I_a_hidden_node = isHiddenNode(ownId) ;
 
@@ -2970,7 +3000,7 @@ bool  p3PeerMgrIMPL::loadList(std::list<RsItem *>& load)
 		    {
 			    pqiIpAddrSet addrs;
 
-				if(!am_I_a_hidden_node)	// clear IPs if w're a hidden node. Friend's clear node IPs where previously sent.
+				if(!am_I_a_hidden_node || normalFriendsThroughTor())	// clear IPs if w're a hidden node that never dials them. Friend's clear node IPs where previously sent.
 				{
 					setLocalAddress(peer_id, pitem->localAddrV4.addr);
 					setExtAddress(peer_id, pitem->extAddrV4.addr);
