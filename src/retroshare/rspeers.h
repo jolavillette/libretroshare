@@ -893,6 +893,23 @@ public:
 	 */
 	virtual bool setProxyServer(const uint32_t type, const std::string &addr, const uint16_t port) = 0;
 
+	/**
+	 * @brief Tell if this hidden Tor node also connects to its normal friends (those that are not hidden nodes),
+	 *	through Tor exit relays. Off by default. No effect on a normal or I2P node.
+	 * @jsonapi{development}
+	 * @return true if it does
+	 */
+	virtual bool getNormalFriendsThroughTor() = 0;
+
+	/**
+	 * @brief Let this hidden Tor node connect to its normal friends through Tor exit relays, or not.
+	 *	The friends do not see our IP address; the exit relay sees theirs.
+	 * @jsonapi{development}
+	 * @param[in] enabled true to connect to them
+	 * @return always true
+	 */
+	virtual bool setNormalFriendsThroughTor(bool enabled) = 0;
+
 	virtual void getIPServersList(std::list<std::string>& ip_servers) = 0;
 	virtual void getCurrentExtIPList(std::list<std::string>& ip_list) = 0;
 	virtual void allowServerIPDetermination(bool) = 0;
