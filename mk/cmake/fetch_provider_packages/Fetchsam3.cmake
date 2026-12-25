@@ -34,7 +34,7 @@ if(NOT FETCH_sam3_GIT_TAG)
 	# libsam3 and our libsam3 fixes), as the usual combo builds take it. Moved
 	# when that combo moves (ns-ncs-refresh.sh stops while it is behind).
 	set(FETCH_sam3_GIT_TAG
-		105548657ec51c452d57d6c6c46bcca04de112fc
+		c4be49d6b94d678ef8ec26ef85826d83140d5faf
 	)
 endif()
 
