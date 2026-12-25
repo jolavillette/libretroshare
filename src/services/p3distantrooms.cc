@@ -1,0 +1,1276 @@
+/*******************************************************************************
+ * libretroshare/src/services: p3distantrooms.cc                               *
+ *                                                                             *
+ * libretroshare: retroshare core library                                      *
+ *                                                                             *
+ * Copyright 2026 by Retroshare Team <contact@retroshare.cc>                   *
+ *                                                                             *
+ * This program is free software: you can redistribute it and/or modify        *
+ * it under the terms of the GNU Lesser General Public License as              *
+ * published by the Free Software Foundation, either version 3 of the          *
+ * License, or (at your option) any later version.                             *
+ *                                                                             *
+ * This program is distributed in the hope that it will be useful,             *
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of              *
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the                *
+ * GNU Lesser General Public License for more details.                         *
+ *                                                                             *
+ * You should have received a copy of the GNU Lesser General Public License    *
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.       *
+ *                                                                             *
+ *******************************************************************************/
+
+#include "services/p3distantrooms.h"
+
+#include <algorithm>
+#include <chrono>
+#include <ctime>
+#include <limits>
+#include <thread>
+
+#include "rsitems/rsdistantroomitems.h"
+#include "serialiser/rsserial.h"
+#include "services/p3idservice.h"
+#include "util/rsbase64.h"
+#include "util/rsdebug.h"
+#include "util/rsdir.h"
+
+RsDistantRooms* rsDistantRooms = nullptr;
+
+RsDistantRooms::~RsDistantRooms() = default;
+
+using Kind = RsDistantRoomEventKind;
+using Role = RsDistantRoomRole;
+
+namespace
+{
+const uint64_t HELLO_PERIOD_MS     = 30*1000;	/// divided by the time scale
+const uint64_t PENDING_MAX_MS      = 20*1000;	/// an item waits this long for the event it needs
+const size_t   PENDING_MAX_ITEMS   = 1000;
+const uint64_t PURGE_PERIOD_MS     = 5*1000;
+const uint64_t LINK_CHECK_MS       = 10*1000;
+const int      OWN_KEY_WAIT_STEPS  = 100;		/// 100 ms each: a new identity reaches the cache in a few seconds
+/// Own counters a node may use between two saves of its configuration: after a
+/// restart it starts past them, so that a crash never makes it use one twice,
+/// even if the clock went back (see loadList()).
+const uint64_t OWN_COUNTER_SKIP    = 1000;
+
+uint64_t nowMs()
+{
+	using namespace std::chrono;
+	return static_cast<uint64_t>(
+	            duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count() );
+}
+}
+
+p3DistantRooms::p3DistantRooms(p3IdService* identities) :
+    mMtx("p3DistantRooms"), mRouter(new DistantRoomStarRouter),
+    mTimeScale(1), mLastPurgeMs(0), mLastLinkCheckMs(0), mRevision(0),
+    mQueueMtx("p3DistantRooms incoming"), mTunnels(nullptr),
+    mGixs(identities), mIdentity(identities) {}
+
+p3DistantRooms::~p3DistantRooms() = default;
+
+/******************************************************************************/
+/* Tunnel client                                                              */
+/******************************************************************************/
+
+void p3DistantRooms::connectToGxsTunnelService(RsGxsTunnelService* tunnels)
+{
+	mTunnels = tunnels;
+	tunnels->registerClientService(GXS_TUNNEL_SERVICE_ID, this);
+}
+
+bool p3DistantRooms::acceptDataFromPeer(const RsGxsId&, const RsGxsTunnelId&, bool)
+{
+	return true;	// every item is checked by the room logic
+}
+
+void p3DistantRooms::notifyTunnelStatus(const RsGxsTunnelId& tunnelId, uint32_t status)
+{
+	Incoming i;
+	i.tunnel = tunnelId;
+	i.isStatus = true;
+	i.status = status;
+
+	RS_STACK_MUTEX(mQueueMtx);
+	mIncoming.push_back(std::move(i));
+}
+
+void p3DistantRooms::receiveData(const RsGxsTunnelId& tunnelId, unsigned char* data, uint32_t size)
+{
+	Incoming i;
+	i.tunnel = tunnelId;
+	if(data && size) i.bytes.assign(data, data + size);
+	free(data);	// ours, see RsGxsTunnelClientService
+
+	RS_STACK_MUTEX(mQueueMtx);
+	mIncoming.push_back(std::move(i));
+}
+
+/******************************************************************************/
+/* Thread                                                                     */
+/******************************************************************************/
+
+void p3DistantRooms::threadTick()
+{
+	std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+	std::vector<Incoming> in;
+	{
+		RS_STACK_MUTEX(mQueueMtx);
+		in.swap(mIncoming);
+	}
+
+	// Identities behind links we do not know yet, asked without our mutex.
+	std::vector<RsGxsTunnelId> unknown;
+	{
+		RS_STACK_MUTEX(mMtx);
+		for(const Incoming& i : in)
+			if(!mRouter->knowsLink(i.tunnel)
+			        && std::find(unknown.begin(), unknown.end(), i.tunnel) == unknown.end())
+				unknown.push_back(i.tunnel);
+	}
+	std::vector<RsGxsTunnelService::GxsTunnelInfo> learned;
+	std::vector<RsGxsTunnelId> learnedIds;
+	for(const RsGxsTunnelId& t : unknown)
+	{
+		RsGxsTunnelService::GxsTunnelInfo info;
+		if(mTunnels && mTunnels->getTunnelInfo(t, info))
+		{
+			learned.push_back(info);
+			learnedIds.push_back(t);
+		}
+	}
+
+	{
+		RS_STACK_MUTEX(mMtx);
+		const uint64_t now = nowMs();
+
+		for(size_t k = 0; k < learned.size(); ++k)
+			mRouter->linkKnown(learnedIds[k], learned[k].source_gxs_id, learned[k].destination_gxs_id);
+
+		for(const Incoming& i : in)
+		{
+			if(i.isStatus)
+			{
+				if(i.status == RsGxsTunnelService::RS_GXS_TUNNEL_STATUS_CAN_TALK)
+				{
+					if(mRouter->linkUp(i.tunnel))
+					{
+						onLinkUp(i.tunnel, now);
+						stateChanged();	// reachability
+					}
+				}
+				else if(i.status == RsGxsTunnelService::RS_GXS_TUNNEL_STATUS_TUNNEL_DN
+				        || i.status == RsGxsTunnelService::RS_GXS_TUNNEL_STATUS_REMOTELY_CLOSED)
+				{
+					if(mRouter->linkDown(i.tunnel)) stateChanged();
+				}
+				continue;
+			}
+
+			// Data came through it: the link is up.
+			if(mRouter->linkUp(i.tunnel))
+			{
+				onLinkUp(i.tunnel, now);
+				stateChanged();
+			}
+
+			RsDistantRoomId roomId;
+			RsGxsId from;
+			Room* room = mRouter->resolve(i.tunnel, roomId, from) ? findRoom(roomId) : nullptr;
+			if(!room)
+			{
+				++mStats.mItemsReceived;
+				++mStats.mRejectedMalformed;
+				continue;
+			}
+			receiveForRoom(*room, from, i.bytes);
+		}
+
+		periodic(now);
+	}
+
+	flushWork();
+}
+
+void p3DistantRooms::flushWork()
+{
+	std::vector<std::pair<RsGxsId,RsGxsId> > toOpen;
+	std::vector<RsGxsTunnelId> toClose;
+	std::vector<DistantRoomSend> sends;
+	{
+		RS_STACK_MUTEX(mMtx);
+		mRouter->takeWork(toOpen, toClose, sends);
+	}
+	if(!mTunnels) return;
+
+	// Sends first: a LEAVE goes out before its link is closed.
+	std::vector<RsGxsTunnelId> failed;
+	for(const DistantRoomSend& s : sends)
+		if(!mTunnels->sendData( s.mTunnel, GXS_TUNNEL_SERVICE_ID, s.mBytes.data(),
+		                        static_cast<uint32_t>(s.mBytes.size()) ))
+			failed.push_back(s.mTunnel);
+
+	std::vector<std::pair<RsGxsTunnelId, std::pair<RsGxsId,RsGxsId> > > opened;
+	for(const auto& o : toOpen)
+	{
+		RsGxsTunnelId t;
+		uint32_t error = 0;
+		if(mTunnels->requestSecuredTunnel(o.first, o.second, t, GXS_TUNNEL_SERVICE_ID, error))
+			opened.push_back(std::make_pair(t, o));
+		else
+			RsWarn() << __PRETTY_FUNCTION__ << " cannot ask for a tunnel from " << o.second
+			         << " to " << o.first << ", error " << error << ". Will try again." << std::endl;
+	}
+
+	for(const RsGxsTunnelId& t : toClose)
+		mTunnels->closeExistingTunnel(t, GXS_TUNNEL_SERVICE_ID);
+
+	if(failed.empty() && opened.empty()) return;
+
+	RS_STACK_MUTEX(mMtx);
+	for(const RsGxsTunnelId& t : failed)
+		if(mRouter->linkDown(t)) stateChanged();
+	for(const auto& o : opened) mRouter->linkKnown(o.first, o.second.second, o.second.first);
+}
+
+void p3DistantRooms::periodic(uint64_t now)
+{
+	const bool linkCheck = now >= mLastLinkCheckMs + LINK_CHECK_MS;
+	if(linkCheck) mLastLinkCheckMs = now;
+
+	for(auto& r : mRooms)
+	{
+		Room& room = *r.second;
+
+		if(!room.isConductor && !removed(room))
+		{
+			// Asks again for the link to the conductor if the first request failed.
+			if(linkCheck) mRouter->addRoute(routeOf(room));
+
+			if( mRouter->reachable(r.first, room.conductorId)
+			        && now >= room.lastHelloMs + helloPeriodMs() )
+			{
+				resendOutbox(room, now);
+				sendHello(room, room.conductorId, now);
+			}
+		}
+
+		// Items that waited too long for their event: final verdict.
+		for(auto it = room.pending.begin(); it != room.pending.end();)
+			if(now >= it->sinceMs + PENDING_MAX_MS)
+			{
+				handleItem(room, it->from, it->bytes, false, false);
+				it = room.pending.erase(it);
+			}
+			else ++it;
+	}
+
+	if(now < mLastPurgeMs + PURGE_PERIOD_MS) return;
+	mLastPurgeMs = now;
+
+	// Retention: the conductor keeps messages for absent members, members keep
+	// their history; 0 = members keep it in memory only.
+	for(auto& r : mRooms)
+	{
+		Room& room = *r.second;
+		if(!room.state.initialised()) continue;
+
+		const uint64_t secs = room.isConductor ? room.state.policy().mRetentionSecs
+		                                       : room.state.policy().mHistorySecs;
+		if(!secs) continue;
+		const uint64_t keepMs = secs*1000/mTimeScale;
+		if(now < keepMs) continue;
+
+		bool erased = false;
+		for(auto it = room.messages.begin(); it != room.messages.end();)
+			if(it->blob.mTime + keepMs < now)
+			{
+				room.state.forgetUpTo(it->msg.mAuthor, it->msg.mCounter);
+				it = room.messages.erase(it);
+				erased = true;
+			}
+			else ++it;
+
+		if(erased) stateChanged(RsConfigMgr::CheckPriority::SAVE_LESS);
+	}
+}
+
+std::string p3DistantRooms::nameIn(const Room& room, const RsGxsId& id) const
+{
+	std::string name = room.state.nameOf(id);
+	if(name.empty())
+	{
+		RsIdentityDetails details;
+		if(mIdentity->getIdDetails(id, details)) name = details.mNickname;
+	}
+	return name;
+}
+
+uint64_t p3DistantRooms::helloPeriodMs() const
+{
+	return std::max<uint64_t>(1000, HELLO_PERIOD_MS/mTimeScale);
+}
+
+void p3DistantRooms::onLinkUp(const RsGxsTunnelId& tunnel, uint64_t now)
+{
+	RsDistantRoomId roomId;
+	RsGxsId from;
+	if(!mRouter->resolve(tunnel, roomId, from)) return;
+	Room* room = findRoom(roomId);
+	if(!room || room->isConductor || from != room->conductorId) return;
+
+	// What never left (a JOIN made while the link was down) goes before HELLO:
+	// the conductor answers the HELLO of members only.
+	resendOutbox(*room, now);
+	sendHello(*room, room->conductorId, now);
+}
+
+/******************************************************************************/
+/* Room logic                                                                 */
+/******************************************************************************/
+
+p3DistantRooms::Room* p3DistantRooms::findRoom(const RsDistantRoomId& roomId)
+{
+	auto it = mRooms.find(roomId);
+	return it == mRooms.end() ? nullptr : it->second.get();
+}
+
+DistantRoomRoute p3DistantRooms::routeOf(const Room& room) const
+{
+	DistantRoomRoute r;
+	r.mRoomId = room.state.roomId();
+	r.mIsConductor = room.isConductor;
+	r.mOwnId = room.ownId;
+	r.mConductorId = room.conductorId;
+	return r;
+}
+
+void p3DistantRooms::count(Verdict v)
+{
+	switch(v)
+	{
+	case Verdict::OK:            break;
+	case Verdict::BAD_SIGNATURE: ++mStats.mRejectedBadSignature; break;
+	case Verdict::NOT_ALLOWED:   ++mStats.mRejectedNotAllowed; break;
+	case Verdict::DUPLICATE:     ++mStats.mRejectedDuplicate; break;
+	case Verdict::BAD_CHAIN:     ++mStats.mRejectedBadChain; break;
+	case Verdict::MALFORMED:     ++mStats.mRejectedMalformed; break;
+	}
+}
+
+bool p3DistantRooms::sign(RsItem* item, RsTlvKeySignature& signature, const RsGxsId& id)
+{
+	std::vector<uint8_t> b = RsDistantRoomCodec::toBytes(item, RsSerializationFlags::SIGNATURE);
+	uint32_t error = 0;
+	return !b.empty()
+	        && mGixs->signData(b.data(), static_cast<uint32_t>(b.size()), id, signature, error);
+}
+
+bool p3DistantRooms::makeEvent(Room& room, RsDistantRoomEventItem& ev, std::vector<uint8_t>& bytes)
+{
+	ev.mRoomId = room.state.roomId();
+	ev.mAuthor = room.ownId;
+	ev.mCounter = ++room.ownCounter;
+	ev.mSendTime = static_cast<uint64_t>(time(nullptr));
+	if(ev.mKind != Kind::CREATE && ev.mPrev.empty())
+		ev.mPrev.push_back(room.state.lastHash());
+	// Every event but CREATE carries its author's nickname, so that members
+	// who do not know the identity can name it.
+	if(ev.mKind != Kind::CREATE && ev.mName.empty())
+	{
+		RsIdentityDetails details;
+		if(mIdentity->getIdDetails(room.ownId, details)) ev.mName = details.mNickname;
+	}
+
+	if(!sign(&ev, ev.mSignature, room.ownId)) return false;
+	bytes = RsDistantRoomCodec::toBytes(&ev);
+	return !bytes.empty();
+}
+
+bool p3DistantRooms::submitOwnEvent(Room& room, RsDistantRoomEventItem& ev, Sha1CheckSum* hash)
+{
+	if(!room.state.initialised()) return false;
+
+	std::vector<uint8_t> bytes;
+	if(!makeEvent(room, ev, bytes)) return false;
+	const uint64_t now = nowMs();
+
+	if(room.isConductor)
+	{
+		Verdict v = room.state.applyEvent(ev, bytes, now);
+		if(v != Verdict::OK) return false;
+		forwardEvent(room, ev, bytes);
+	}
+	else
+	{
+		// The conductor orders the log: the event takes effect here when it
+		// comes back. Check now that it would be accepted.
+		DistantRoomState trial(room.state);
+		if(trial.applyEvent(ev, bytes, now) != Verdict::OK) return false;
+
+		RsDistantRoomBlob b;
+		b.mBytes = bytes;
+		if(mRouter->sendTo(room.state.roomId(), room.conductorId, bytes)) b.mTime = now;
+		room.outbox.push_back(b);
+	}
+
+	if(hash) *hash = RsDirUtil::sha1sum(bytes.data(), bytes.size());
+	stateChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
+	return true;
+}
+
+void p3DistantRooms::storeMessage(
+        Room& room, const RsDistantRoomMsgItem& msg, const std::vector<uint8_t>& bytes, uint64_t now )
+{
+	StoredMsg m;
+	m.blob.mBytes = bytes;
+	m.blob.mTime = now;
+	m.msg.mAuthor = msg.mAuthor;
+	m.msg.mCounter = msg.mCounter;
+	m.msg.mSendTime = static_cast<rstime_t>(msg.mSendTime);
+	m.msg.mRecvTime = static_cast<rstime_t>(now);
+	m.msg.mText = msg.mText;
+	room.messages.push_back(std::move(m));
+	stateChanged();
+}
+
+std::vector<RsGxsId> p3DistantRooms::recipients(const Room& room, const RsGxsId& except) const
+{
+	std::vector<RsGxsId> to;
+	for(const auto& m : room.state.members())
+		if(m.second.role != Role::NONE && m.first != room.ownId && m.first != except)
+			to.push_back(m.first);
+	return to;
+}
+
+void p3DistantRooms::forwardEvent(Room& room, const RsDistantRoomEventItem& ev, const std::vector<uint8_t>& bytes)
+{
+	std::vector<RsGxsId> to = recipients(room, RsGxsId());
+
+	// The member who leaves or is expelled learns it too.
+	const RsGxsId gone = ev.mKind == Kind::EXPEL ? ev.mTarget
+	                   : ev.mKind == Kind::LEAVE ? ev.mAuthor : RsGxsId();
+	if(!gone.isNull() && gone != room.ownId && std::find(to.begin(), to.end(), gone) == to.end())
+		to.push_back(gone);
+
+	uint32_t sent = 0, skipped = 0;
+	mRouter->broadcast(room.state.roomId(), to, bytes, sent, skipped);
+	mStats.mForwarded += sent;
+	mStats.mQueued += skipped;
+}
+
+void p3DistantRooms::forwardMessage(Room& room, const RsGxsId& author, const std::vector<uint8_t>& bytes)
+{
+	uint32_t sent = 0, skipped = 0;
+	mRouter->broadcast(room.state.roomId(), recipients(room, author), bytes, sent, skipped);
+	if(room.isConductor)
+	{
+		mStats.mForwarded += sent;
+		mStats.mQueued += skipped;
+	}
+}
+
+void p3DistantRooms::receiveForRoom(Room& room, const RsGxsId& from, const std::vector<uint8_t>& bytes)
+{
+	if(!handleItem(room, from, bytes, true, !room.isConductor))
+	{
+		Pending p;
+		p.from = from;
+		p.bytes = bytes;
+		p.sinceMs = nowMs();
+		room.pending.push_back(std::move(p));
+
+		if(room.pending.size() > PENDING_MAX_ITEMS)
+		{
+			handleItem(room, room.pending.front().from, room.pending.front().bytes, false, false);
+			room.pending.erase(room.pending.begin());
+		}
+		return;
+	}
+	retryPending(room);
+}
+
+void p3DistantRooms::retryPending(Room& room)
+{
+	bool progress = true;
+	while(progress && !room.pending.empty())
+	{
+		progress = false;
+		for(auto it = room.pending.begin(); it != room.pending.end();)
+			if(handleItem(room, it->from, it->bytes, false, true))
+			{
+				it = room.pending.erase(it);
+				progress = true;
+			}
+			else ++it;
+	}
+}
+
+bool p3DistantRooms::handleItem(
+        Room& room, const RsGxsId& from, const std::vector<uint8_t>& bytes,
+        bool firstTry, bool mayDefer )
+{
+	if(firstTry) ++mStats.mItemsReceived;
+
+	std::unique_ptr<RsItem> item( RsDistantRoomCodec::fromBytes(
+	                                  bytes.data(), static_cast<uint32_t>(bytes.size()) ) );
+	auto* ri = dynamic_cast<RsDistantRoomItem*>(item.get());
+	if(!ri || ri->mVersion < 1 || ri->mRoomId != room.state.roomId())
+	{
+		count(Verdict::MALFORMED);
+		return true;
+	}
+
+	if(auto* ev = dynamic_cast<RsDistantRoomEventItem*>(ri))
+		return handleEvent(room, from, *ev, bytes, mayDefer);
+	if(auto* msg = dynamic_cast<RsDistantRoomMsgItem*>(ri))
+		return handleMessage(room, from, *msg, bytes, mayDefer);
+	if(auto* hello = dynamic_cast<RsDistantRoomHelloItem*>(ri))
+	{
+		handleHello(room, from, *hello);
+		return true;
+	}
+
+	count(Verdict::MALFORMED);
+	return true;
+}
+
+bool p3DistantRooms::handleEvent(
+        Room& room, const RsGxsId& from, const RsDistantRoomEventItem& ev,
+        const std::vector<uint8_t>& bytes, bool mayDefer )
+{
+	const uint64_t now = nowMs();
+
+	if(room.isConductor)
+	{
+		// In a star, a member hands over its own events only.
+		if(ev.mAuthor != from)
+		{
+			count(Verdict::NOT_ALLOWED);
+			return true;
+		}
+		Verdict v = room.state.applyEvent(ev, bytes, now);
+		if(v == Verdict::DUPLICATE) return true;	// a member sending again what we hold
+		if(v != Verdict::OK)
+		{
+			count(v);
+			return true;
+		}
+		forwardEvent(room, ev, bytes);
+		stateChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
+		return true;
+	}
+
+	if(from != room.conductorId)
+	{
+		count(Verdict::NOT_ALLOWED);
+		return true;
+	}
+
+	// The log must be the room of the invitation, conducted by the identity the
+	// invitation named.
+	if(!room.state.initialised() && ev.mKind == Kind::CREATE && ev.mTarget != room.conductorId)
+	{
+		count(Verdict::NOT_ALLOWED);
+		return true;
+	}
+
+	Verdict v = room.state.applyEvent(ev, bytes, now);
+	// The conductor sends an event live and again in a catch-up that crossed it.
+	if(v == Verdict::DUPLICATE) return true;
+	if((v == Verdict::BAD_CHAIN || v == Verdict::NOT_ALLOWED) && mayDefer)
+		return false;	// an earlier event has not arrived yet
+	if(v != Verdict::OK)
+	{
+		count(v);
+		return true;
+	}
+
+	if(room.name.empty() || ev.mKind == Kind::CREATE) room.name = room.state.name();
+	pruneOutbox(room, 0);
+	// Expelled: nothing more to say to the conductor, and nothing to get from it.
+	if(removed(room)) mRouter->removeRoute(room.state.roomId());
+	stateChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
+	return true;
+}
+
+bool p3DistantRooms::handleMessage(
+        Room& room, const RsGxsId& from, const RsDistantRoomMsgItem& msg,
+        const std::vector<uint8_t>& bytes, bool mayDefer )
+{
+	if( (room.isConductor && msg.mAuthor != from)
+	        || (!room.isConductor && from != room.conductorId) )
+	{
+		count(Verdict::NOT_ALLOWED);
+		return true;
+	}
+
+	Verdict v = room.state.checkMessage(msg, room.isConductor);
+	if(v == Verdict::NOT_ALLOWED && mayDefer && !room.isConductor)
+		return false;	// its author's JOIN has not arrived yet
+	// From the conductor, a message sent live and again in a catch-up that
+	// crossed it. On the conductor a duplicate is counted: members do not send
+	// a message twice within a HELLO period, a replay does.
+	if(v == Verdict::DUPLICATE && !room.isConductor) return true;
+	if(v != Verdict::OK)
+	{
+		count(v);
+		return true;
+	}
+
+	room.state.markSeen(msg.mAuthor, msg.mCounter);
+	storeMessage(room, msg, bytes, nowMs());
+	if(room.isConductor) forwardMessage(room, msg.mAuthor, bytes);
+	stateChanged(RsConfigMgr::CheckPriority::SAVE_OFTEN);
+	return true;
+}
+
+void p3DistantRooms::handleHello(Room& room, const RsGxsId& from, const RsDistantRoomHelloItem& hello)
+{
+	if(room.isConductor)
+	{
+		if(room.state.isMember(from)) answerHello(room, from, hello);
+		else tellRemoved(room, from, hello);	// a JOIN still on its way: nothing for it yet
+		return;
+	}
+
+	if(from != room.conductorId)
+	{
+		count(Verdict::NOT_ALLOWED);
+		return;
+	}
+
+	// The conductor's HELLO: what it holds of ours.
+	auto hw = hello.mHighWater.find(room.ownId);
+	pruneOutbox(room, hw == hello.mHighWater.end() ? 0 : hw->second);
+
+	// It holds a later message of ours than we know of (our state came back
+	// from an older save): our counter goes past it.
+	if( hw != hello.mHighWater.end() && hw->second > room.ownCounter
+	        && hw->second < std::numeric_limits<uint64_t>::max()/2 )
+	{
+		room.ownCounter = hw->second;
+		stateChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
+	}
+}
+
+void p3DistantRooms::answerHello(Room& room, const RsGxsId& member, const RsDistantRoomHelloItem& hello)
+{
+	const RsDistantRoomId& roomId = room.state.roomId();
+
+	// Events after the last one the member holds; all of them if we do not
+	// know that one.
+	const std::vector<RsDistantRoomBlob>& log = room.state.log();
+	size_t start = 0;
+	if(!hello.mLastEvent.isNull())
+	{
+		int i = room.state.eventIndex(hello.mLastEvent);
+		start = i >= 0 ? static_cast<size_t>(i) + 1 : 0;
+	}
+	for(size_t i = start; i < log.size(); ++i)
+		if(mRouter->sendTo(roomId, member, log[i].mBytes)) ++mStats.mForwarded;
+
+	// Messages it lacks, from those accepted since it joined.
+	auto mi = room.state.members().find(member);
+	const uint64_t joined = mi == room.state.members().end() ? 0 : mi->second.joinedAtMs;
+
+	for(const StoredMsg& m : room.messages)
+	{
+		if(m.msg.mAuthor == member || m.blob.mTime < joined) continue;
+		auto h = hello.mHighWater.find(m.msg.mAuthor);
+		if(h != hello.mHighWater.end() && m.msg.mCounter <= h->second) continue;
+		if(mRouter->sendTo(roomId, member, m.blob.mBytes)) ++mStats.mForwarded;
+	}
+
+	sendHello(room, member, nowMs());
+}
+
+void p3DistantRooms::tellRemoved(Room& room, const RsGxsId& id, const RsDistantRoomHelloItem& hello)
+{
+	// Expelled while away, or before its JOIN came: it learns it from the log up
+	// to the event that removed it, nothing after, and stops calling.
+	const int last = room.state.removedAt(id);
+	if(last < 0) return;
+
+	const std::vector<RsDistantRoomBlob>& log = room.state.log();
+	size_t start = 0;
+	if(!hello.mLastEvent.isNull())
+	{
+		int i = room.state.eventIndex(hello.mLastEvent);
+		start = i >= 0 ? static_cast<size_t>(i) + 1 : 0;
+	}
+	for(size_t i = start; i <= static_cast<size_t>(last) && i < log.size(); ++i)
+		if(mRouter->sendTo(room.state.roomId(), id, log[i].mBytes)) ++mStats.mForwarded;
+}
+
+bool p3DistantRooms::removed(const Room& room)
+{
+	return !room.isConductor && room.state.removedAt(room.ownId) >= 0;
+}
+
+void p3DistantRooms::sendHello(Room& room, const RsGxsId& to, uint64_t now)
+{
+	RsDistantRoomHelloItem h;
+	h.mRoomId = room.state.roomId();
+	h.mEventCount = static_cast<uint32_t>(room.state.log().size());
+	h.mLastEvent = room.state.lastHash();
+	h.mHighWater = room.state.highWater();
+
+	std::vector<uint8_t> bytes = RsDistantRoomCodec::toBytes(&h);
+	if(!bytes.empty()) mRouter->sendTo(room.state.roomId(), to, bytes);
+	if(!room.isConductor) room.lastHelloMs = now;
+}
+
+void p3DistantRooms::resendOutbox(Room& room, uint64_t now)
+{
+	// Never sent, or not confirmed for a whole HELLO period.
+	for(RsDistantRoomBlob& b : room.outbox)
+		if( (b.mTime == 0 || b.mTime + helloPeriodMs() <= now)
+		        && mRouter->sendTo(room.state.roomId(), room.conductorId, b.mBytes) )
+			b.mTime = now;
+}
+
+void p3DistantRooms::pruneOutbox(Room& room, uint64_t confirmedCounter)
+{
+	bool changed = false;
+	for(auto it = room.outbox.begin(); it != room.outbox.end();)
+	{
+		std::unique_ptr<RsItem> item( RsDistantRoomCodec::fromBytes(
+		                                  it->mBytes.data(), static_cast<uint32_t>(it->mBytes.size()) ) );
+		bool done = !item;	// unreadable: drop it
+		if(dynamic_cast<RsDistantRoomEventItem*>(item.get()))
+			done = room.state.hasEvent(RsDirUtil::sha1sum(it->mBytes.data(), it->mBytes.size()));
+		else if(auto* msg = dynamic_cast<RsDistantRoomMsgItem*>(item.get()))
+			done = msg->mCounter <= confirmedCounter;
+
+		if(done)
+		{
+			it = room.outbox.erase(it);
+			changed = true;
+		}
+		else ++it;
+	}
+	if(changed) stateChanged(RsConfigMgr::CheckPriority::SAVE_OFTEN);
+}
+
+/******************************************************************************/
+/* API                                                                        */
+/******************************************************************************/
+
+bool p3DistantRooms::ensureOwnKey(const RsGxsId& id)
+{
+	for(int i = 0; i < OWN_KEY_WAIT_STEPS; ++i)
+	{
+		RsTlvPrivateRSAKey privateKey;
+		RsTlvPublicRSAKey publicKey;
+		if(mGixs->getPrivateKey(id, privateKey) && mGixs->getKey(id, publicKey))
+			return true;
+		mGixs->requestPrivateKey(id);
+		std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	}
+	RsWarn() << __PRETTY_FUNCTION__ << " the keys of " << id << " are not available." << std::endl;
+	return false;
+}
+
+bool p3DistantRooms::ownIdOf(const RsDistantRoomId& roomId, RsGxsId& ownId)
+{
+	RS_STACK_MUTEX(mMtx);
+	Room* room = findRoom(roomId);
+	if(!room) return false;
+	ownId = room->ownId;
+	return true;
+}
+
+bool p3DistantRooms::createRoom(
+        const std::string& name, const RsGxsId& ownerId,
+        const RsDistantRoomPolicy& policy, RsDistantRoomId& roomId )
+{
+	if(!mGixs->isOwnId(ownerId) || !ensureOwnKey(ownerId)) return false;
+
+	// The room identity: made for the room, so that members cannot link it to
+	// the identities of the host.
+	RsGxsId conductorId;
+	if(!mIdentity->createIdentity(conductorId, "room " + name, RsGxsImage(), true)
+	        || conductorId.isNull())
+		return false;
+
+	RsTlvPublicRSAKey ownerKey, conductorKey;
+	if( !ensureOwnKey(conductorId) || !mGixs->getKey(ownerId, ownerKey)
+	        || !mGixs->getKey(conductorId, conductorKey) )
+	{
+		mIdentity->deleteIdentity(conductorId);
+		return false;
+	}
+
+	RS_STACK_MUTEX(mMtx);
+
+	const RsDistantRoomId id = RsDistantRoomId::random();
+	std::unique_ptr<Room> room(new Room(id));
+	room->isConductor = true;
+	room->name = name;
+	room->ownId = ownerId;
+	room->conductorId = conductorId;
+	room->conductorKey = conductorKey;
+
+	RsDistantRoomEventItem ev;
+	ev.mKind = Kind::CREATE;
+	ev.mName = name;
+	ev.mTarget = conductorId;
+	ev.mPolicy = policy;
+	ev.mKey = ownerKey;
+	ev.mTargetKey = conductorKey;
+
+	std::vector<uint8_t> bytes;
+	if( !makeEvent(*room, ev, bytes)
+	        || room->state.applyEvent(ev, bytes, nowMs()) != Verdict::OK )
+	{
+		RsErr() << __PRETTY_FUNCTION__ << " cannot make the creation event of room " << name << std::endl;
+		return false;
+	}
+
+	mRouter->addRoute(routeOf(*room));
+	mRooms[id] = std::move(room);
+	roomId = id;
+	stateChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
+	return true;
+}
+
+bool p3DistantRooms::inviteToRoom(
+        const RsDistantRoomId& roomId, const RsGxsId& inviteeId, std::string& invitation )
+{
+	RsGxsId own;
+	if(inviteeId.isNull() || !ownIdOf(roomId, own) || !ensureOwnKey(own)) return false;
+
+	RS_STACK_MUTEX(mMtx);
+	Room* room = findRoom(roomId);
+	if(!room) return false;
+
+	RsDistantRoomEventItem ev;
+	ev.mKind = Kind::INVITE;
+	ev.mTarget = inviteeId;
+
+	Sha1CheckSum inviteHash;
+	if(!submitOwnEvent(*room, ev, &inviteHash)) return false;
+
+	RsDistantRoomInvitationItem inv;
+	inv.mRoomId = roomId;
+	inv.mName = room->state.name();
+	inv.mConductorId = room->state.conductorId();
+	inv.mConductorKey = room->state.conductorKey();
+	inv.mInvitee = inviteeId;
+	inv.mInviteEvent = inviteHash;
+
+	std::vector<uint8_t> bytes = RsDistantRoomCodec::toBytes(&inv);
+	if(bytes.empty()) return false;
+	RsBase64::encode(bytes.data(), bytes.size(), invitation, true, true);
+	return true;
+}
+
+bool p3DistantRooms::joinRoom(const std::string& invitation, RsDistantRoomId& roomId)
+{
+	std::vector<uint8_t> bytes;
+	if(RsBase64::decode(invitation, bytes) || bytes.empty()) return false;
+
+	std::unique_ptr<RsItem> item( RsDistantRoomCodec::fromBytes(
+	                                  bytes.data(), static_cast<uint32_t>(bytes.size()) ) );
+	auto* inv = dynamic_cast<RsDistantRoomInvitationItem*>(item.get());
+	if(!inv || inv->mVersion < 1 || inv->mRoomId.isNull() || inv->mInviteEvent.isNull())
+		return false;
+	if(!DistantRoomState::verifyKey(inv->mConductorKey, inv->mConductorId)) return false;
+	if(!mGixs->isOwnId(inv->mInvitee) || !ensureOwnKey(inv->mInvitee)) return false;
+
+	RsTlvPublicRSAKey ownKey;
+	if(!mGixs->getKey(inv->mInvitee, ownKey)) return false;
+
+	RS_STACK_MUTEX(mMtx);
+	if(findRoom(inv->mRoomId)) return false;	// already in that room
+
+	std::unique_ptr<Room> room(new Room(inv->mRoomId));
+	room->name = inv->mName;
+	room->ownId = inv->mInvitee;
+	room->conductorId = inv->mConductorId;
+	room->conductorKey = inv->mConductorKey;
+
+	// JOIN follows its INVITE; it takes effect when the conductor sends it back
+	// with the log.
+	RsDistantRoomEventItem ev;
+	ev.mKind = Kind::JOIN;
+	ev.mPrev.push_back(inv->mInviteEvent);
+	ev.mRef = inv->mInviteEvent;
+	ev.mKey = ownKey;
+
+	std::vector<uint8_t> evBytes;
+	if(!makeEvent(*room, ev, evBytes)) return false;
+
+	RsDistantRoomBlob b;
+	b.mBytes = evBytes;	// mTime 0: sent when the link comes up
+	room->outbox.push_back(b);
+
+	mRouter->addRoute(routeOf(*room));
+	roomId = inv->mRoomId;
+	mRooms[roomId] = std::move(room);
+	stateChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
+	return true;
+}
+
+bool p3DistantRooms::sendRoomMessage(
+        const RsDistantRoomId& roomId, const std::string& text, uint64_t& counter )
+{
+	RsGxsId own;
+	if(text.empty() || !ownIdOf(roomId, own) || !ensureOwnKey(own)) return false;
+
+	RS_STACK_MUTEX(mMtx);
+	Room* room = findRoom(roomId);
+	if(!room || !room->state.mayPost(room->ownId)) return false;
+
+	RsDistantRoomMsgItem msg;
+	msg.mRoomId = roomId;
+	msg.mAuthor = room->ownId;
+	msg.mCounter = room->ownCounter + 1;
+	msg.mSendTime = static_cast<uint64_t>(time(nullptr));
+	msg.mText = text;
+	if(!sign(&msg, msg.mSignature, room->ownId)) return false;
+
+	std::vector<uint8_t> bytes = RsDistantRoomCodec::toBytes(&msg);
+	if(bytes.empty()) return false;
+
+	const uint64_t now = nowMs();
+	room->ownCounter = msg.mCounter;
+	room->state.markSeen(msg.mAuthor, msg.mCounter);
+	storeMessage(*room, msg, bytes, now);
+
+	if(room->isConductor)
+		forwardMessage(*room, msg.mAuthor, bytes);
+	else
+	{
+		RsDistantRoomBlob b;
+		b.mBytes = bytes;
+		if(mRouter->sendTo(roomId, room->conductorId, bytes)) b.mTime = now;
+		room->outbox.push_back(b);
+	}
+
+	counter = msg.mCounter;
+	// Saved soon enough that the counters skipped at load cover those used
+	// since the last save.
+	stateChanged( room->ownCounter >= room->savedCounter + OWN_COUNTER_SKIP/2
+	              ? RsConfigMgr::CheckPriority::SAVE_NOW : RsConfigMgr::CheckPriority::SAVE_OFTEN );
+	return true;
+}
+
+bool p3DistantRooms::getRoomMessages(
+        const RsDistantRoomId& roomId, rstime_t sinceRecvTimeMs,
+        std::vector<RsDistantRoomMessage>& messages )
+{
+	RS_STACK_MUTEX(mMtx);
+	Room* room = findRoom(roomId);
+	if(!room) return false;
+
+	messages.clear();
+	std::map<RsGxsId, std::string> names;
+	for(const StoredMsg& m : room->messages)
+		if(m.msg.mRecvTime > sinceRecvTimeMs)
+		{
+			messages.push_back(m.msg);
+			auto n = names.find(m.msg.mAuthor);
+			if(n == names.end())
+				n = names.emplace(m.msg.mAuthor, nameIn(*room, m.msg.mAuthor)).first;
+			messages.back().mAuthorName = n->second;
+		}
+	return true;
+}
+
+bool p3DistantRooms::getRooms(std::vector<RsDistantRoomId>& roomIds)
+{
+	RS_STACK_MUTEX(mMtx);
+	roomIds.clear();
+	for(const auto& r : mRooms) roomIds.push_back(r.first);
+	return true;
+}
+
+bool p3DistantRooms::getRoomInfo(const RsDistantRoomId& roomId, RsDistantRoomInfo& info)
+{
+	RS_STACK_MUTEX(mMtx);
+	Room* room = findRoom(roomId);
+	if(!room) return false;
+
+	const DistantRoomState& s = room->state;
+	info = RsDistantRoomInfo();
+	info.mRoomId = roomId;
+	info.mName = room->name;
+	info.mConductorId = room->conductorId;
+	info.mOwnId = room->ownId;
+	info.mIsConductor = room->isConductor;
+	info.mOwnRole = s.roleOf(room->ownId);
+	info.mPolicy = s.policy();
+	info.mConductorReachable = room->isConductor || mRouter->reachable(roomId, room->conductorId);
+	info.mRemoved = removed(*room);
+	info.mEventCount = static_cast<uint32_t>(s.log().size());
+	info.mMessageCount = static_cast<uint32_t>(room->messages.size());
+
+	const bool seeList = room->isConductor || s.canSeeMembers(info.mOwnRole);
+	for(const auto& m : s.members())
+	{
+		if(m.second.role == Role::NONE) continue;
+		++info.mMemberCount;
+		if(!seeList) continue;
+
+		RsDistantRoomMember dm;
+		dm.mId = m.first;
+		dm.mRole = m.second.role;
+		dm.mReachable = room->isConductor
+		        && (m.first == room->ownId || mRouter->reachable(roomId, m.first));
+		dm.mName = nameIn(*room, m.first);
+		info.mMembers.push_back(dm);
+	}
+	return true;
+}
+
+bool p3DistantRooms::setRoomPolicy(const RsDistantRoomId& roomId, const RsDistantRoomPolicy& policy)
+{
+	RsGxsId own;
+	if(!ownIdOf(roomId, own) || !ensureOwnKey(own)) return false;
+
+	RS_STACK_MUTEX(mMtx);
+	Room* room = findRoom(roomId);
+	if(!room) return false;
+
+	RsDistantRoomEventItem ev;
+	ev.mKind = Kind::SETTINGS;
+	ev.mPolicy = policy;
+	return submitOwnEvent(*room, ev);
+}
+
+bool p3DistantRooms::setMemberRole(
+        const RsDistantRoomId& roomId, const RsGxsId& memberId, RsDistantRoomRole role )
+{
+	RsGxsId own;
+	if(!ownIdOf(roomId, own) || !ensureOwnKey(own)) return false;
+
+	RS_STACK_MUTEX(mMtx);
+	Room* room = findRoom(roomId);
+	if(!room) return false;
+
+	RsDistantRoomEventItem ev;
+	ev.mKind = Kind::ROLE;
+	ev.mTarget = memberId;
+	ev.mRole = role;
+	return submitOwnEvent(*room, ev);
+}
+
+bool p3DistantRooms::expelMember(const RsDistantRoomId& roomId, const RsGxsId& memberId)
+{
+	RsGxsId own;
+	if(!ownIdOf(roomId, own) || !ensureOwnKey(own)) return false;
+
+	RS_STACK_MUTEX(mMtx);
+	Room* room = findRoom(roomId);
+	if(!room) return false;
+
+	RsDistantRoomEventItem ev;
+	ev.mKind = Kind::EXPEL;
+	ev.mTarget = memberId;
+	return submitOwnEvent(*room, ev);
+}
+
+bool p3DistantRooms::leaveRoom(const RsDistantRoomId& roomId)
+{
+	RsGxsId own;
+	if(!ownIdOf(roomId, own)) return false;
+	const bool haveKey = ensureOwnKey(own);
+
+	RsGxsId roomIdentity;
+	{
+		RS_STACK_MUTEX(mMtx);
+		Room* room = findRoom(roomId);
+		if(!room) return false;
+
+		if(room->isConductor)
+			roomIdentity = room->conductorId;	// the room ends with its conductor
+		else if(haveKey && room->state.isMember(room->ownId))
+		{
+			// Best effort: the conductor may not get it, the room is forgotten anyway.
+			RsDistantRoomEventItem ev;
+			ev.mKind = Kind::LEAVE;
+			std::vector<uint8_t> bytes;
+			if(makeEvent(*room, ev, bytes))
+				mRouter->sendTo(roomId, room->conductorId, bytes);
+		}
+
+		mRouter->removeRoute(roomId);
+		mRooms.erase(roomId);
+		stateChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
+	}
+
+	flushWork();
+	if(!roomIdentity.isNull()) mIdentity->deleteIdentity(roomIdentity);
+	return true;
+}
+
+bool p3DistantRooms::eraseRoomHistory(const RsDistantRoomId& roomId)
+{
+	RS_STACK_MUTEX(mMtx);
+	Room* room = findRoom(roomId);
+	if(!room) return false;
+
+	// Erased messages stay known as seen, so that a copy coming back is a duplicate.
+	for(const StoredMsg& m : room->messages)
+		room->state.forgetUpTo(m.msg.mAuthor, m.msg.mCounter);
+	room->messages.clear();
+	stateChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
+	return true;
+}
+
+bool p3DistantRooms::getRoomStats(RsDistantRoomStats& stats)
+{
+	RS_STACK_MUTEX(mMtx);
+	stats = mStats;
+	stats.mLinksUp = mRouter->linksUp();
+	return true;
+}
+
+bool p3DistantRooms::getRoomsRevision(uint64_t& revision)
+{
+	revision = mRevision;
+	return true;
+}
+
+void p3DistantRooms::stateChanged(RsConfigMgr::CheckPriority priority)
+{
+	++mRevision;
+	IndicateConfigChanged(priority);
+}
+
+bool p3DistantRooms::injectRoomItem(
+        const RsDistantRoomId& roomId, const RsGxsId& fromId, const std::string& itemBase64 )
+{
+	std::vector<uint8_t> bytes;
+	if(RsBase64::decode(itemBase64, bytes) || bytes.empty()) return false;
+
+	RS_STACK_MUTEX(mMtx);
+	Room* room = findRoom(roomId);
+	if(!room) return false;
+
+	receiveForRoom(*room, fromId, bytes);
+	return true;
+}
+
+bool p3DistantRooms::getLastRoomItem(const RsDistantRoomId& roomId, std::string& itemBase64)
+{
+	RS_STACK_MUTEX(mMtx);
+	Room* room = findRoom(roomId);
+	if(!room || room->messages.empty()) return false;
+
+	const std::vector<uint8_t>& b = room->messages.back().blob.mBytes;
+	RsBase64::encode(b.data(), b.size(), itemBase64, true, true);
+	return true;
+}
+
+bool p3DistantRooms::setRoomTimeScale(uint32_t factor)
+{
+	if(!factor) return false;
+	RS_STACK_MUTEX(mMtx);
+	mTimeScale = factor;
+	return true;
+}
+
+/******************************************************************************/
+/* Configuration                                                              */
+/******************************************************************************/
+
+RsSerialiser* p3DistantRooms::setupSerialiser()
+{
+	RsSerialiser* rss = new RsSerialiser;
+	rss->addSerialType(new RsDistantRoomSerialiser);
+	return rss;
+}
+
+bool p3DistantRooms::saveList(bool& cleanup, std::list<RsItem*>& items)
+{
+	cleanup = true;
+	RS_STACK_MUTEX(mMtx);
+
+	for(auto& r : mRooms)
+	{
+		Room& room = *r.second;
+		auto* c = new RsDistantRoomConfigItem;
+		c->mRoomId = r.first;
+		c->mName = room.name;
+		c->mIsConductor = room.isConductor;
+		c->mOwnId = room.ownId;
+		c->mConductorId = room.conductorId;
+		c->mConductorKey = room.conductorKey;
+		c->mOwnCounter = room.ownCounter;
+		room.savedCounter = room.ownCounter;
+		c->mEvents = room.state.log();
+		// mHistorySecs 0: members keep the history in memory only.
+		if(room.isConductor || room.state.policy().mHistorySecs)
+			for(const StoredMsg& m : room.messages) c->mMessages.push_back(m.blob);
+		c->mOutbox = room.outbox;
+		c->mFloors = room.state.floors();
+		items.push_back(c);
+	}
+	return true;
+}
+
+bool p3DistantRooms::loadList(std::list<RsItem*>& items)
+{
+	RS_STACK_MUTEX(mMtx);
+
+	for(RsItem* it : items)
+	{
+		auto* c = dynamic_cast<RsDistantRoomConfigItem*>(it);
+		if(c && !c->mRoomId.isNull() && !mRooms.count(c->mRoomId))
+		{
+			std::unique_ptr<Room> room(new Room(c->mRoomId));
+			room->isConductor = c->mIsConductor;
+			room->name = c->mName;
+			room->ownId = c->mOwnId;
+			room->conductorId = c->mConductorId;
+			room->conductorKey = c->mConductorKey;
+			// The counters used since the last save were lost if the node
+			// crashed: the next ones start past them. A save takes up to 2 s
+			// even when asked at once, and a node may crash again before it:
+			// the counter starts at the clock too, in milliseconds, which no
+			// node posting fewer than 1000 messages a second can have reached.
+			room->savedCounter = c->mOwnCounter;
+			room->ownCounter = std::max(c->mOwnCounter + OWN_COUNTER_SKIP, nowMs());
+			room->outbox = c->mOutbox;
+
+			// The state is computed again from the log, with every check.
+			for(const RsDistantRoomBlob& b : c->mEvents)
+			{
+				std::unique_ptr<RsItem> i( RsDistantRoomCodec::fromBytes(
+				                               b.mBytes.data(), static_cast<uint32_t>(b.mBytes.size()) ) );
+				auto* ev = dynamic_cast<RsDistantRoomEventItem*>(i.get());
+				if(!ev || room->state.applyEvent(*ev, b.mBytes, b.mTime) != Verdict::OK)
+				{
+					RsErr() << __PRETTY_FUNCTION__ << " room " << c->mRoomId
+					        << ": the saved log does not check from event "
+					        << room->state.log().size() << " on." << std::endl;
+					break;
+				}
+			}
+
+			for(const auto& f : c->mFloors) room->state.forgetUpTo(f.first, f.second);
+
+			for(const RsDistantRoomBlob& b : c->mMessages)
+			{
+				std::unique_ptr<RsItem> i( RsDistantRoomCodec::fromBytes(
+				                               b.mBytes.data(), static_cast<uint32_t>(b.mBytes.size()) ) );
+				auto* msg = dynamic_cast<RsDistantRoomMsgItem*>(i.get());
+				if(!msg) continue;
+				room->state.markSeen(msg->mAuthor, msg->mCounter);
+				storeMessage(*room, *msg, b.mBytes, b.mTime);
+			}
+
+			if(!removed(*room)) mRouter->addRoute(routeOf(*room));
+			mRooms[c->mRoomId] = std::move(room);
+		}
+		delete it;
+	}
+	items.clear();
+	return true;
+}
