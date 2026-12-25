@@ -49,6 +49,8 @@ static const uint32_t RS_GXS_TUNNEL_DH_STATUS_HALF_KEY_DONE = 0x0001 ;
 static const uint32_t RS_GXS_TUNNEL_DH_STATUS_KEY_AVAILABLE = 0x0002 ;
 
 static const uint32_t RS_GXS_TUNNEL_DELAY_BETWEEN_RESEND     = 10 ; // re-send every 10 secs.
+static const rstime_t RS_GXS_TUNNEL_FRIEND_REDIG_WINDOW     = 60 ; // after a friend connects, dig again the lost tunnels for that long...
+static const rstime_t RS_GXS_TUNNEL_FRIEND_REDIG_MIN_DELAY  = 20 ; // ...at most once every 20 secs for each of them.
 static const rstime_t RS_GXS_TUNNEL_DH_RESTART_MIN_DELAY     = 10 ; // min delay between two DH restarts caused by bad packets on one virtual peer
 static const uint32_t RS_GXS_TUNNEL_DATA_PRINT_STORAGE_DELAY = 600 ; // store old message ids for 10 minutes.
 
@@ -69,7 +71,7 @@ static const uint8_t GXS_TUNNEL_MIN_MINOR_VERSION = 0x00 ;
 RsGxsTunnelService *rsGxsTunnel = NULL ;
 
 p3GxsTunnelService::p3GxsTunnelService(RsGixs *pids) 
-            : mGixs(pids), mGxsTunnelMtx("GXS tunnel")
+            : mGixs(pids), mGxsTunnelMtx("GXS tunnel"), mLastFriendConnection(0)
 {
 	mTurtle = NULL ;
 
@@ -120,6 +122,22 @@ int p3GxsTunnelService::tick()
     flush() ;
 
     return 0 ;
+}
+
+void p3GxsTunnelService::statusChange(const std::list<pqiServicePeer>& plist)
+{
+    for(const pqiServicePeer& peer: plist)
+        if(peer.actions & RS_SERVICE_PEER_CONNECTED)
+            mLastFriendConnection = time(NULL) ;
+}
+
+bool p3GxsTunnelService::locked_handshakeInProgress(const TurtleFileHash& hash) const
+{
+    for(const auto& vpid: _gxs_tunnel_virtual_peer_ids)
+        if(vpid.second.hash == hash && vpid.second.status != RS_GXS_TUNNEL_DH_STATUS_KEY_AVAILABLE)
+            return true ;
+
+    return false ;
 }
 
 RsServiceInfo p3GxsTunnelService::getServiceInfo()
@@ -293,7 +311,20 @@ void p3GxsTunnelService::flush()
 
                 // The hash this side asked turtle to monitor: turtle only re-digs a hash it handles.
                 mTurtle->forceReDiggTunnels( it->second.hash );
+                it->second.last_forced_dig = now ;
             }
+        }
+
+        // 3 - a friend that connects may be the relay that was missing: do not wait for the next period of turtle, which
+        //     can be 50 secs away. Tried again for a while, since that friend may not be connected to the next node yet.
+
+        if(it->second.status == RS_GXS_TUNNEL_STATUS_TUNNEL_DN && it->second.direction == RsTurtleGenericTunnelItem::DIRECTION_SERVER
+                && now < mLastFriendConnection + RS_GXS_TUNNEL_FRIEND_REDIG_WINDOW
+                && now >= it->second.last_forced_dig + RS_GXS_TUNNEL_FRIEND_REDIG_MIN_DELAY
+                && !locked_handshakeInProgress(it->second.hash))
+        {
+            mTurtle->forceReDiggTunnels( it->second.hash );
+            it->second.last_forced_dig = now ;
         }
         
         // send keep alive packets to active tunnels.
@@ -1753,6 +1784,7 @@ void p3GxsTunnelService::startClientGxsTunnelConnection(const RsGxsId& to_gxs_id
     info.own_gxs_id = from_gxs_id ;
     info.to_gxs_id = to_gxs_id ;
     info.hash = hash ;
+    info.last_forced_dig = now ;	// turtle digs a new hash by itself right away
     info.direction = RsTurtleGenericTunnelItem::DIRECTION_SERVER ;
     info.virtual_peer_id.clear();
     info.client_services.insert(service_id) ;
