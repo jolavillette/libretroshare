@@ -33,6 +33,7 @@
 #endif
 #include <math.h>
 #include <stdlib.h>
+#include "util/rsrandom.h"
 #include "retroshare/rspeers.h"
 #include "ftchunkmap.h"
 #include "util/rstime.h"
@@ -627,9 +628,9 @@ uint32_t ChunkMap::getAvailableChunk(const RsPeerId& peer_id,bool& map_is_too_ol
 		{
 			case FileChunksInfo::CHUNK_STRATEGY_SEQUENTIAL:   chosen_chunk_number = 0 ;
 																		    break ;
-			case FileChunksInfo::CHUNK_STRATEGY_RANDOM:      chosen_chunk_number = rand() % available_chunks ;
+			case FileChunksInfo::CHUNK_STRATEGY_RANDOM:      chosen_chunk_number = RsRandom::random_u32() % available_chunks ;
 																		    break ;
-			case FileChunksInfo::CHUNK_STRATEGY_PROGRESSIVE: chosen_chunk_number = rand() % std::min(available_chunks, available_chunks_before_max_dist+FT_CHUNKMAP_MAX_CHUNK_JUMP) ;
+			case FileChunksInfo::CHUNK_STRATEGY_PROGRESSIVE: chosen_chunk_number = RsRandom::random_u32() % std::min(available_chunks, available_chunks_before_max_dist+FT_CHUNKMAP_MAX_CHUNK_JUMP) ;
 																		    break ;
 			case FileChunksInfo::CHUNK_STRATEGY_STREAMING:
 																			 {
