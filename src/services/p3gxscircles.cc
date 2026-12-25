@@ -34,6 +34,7 @@
 #include "retroshare/rspeers.h"
 #include "rsserver/p3face.h"
 
+#include <algorithm>
 #include <sstream>
 #include <stdio.h>
 
@@ -129,6 +130,7 @@ RsGxsCircleEvent::~RsGxsCircleEvent() = default;
 //#define OWNID_RELOAD_DELAY		10
 
 #define GXSID_LOAD_CYCLE		10	// GXSID completes a load in this period.
+#define GXSID_MAX_RELOAD_DELAY		300	// longest wait between two reloads of missing member keys
 
 #define MIN_CIRCLE_LOAD_GAP		5
 #define GXS_CIRCLE_DELAY_TO_FORCE_MEMBERSHIP_UPDATE	 60	// re-check every 1 mins. Normally this shouldn't be necessary since notifications inform abotu new messages.
@@ -1222,6 +1224,9 @@ RsGxsCircleCache::RsGxsCircleCache()
     mStatus = CircleEntryCacheStatus::NO_DATA_YET;
     mAllIdsHere = false;
     mDoIAuthorAMembershipMsg = false;
+    mMissingKeys = 0;
+    mReloadIdsDelay = 0;
+    mReloadIdsScheduled = false;
 
 	return;
 }
@@ -1467,6 +1472,8 @@ bool p3GxsCircles::cache_load_for_token(uint32_t token)
 	    cache.loadBaseCircle(group);
 	    delete item;
 
+	    const uint32_t missing_before = cache.mMissingKeys;
+
 	    if(locked_processLoadingCacheEntry(cache))
 		{
 #ifdef DEBUG_CIRCLES
@@ -1490,7 +1497,7 @@ bool p3GxsCircles::cache_load_for_token(uint32_t token)
             cache.mStatus = CircleEntryCacheStatus::UPDATING;
 
 		    /* schedule event to try reload gxsIds */
-		    RsTickEvent::schedule_in(CIRCLE_EVENT_RELOADIDS, GXSID_LOAD_CYCLE, id.toStdString());
+		    locked_scheduleReloadIds(cache, cache.mMissingKeys < missing_before);
 	    }
         mShouldSendCacheUpdateNotification = true;
     }
@@ -1512,6 +1519,7 @@ bool p3GxsCircles::locked_processLoadingCacheEntry(RsGxsCircleCache& cache)
 	std::cerr << "Processing External Circle " << cache.mCircleId << std::endl;
 #endif
 	bool all_ids_here = true;
+	uint32_t missing_keys = 0;
 
 	// Do we actually need to retrieve the missing keys for all members of a circle???
 	// These keys are needed for subscribtion request signature checking. But this is only
@@ -1559,6 +1567,7 @@ bool p3GxsCircles::locked_processLoadingCacheEntry(RsGxsCircleCache& cache)
 				mIdentities->requestKey(pit->first, peers,RsIdentityUsage(RsServiceType::GXSCIRCLE,RsIdentityUsage::CIRCLE_MEMBERSHIP_CHECK,RsGxsGroupId(cache.mCircleId)));
 
 				all_ids_here = false;
+				++missing_keys;
 			}
 		}
 #ifdef DEBUG_CIRCLES
@@ -1567,7 +1576,29 @@ bool p3GxsCircles::locked_processLoadingCacheEntry(RsGxsCircleCache& cache)
 #endif
 	}
 
+	cache.mMissingKeys = missing_keys;
+	if(all_ids_here)
+		cache.mReloadIdsDelay = 0;	// the next missing key starts from GXSID_LOAD_CYCLE again
 	return all_ids_here;
+}
+
+// Each reload asks the identity service again for every missing member key,
+// which reads them from its database again. A key that is nowhere may never
+// come: while no missing key arrives, the delay doubles, from GXSID_LOAD_CYCLE
+// up to GXSID_MAX_RELOAD_DELAY; it is back to GXSID_LOAD_CYCLE after a
+// progress. One pending reload per circle.
+void p3GxsCircles::locked_scheduleReloadIds(RsGxsCircleCache& cache, bool progress)
+{
+	if(progress || cache.mReloadIdsDelay == 0)
+		cache.mReloadIdsDelay = GXSID_LOAD_CYCLE;
+	else
+		cache.mReloadIdsDelay = std::min<uint32_t>(2 * cache.mReloadIdsDelay, GXSID_MAX_RELOAD_DELAY);
+
+	if(cache.mReloadIdsScheduled)
+		return;
+
+	cache.mReloadIdsScheduled = true;
+	RsTickEvent::schedule_in(CIRCLE_EVENT_RELOADIDS, cache.mReloadIdsDelay, cache.mCircleId.toStdString());
 }
 
 bool p3GxsCircles::cache_reloadids(const RsGxsCircleId &circleId)
@@ -1580,6 +1611,10 @@ bool p3GxsCircles::cache_reloadids(const RsGxsCircleId &circleId)
     RsStackMutex stack(mCircleMtx); /********** STACK LOCKED MTX ******/
 
     RsGxsCircleCache& cache(mCircleCache[circleId]);
+
+    // this event was the pending one
+    cache.mReloadIdsScheduled = false;
+    const uint32_t missing_before = cache.mMissingKeys;
 
     /* fetch from loadMap */
 
@@ -1606,8 +1641,8 @@ bool p3GxsCircles::cache_reloadids(const RsGxsCircleId &circleId)
 	    std::cerr << "  Unprocessed peers. Requesting reload for circle " << circleId << std::endl;
 #endif
 
-	    /* schedule event to try reload gxsIds */
-	    RsTickEvent::schedule_in(CIRCLE_EVENT_RELOADIDS, GXSID_LOAD_CYCLE, circleId.toStdString());
+	    /* schedule event to try reload gxsIds, later while no missing key arrives */
+	    locked_scheduleReloadIds(cache, cache.mMissingKeys < missing_before);
     }
 
     return true;
@@ -1758,7 +1793,7 @@ bool p3GxsCircles::locked_checkCircleCacheForAutoSubscribe(RsGxsCircleCache& cac
 		std::cerr << "  own ids not loaded yet." << std::endl;
 
 		/* schedule event to try reload gxsIds */
-		RsTickEvent::schedule_in(CIRCLE_EVENT_RELOADIDS, GXSID_LOAD_CYCLE, cache.mCircleId.toStdString());
+		locked_scheduleReloadIds(cache, true);
 		return false ;
 	}
 
