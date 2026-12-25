@@ -206,15 +206,24 @@ Expression *LinearizedExpression::toExpr(const LinearizedExpression& e)
     return toExpr(e,i,j,k) ;
 }
 
-void LinearizedExpression::readStringExpr(const LinearizedExpression& e,int& n_ints,int& n_strings,std::list<std::string>& strings,bool& b,StringOperator& op) 
+bool LinearizedExpression::readStringExpr(const LinearizedExpression& e,int& n_ints,int& n_strings,std::list<std::string>& strings,bool& b,StringOperator& op) 
 {
+    strings.clear();
+    if(n_ints + 2 >= (int)e._ints.size())
+        return false;
+
     op = static_cast<StringOperator>(e._ints[n_ints++]) ;
     b = e._ints[n_ints++] ;
     int n = e._ints[n_ints++] ;
 
-    strings.clear() ;
+    // n comes from the network: compare without adding to it, which could overflow.
+    if(n < 0 || n > (int)e._strings.size() - n_strings)
+        return false;
+
     for(int i=0;i<n;++i)
         strings.push_back(e._strings[n_strings++]) ;
+
+    return true;
 }
 
 std::string LinearizedExpression::GetStrings()
@@ -230,11 +239,15 @@ std::string LinearizedExpression::GetStrings()
 
 Expression *LinearizedExpression::toExpr(const LinearizedExpression& e,int& n_tok,int& n_ints,int& n_strings) 
 {
+    // Bound recursion and refuse to walk past the end of attacker-controlled vectors.
+    if(n_tok >= (int)e._tokens.size() || n_tok > 64)
+        return nullptr;
     LinearizedExpression::token tok = static_cast<LinearizedExpression::token>(e._tokens[n_tok++]) ;
 
     switch(tok)
     {
     case EXPR_DATE:  {
+        if(n_ints + 2 >= (int)e._ints.size()) return nullptr;
         RelOperator op = static_cast<RelOperator>(e._ints[n_ints++]) ;
         int lv = e._ints[n_ints++] ;
         int hv = e._ints[n_ints++] ;
@@ -243,6 +256,7 @@ Expression *LinearizedExpression::toExpr(const LinearizedExpression& e,int& n_to
     }
 
     case EXPR_POP:	  {
+        if(n_ints + 2 >= (int)e._ints.size()) return nullptr;
         RelOperator op = static_cast<RelOperator>(e._ints[n_ints++]) ;
         int lv = e._ints[n_ints++] ;
         int hv = e._ints[n_ints++] ;
@@ -250,6 +264,7 @@ Expression *LinearizedExpression::toExpr(const LinearizedExpression& e,int& n_to
         return new PopExpression(op,lv,hv) ;
     }
     case EXPR_SIZE:  {
+        if(n_ints + 2 >= (int)e._ints.size()) return nullptr;
         RelOperator op = static_cast<RelOperator>(e._ints[n_ints++]) ;
         int lv = e._ints[n_ints++] ;
         int hv = e._ints[n_ints++] ;
@@ -261,7 +276,9 @@ Expression *LinearizedExpression::toExpr(const LinearizedExpression& e,int& n_to
         StringOperator op ;
         bool b ;
 
-        readStringExpr(e,n_ints,n_strings,strings,b,op) ;
+        if(!readStringExpr(e,n_ints,n_strings,strings,b,op))
+            return nullptr;
+
         return new HashExpression(op,strings) ;
     }
     case EXPR_NAME:	{
@@ -269,7 +286,8 @@ Expression *LinearizedExpression::toExpr(const LinearizedExpression& e,int& n_to
         StringOperator op ;
         bool b ;
 
-        readStringExpr(e,n_ints,n_strings,strings,b,op) ;
+        if(!readStringExpr(e,n_ints,n_strings,strings,b,op))
+            return nullptr;
 
         return new NameExpression(op,strings,b) ;
     }
@@ -278,7 +296,8 @@ Expression *LinearizedExpression::toExpr(const LinearizedExpression& e,int& n_to
         StringOperator op ;
         bool b ;
 
-        readStringExpr(e,n_ints,n_strings,strings,b,op) ;
+        if(!readStringExpr(e,n_ints,n_strings,strings,b,op))
+            return nullptr;
 
         return new PathExpression(op,strings,b) ;
     }
@@ -287,19 +306,29 @@ Expression *LinearizedExpression::toExpr(const LinearizedExpression& e,int& n_to
         StringOperator op ;
         bool b ;
 
-        readStringExpr(e,n_ints,n_strings,strings,b,op) ;
+        if(!readStringExpr(e,n_ints,n_strings,strings,b,op))
+            return nullptr;
 
         return new ExtExpression(op,strings,b) ;
     }
     case EXPR_COMP:	{
+        if(n_ints >= (int)e._ints.size()) return nullptr;
         LogicalOperator op = static_cast<LogicalOperator>(e._ints[n_ints++]) ;
 
         Expression *e1 = toExpr(e,n_tok,n_ints,n_strings) ;
         Expression *e2 = toExpr(e,n_tok,n_ints,n_strings) ;
 
+        if(!e1 || !e2)
+        {
+            delete e1;
+            delete e2;
+            return nullptr;
+        }
+
         return new CompoundExpression(op,e1,e2) ;
     }
     case EXPR_SIZE_MB: {
+        if(n_ints + 2 >= (int)e._ints.size()) return nullptr;
         RelOperator op = static_cast<RelOperator>(e._ints[n_ints++]) ;
         int lv = e._ints[n_ints++] ;
         int hv = e._ints[n_ints++] ;
