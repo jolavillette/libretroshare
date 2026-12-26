@@ -195,7 +195,9 @@ private:
  * rings act as random shortcuts. A ring neighbour whose link goes down (10 s
  * after) or does not come up (30 s after) is skipped: the member links to the
  * next one too, and so on, so that the members online stay joined until the
- * presence announces drop the absent ones from the rings. With 2 + 2 x mChords
+ * presence announces drop the absent ones from the rings. A neighbour on
+ * several rings counts once: the member links to the next ones of the last ring
+ * too, so that it has 2 + 2 x mChords links at least. With 2 + 2 x mChords
  * links or more per member, every member links to all the others.
  *
  * Members the presence announces leave out are not dug for, but for a probe:
@@ -203,7 +205,7 @@ private:
  * way of the sorted ring, for a short while. Two parts of a room that lost
  * each other (each one thinks the other is away) find each other again so.
  *
- * Both ends of a pair compute the same links. The smaller identity opens the
+ * Both ends of a pair of ring neighbours compute the same links. The smaller identity opens the
  * link; the other one opens it only if it is still down after a grace delay,
  * so that the two do not dig the same tunnel at once. A link nobody needs any
  * more is closed after a linger delay, by the end that opened it.
@@ -262,6 +264,7 @@ private:
 		std::vector<std::vector<RsGxsId> > rings;
 		std::map<RsGxsId, uint64_t> wanted;	/// peer -> wanted since
 		std::set<RsGxsId> probes;			/// absent members probed now: no grace
+		std::set<RsGxsId> extras;			/// members on top of the ring neighbours: no grace
 	};
 
 	const Link* linkOf(const Pair& p, RsGxsTunnelId* id = nullptr) const;
