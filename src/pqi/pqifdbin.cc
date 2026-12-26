@@ -31,7 +31,7 @@
 #endif
 
 RsFdBinInterface::RsFdBinInterface(int file_descriptor, bool is_socket)
-    : mCLintConnt(file_descriptor),mIsSocket(is_socket),mIsActive(false)
+    : mBufMtx("RsFdBinInterface"),mCLintConnt(file_descriptor),mIsSocket(is_socket),mIsActive(false)
 {
     mTotalReadBytes=0;
     mTotalInBufferBytes=0;
@@ -72,6 +72,8 @@ void RsFdBinInterface::setSocket(int s)
 }
 int RsFdBinInterface::tick()
 {
+    RS_STACK_MUTEX(mBufMtx);
+
     if(!mIsActive)
     {
         static rstime_t last(0);
@@ -116,7 +118,7 @@ int RsFdBinInterface::read_pending()
         RsDbg() << "Reached END of the stream!" ;
         RsDbg() << "Closing socket! mTotalInBufferBytes = " << mTotalInBufferBytes ;
 
-        close();
+        locked_close();
         return mTotalInBufferBytes;
     }
     if(readbytes < 0)
@@ -254,6 +256,8 @@ RsFdBinInterface::~RsFdBinInterface()
 
 void RsFdBinInterface::clean()
 {
+    RS_STACK_MUTEX(mBufMtx);
+
     for(auto p:in_buffer) free(p.first);
     for(auto p:out_buffer) free(p.first);
 
@@ -263,17 +267,24 @@ void RsFdBinInterface::clean()
 
 int RsFdBinInterface::readline(void *data, int len)
 {
+    RS_STACK_MUTEX(mBufMtx);
     int n=0;
 
     for(auto p:in_buffer)
         for(int i=0;i<p.second;++i,++n)
             if((n+1==len) || static_cast<unsigned char*>(p.first)[i] == '\n')
-                return readdata(data,n+1);
+                return locked_readdata(data,n+1);
 
     return 0;
 }
 
 int RsFdBinInterface::readdata(void *data, int len)
+{
+    RS_STACK_MUTEX(mBufMtx);
+    return locked_readdata(data,len);
+}
+
+int RsFdBinInterface::locked_readdata(void *data, int len)
 {
     // Expected behavior of BinInterface: when the full amount of bytes (len bytes) can not be provided, we keep the data.
 
@@ -356,6 +367,8 @@ int RsFdBinInterface::senddata(void *data, int len)
     }
 
     memcpy(ptr,data,len);
+
+    RS_STACK_MUTEX(mBufMtx);
     out_buffer.push_back(std::make_pair(ptr,len));
 
     mTotalOutBufferBytes += len;
@@ -368,16 +381,19 @@ int RsFdBinInterface::netstatus()
 
 int RsFdBinInterface::isactive()
 {
+    RS_STACK_MUTEX(mBufMtx);
     return mIsActive || mTotalInBufferBytes>0;
 }
 
 bool RsFdBinInterface::moretoread(uint32_t /* usec */)
 {
+    RS_STACK_MUTEX(mBufMtx);
     return mTotalInBufferBytes > 0;
 }
 
 bool RsFdBinInterface::moretowrite(uint32_t /* usec */)
 {
+    RS_STACK_MUTEX(mBufMtx);
     return mTotalOutBufferBytes > 0 ;
 }
 
@@ -388,8 +404,14 @@ bool RsFdBinInterface::cansend(uint32_t)
 
 int RsFdBinInterface::close()
 {
+    RS_STACK_MUTEX(mBufMtx);
+    return locked_close();
+}
+
+int RsFdBinInterface::locked_close()
+{
     RsDbg() << "Stopping network interface" << std::endl;
-    if(moretoread(0) || moretowrite(0))
+    if(mTotalInBufferBytes > 0 || mTotalOutBufferBytes > 0)
         RsWarn() << "Interface still has " << mTotalInBufferBytes << " / " << mTotalOutBufferBytes << "bytes in/out buffers" << std::endl;
 
     mIsActive = false;
