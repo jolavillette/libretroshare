@@ -28,6 +28,7 @@
 #include "util/rsnet.h"
 
 #include <list>
+#include <atomic>
 
 class pqiperson;
 struct RsPeerCryptoParams;
@@ -175,6 +176,10 @@ private:
 	//int waittimes;
 	rstime_t lastHeartbeatReceived; // use to track connection failure
 	pqipersongrp *pqipg; /* parent for callback */
+
+	/* Set when a link comes up, cleared by the first item received over it
+	 * (RecvItem() runs in the streamer thread, hence atomic). */
+	std::atomic<bool> mAwaitingFirstItem;
 };
 
 #endif
