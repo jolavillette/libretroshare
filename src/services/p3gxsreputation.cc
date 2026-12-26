@@ -1126,8 +1126,8 @@ bool p3GxsReputation::setOwnOpinion(
 	mReputationsUpdated = true;	
 	mLastBannedNodesUpdate = 0 ;	// for update of banned nodes
     
-	// Switched to periodic save due to scale of data.
-	IndicateConfigChanged();		
+	// Saved within a minute, not at each vote, due to scale of data.
+	IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_OFTEN);
 
 	// The reputation is part of the identity's details: the pages that show this identity or its posts draw them
 	// again (a board page shows the posts of a banned author redacted).
