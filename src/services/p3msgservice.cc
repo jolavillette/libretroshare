@@ -1722,7 +1722,8 @@ uint32_t p3MsgService::sendMail(
     auto msi = initMIRsMsg(msgInfo);
 
     msi->msg.msgId = getNewUniqueMsgId();
-    msi->msg.msgFlags = RS_MSG_FLAGS_DISTANT | RS_MSG_FLAGS_PENDING;
+    // OUTGOING: loadList() puts a mail without it in the Inbox.
+    msi->msg.msgFlags = RS_MSG_FLAGS_OUTGOING | RS_MSG_FLAGS_DISTANT | RS_MSG_FLAGS_PENDING;
 
     mSentMessages[msi->msg.msgId] = msi;
 
