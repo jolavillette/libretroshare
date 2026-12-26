@@ -49,12 +49,12 @@
  * same admin, say); such a pair may leave members in different states, until
  * a deterministic order of concurrent events is added.
  *
- * Room where plain members invite (mInviteRole below ADMIN): two of them may
- * invite the same identity at the same time, so each of these invitations is
- * good for one JOIN. An invitation by a member is always accepted in the log,
- * so that the members agree on it; it has no effect on an identity that is a
- * member already, or that was expelled and is not invited back by the owner or
- * an admin.
+ * Public room (mPublic): every member is a writer and may invite; nobody has
+ * the rights of an owner or an admin, so no event but INVITE, JOIN and LEAVE is
+ * accepted after the creation. Two members may invite the same identity at the
+ * same time: each invitation is good for one JOIN. One that comes after the
+ * JOIN stays in the log, without effect, so that every member keeps the same
+ * log.
  *
  * CLOSE, by the owner, ends the room: no event and no new message is accepted
  * after it.
@@ -123,9 +123,7 @@ public:
 	int removedAt(const RsGxsId& id) const;
 	bool canSeeMembers(RsDistantRoomRole role) const;
 	bool mayPost(const RsGxsId& id) const;
-	bool mayInvite(RsDistantRoomRole role) const;
-	/// An INVITE of target signed by a member of that role would let it join.
-	bool inviteCounts(RsDistantRoomRole role, const RsGxsId& target) const;
+	bool mayInvite(const RsGxsId& id) const;
 	/// the owner closed the room
 	bool closed() const { return mClosed; }
 	/// send time of the CLOSE, seconds, the owner's clock
@@ -162,9 +160,8 @@ private:
 	RsGxsId mConductorId;
 	RsTlvPublicRSAKey mConductorKey;
 	std::map<RsGxsId, Member> mMembers;			/// every identity that was a member, role NONE once gone
-	/// pending invitations: invitee -> INVITE hashes (the last one only, where admins alone invite)
+	/// pending invitations: invitee -> INVITE hashes (the last one only, but in a public room)
 	std::map<RsGxsId, std::set<Sha1CheckSum> > mInvites;
-	std::set<RsGxsId> mExpelled;				/// expelled, and not joined again since
 	std::map<RsGxsId, int> mRemovedAt;			/// expelled members and invitees, members who left
 	bool mClosed = false;
 	uint64_t mClosedAt = 0;

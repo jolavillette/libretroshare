@@ -85,15 +85,10 @@ bool DistantRoomState::mayPost(const RsGxsId& id) const
 	return !mClosed && r != Role::NONE && r >= mPolicy.mPostRole;
 }
 
-bool DistantRoomState::mayInvite(RsDistantRoomRole role) const
+bool DistantRoomState::mayInvite(const RsGxsId& id) const
 {
-	return !mClosed && role != Role::NONE && (role >= Role::ADMIN || role >= mPolicy.mInviteRole);
-}
-
-bool DistantRoomState::inviteCounts(RsDistantRoomRole role, const RsGxsId& target) const
-{
-	return mayInvite(role) && !target.isNull() && !isMember(target)
-	        && (role >= Role::ADMIN || !mExpelled.count(target));
+	const Role r = roleOf(id);
+	return !mClosed && (r >= Role::ADMIN || (mPolicy.mPublic && r != Role::NONE));
 }
 
 int DistantRoomState::eventIndex(const Sha1CheckSum& h) const
@@ -127,9 +122,9 @@ DistantRoomState::Verdict DistantRoomState::checkRights(const RsDistantRoomEvent
 		return Verdict::BAD_CHAIN;	// only as the first event
 
 	case Kind::INVITE:
-		if(!mayInvite(author) || ev.mTarget.isNull()) return Verdict::NOT_ALLOWED;
-		// Where members invite, the log keeps an invitation without effect.
-		if(target != Role::NONE && mPolicy.mInviteRole >= Role::ADMIN) return Verdict::NOT_ALLOWED;
+		if(!mayInvite(ev.mAuthor) || ev.mTarget.isNull()) return Verdict::NOT_ALLOWED;
+		// Public room: another member's invitation may have been used already.
+		if(target != Role::NONE && !mPolicy.mPublic) return Verdict::NOT_ALLOWED;
 		return Verdict::OK;
 
 	case Kind::JOIN:
@@ -191,13 +186,18 @@ DistantRoomState::Verdict DistantRoomState::applyEvent(
 
 		mName = ev.mName;
 		mPolicy = ev.mPolicy;
-		// Plain members invite in a mesh room only.
-		if(!mesh()) mPolicy.mInviteRole = Role::ADMIN;
+		if(!mesh()) mPolicy.mPublic = false;
+		if(mPolicy.mPublic)
+		{
+			mPolicy.mPostRole = Role::WRITER;
+			mPolicy.mJoinRole = Role::WRITER;
+			mPolicy.mListVisibility = RsDistantRoomListVisibility::ALL;
+		}
 		mOwner = ev.mAuthor;
 		mConductorId = ev.mTarget;
 		mConductorKey = ev.mTargetKey;
 		Member& m = mMembers[ev.mAuthor];
-		m.role = Role::OWNER;
+		m.role = mPolicy.mPublic ? Role::WRITER : Role::OWNER;
 		m.key = ev.mKey;
 		m.hasKey = true;
 		m.joinedAtMs = nowMs;
@@ -230,15 +230,14 @@ DistantRoomState::Verdict DistantRoomState::applyEvent(
 		switch(ev.mKind)
 		{
 		case Kind::INVITE:
-			if(!inviteCounts(roleOf(ev.mAuthor), ev.mTarget)) break;
-			if(mPolicy.mInviteRole >= Role::ADMIN) mInvites[ev.mTarget].clear();
+			if(isMember(ev.mTarget)) break;
+			if(!mPolicy.mPublic) mInvites[ev.mTarget].clear();
 			mInvites[ev.mTarget].insert(hash);
 			break;
 		case Kind::JOIN:
 		{
 			mInvites.erase(ev.mAuthor);
 			mRemovedAt.erase(ev.mAuthor);
-			mExpelled.erase(ev.mAuthor);
 			Member& m = mMembers[ev.mAuthor];
 			m.role = mPolicy.mJoinRole == Role::OWNER ? Role::ADMIN : mPolicy.mJoinRole;
 			if(m.role == Role::NONE) m.role = Role::READER;
@@ -256,20 +255,18 @@ DistantRoomState::Verdict DistantRoomState::applyEvent(
 			break;
 		case Kind::EXPEL:
 			mInvites.erase(ev.mTarget);
-			mExpelled.insert(ev.mTarget);
 			if(mMembers.count(ev.mTarget)) mMembers[ev.mTarget].role = Role::NONE;
 			mRemovedAt[ev.mTarget] = static_cast<int>(mLog.size());	// the index this event takes
 			break;
 		case Kind::SETTINGS:
 		{
-			// The routing and who may invite are the ones the room was created with.
+			// The routing is the one the room was created with.
 			const RsDistantRoomRouting routing = mPolicy.mRouting;
 			const uint8_t chords = mPolicy.mMeshChords;
-			const Role inviteRole = mPolicy.mInviteRole;
 			mPolicy = ev.mPolicy;
 			mPolicy.mRouting = routing;
-			mPolicy.mInviteRole = inviteRole;
 			mPolicy.mMeshChords = chords;
+			mPolicy.mPublic = false;	// a public room has no SETTINGS
 			break;
 		}
 		case Kind::CLOSE:

@@ -68,7 +68,7 @@ enum class RsDistantRoomRole : uint8_t
 	READER = 1,	/// reads only
 	WRITER = 2,	/// reads and posts
 	ADMIN  = 3,	/// posts, invites, expels readers and writers, changes settings
-	OWNER  = 4	/// everything; one per room
+	OWNER  = 4	/// everything; one per room, none in a public room
 };
 
 enum class RsDistantRoomListVisibility : uint8_t
@@ -102,10 +102,10 @@ struct RsDistantRoomPolicy : RsSerializable
 	/// mesh: rings in a shuffled order on top of the sorted one, each one up
 	/// to two more tunnels per member; 0 = the sorted ring only. Fixed at creation.
 	uint8_t mMeshChords = 1;
-	/// lowest role that may invite. Below ADMIN in mesh rooms only: any member
-	/// of that role invites, but an expelled identity is invited back by the
-	/// owner and the admins only. Fixed at creation.
-	RsDistantRoomRole mInviteRole = RsDistantRoomRole::ADMIN;
+	/// Public room, mesh only, fixed at creation: every member, its creator
+	/// included, is a writer who may invite. Nobody owns the room: there are no
+	/// admins, no expulsion, no change of settings, and nobody closes it.
+	bool mPublic = false;
 
 	void serial_process( RsGenericSerializer::SerializeJob j,
 	                     RsGenericSerializer::SerializeContext& ctx ) override
@@ -117,7 +117,7 @@ struct RsDistantRoomPolicy : RsSerializable
 		RS_SERIAL_PROCESS(mHistorySecs);
 		RS_SERIAL_PROCESS(mRouting);
 		RS_SERIAL_PROCESS(mMeshChords);
-		RS_SERIAL_PROCESS(mInviteRole);
+		RS_SERIAL_PROCESS(mPublic);
 	}
 };
 
@@ -286,7 +286,8 @@ public:
 	 * @param[in] roomId room
 	 * @param[in] inviteeId identity invited
 	 * @param[out] invitation text the invitee passes to joinRoom()
-	 * @return false if this node may not invite under the room policy
+	 * @return false if this node may not invite under the room policy, or if the
+	 *	identity is a member already
 	 */
 	virtual bool inviteToRoom( const RsDistantRoomId& roomId,
 	                           const RsGxsId& inviteeId,
