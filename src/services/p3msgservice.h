@@ -24,6 +24,7 @@
 
 #include <list>
 #include <map>
+#include <set>
 #include <iostream>
 
 #include "pqi/pqi.h"
@@ -267,6 +268,9 @@ private:
     bool mDistantMessagingEnabled ;
     uint32_t mDistantMessagePermissions ;
     bool mShouldEnableDistantMessaging ;
+
+    // Own identities registered with the global router (tick thread only).
+    std::set<RsGxsId> mDistantMessagingRegisteredIds ;
 
 	p3GxsTrans& mGxsTransServ;
 
