@@ -26,6 +26,7 @@
 #include <string>
 #include <list>
 #include <vector>
+#include <system_error>
 
 #include "retroshare/rstokenservice.h"
 #include "retroshare/rsgxsifacehelper.h"
@@ -38,6 +39,10 @@
 #include "util/rsdeprecate.h"
 
 class RsIdentity;
+
+/// Defined when RsIdentity::resetSynchronization() exists, for the code that
+/// builds against several versions of the library.
+#define RS_IDENTITY_RESET_SYNCHRONIZATION 1
 
 /**
  * Pointer to global instance of RsIdentity service implementation
@@ -559,6 +564,18 @@ public:
 	        const RsGxsId& id,
 	        const std::vector<RsPeerId>& peers = std::vector<RsPeerId>() ) = 0;
 
+	/**
+	 * @brief Forget when each friend last sent identity news, and ask the
+	 *  friends online again at once: they send their whole lists, and the
+	 *  identities this node knows get their newer versions (new names,
+	 *  avatars, signatures). Unknown identities still come only when asked
+	 *  for. It costs data (a list can hold thousands of identities): call it
+	 *  only on a request of the user.
+	 * @jsonapi{development}
+	 * @return success or error details
+	 */
+	virtual std::error_condition resetSynchronization() = 0;
+
 	/// default base URL used for indentity links @see exportIdentityLink
 	static const std::string DEFAULT_IDENTITY_BASE_URL;
 
@@ -596,6 +613,7 @@ public:
 
 	/**
 	 * @brief Import identity from full link
+	 * @jsonapi{development}
 	 * @param[in] link identity link either in radix or link format
 	 * @param[out] id optional storage for parsed identity
 	 * @param[out] errMsg optional storage for error message, meaningful only in

@@ -164,12 +164,20 @@ public:
         bool getPriority(const RsFileHash& hash,DwlSpeed& p);
         void setPriority(const RsFileHash& hash,DwlSpeed p);
 
+		// Speed new downloads start with. Downloads already in the list keep theirs.
+		DwlSpeed defaultDownloadSpeed();
+		void setDefaultDownloadSpeed(DwlSpeed s);
+
 		// Action on queue position
 		//
         void moveInQueue(const RsFileHash& hash,QueueMove mv) ;
 		void clearQueue() ;
 		void setQueueSize(uint32_t size) ;
 		uint32_t getQueueSize() ;
+
+		/// The progress of the downloads is saved every few minutes only: marks it for the final save at quit,
+		/// so that a restart takes the downloads back where they stopped.
+		void indicateTransfersChanged();
 
 		/* get Details of File Transfers */
         void FileDownloads(std::list<RsFileHash> &hashs);
@@ -266,6 +274,7 @@ public:
         std::map<RsFileHash,RsFileTransfer*> mPendingChunkMaps ;
 
 		FileChunksInfo::ChunkStrategy mDefaultChunkStrategy ;
+		DwlSpeed mDefaultDownloadSpeed ;
 
 		uint32_t _max_active_downloads ;   // maximum number of simultaneous downloads
 		uint32_t _max_uploads_per_friend ; // maximum number of uploads per friend. 0 means unlimited.

@@ -385,10 +385,16 @@ int	pqissllistenbase::acceptconnection()
 #endif
 /********************************** WINDOWS/UNIX SPECIFIC PART ******************/
 
+	// Not fatal: without it the link only runs with Nagle, as it always did.
+	unix_tcp_nodelay(fd);
+
     std::cerr << "(II) Checking incoming connection address: " << sockaddr_storage_iptostring(remote_addr) ;
-        if(rsBanList != NULL && !rsBanList->isAddressAccepted(remote_addr, RSBANLIST_CHECKING_FLAGS_BLACKLIST))
+        uint32_t check_result = RSBANLIST_CHECK_RESULT_UNKNOWN;
+        uint32_t ban_reason = RSBANLIST_REASON_UNKNOWN;
+        if(rsBanList != NULL && !rsBanList->isAddressAccepted(remote_addr, RSBANLIST_CHECKING_FLAGS_BLACKLIST, check_result, ban_reason)
+                && ban_reason == RSBANLIST_REASON_USER)
         {
-            std::cerr << " => early rejected at this point, because of blacklist." << std::endl;
+            std::cerr << " => early rejected at this point, because of user-set blacklist." << std::endl;
 #ifndef WINDOWS_SYS
             close(fd);
 #else
@@ -396,6 +402,14 @@ int	pqissllistenbase::acceptconnection()
 #endif
             return false ;
         }
+        else if(check_result == RSBANLIST_CHECK_RESULT_BLACKLISTED)
+            // Automatically gathered bans (DHT-flagged masquerading IPs,
+            // auto-banned /24 ranges) catch the shared exit addresses of
+            // CGNAT users (mobile/4G) wholesale. Let the SSL handshake run:
+            // authenticated friends are accepted in pqissl::accept_locked(),
+            // anyone else fails certificate validation anyway.
+            std::cerr << " => blacklisted address (automatic ban, reason " << ban_reason
+                      << "). Deferring decision to certificate authentication." << std::endl;
         else
             std::cerr << " => Accepted (i.e. whitelisted, or not blacklisted)." << std::endl;
         
@@ -525,6 +539,8 @@ int	pqissllistenbase::continueSSL(IncomingSSLInfo& incoming_connexion_info, bool
     else
         std::cerr << "  no info." << std::endl;
 #endif
+
+	X509_free(x509); // SSL_get_peer_certificate() hands out a reference; the SSL keeps its own
 
 	// if it succeeds
 	if (0 < completeConnection(fd, incoming_connexion_info))
@@ -874,6 +890,16 @@ int pqissllistener::finaliseConnection(int fd, SSL *ssl, const RsPeerId& peerId,
 		return -1;
 	}
 
+	if (it->second->keepsOwnDialedLink())
+	{
+		RsInfo() << "pqissllistener: " << peerId << " dialed us from "
+		         << sockaddr_storage_tostring(remote_addr) << " while the link we "
+		         << "dialed to it has just come up: both sides dialed at once, "
+		         << "keeping the link dialed by the lower SSL id (ours), closing "
+		         << "this one" << std::endl;
+		return -1;
+	}
+
 	pqioutput(PQL_WARNING, pqissllistenzone,
 	          "pqissllistener::finaliseConnection() matched peer " + peerId.toStdString()
 	          + " from " + sockaddr_storage_tostring(remote_addr) + " => handing to pqissl");
@@ -882,6 +908,8 @@ int pqissllistener::finaliseConnection(int fd, SSL *ssl, const RsPeerId& peerId,
 
 	// hand off ssl conection.
 	pqissl *pqis = it -> second;
+	if (!pqis->admitIncoming(remote_addr))
+		return -1; // its incoming links are damped
 	pqis -> accept(ssl, fd, remote_addr);
 
 	return 1;

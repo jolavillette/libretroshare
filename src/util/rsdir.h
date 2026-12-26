@@ -27,6 +27,7 @@
 #include <list>
 #include <set>
 #include <cstdint>
+#include <functional>
 #include <system_error>
 
 class RsThread;
@@ -74,6 +75,13 @@ std::string 	getDirectory(const std::string& full_file_path);
 // Renames file from to file to. Files should be on the same file system.
 //	returns true if succeed, false otherwise.
 bool		renameFile(const std::string& from,const std::string& to) ;
+
+// Writes the data of a closed file to the disk itself, not only to the
+// system's cache. A file written then renamed over another one without this
+// can be found empty or full of zeros after a power cut or a crash of the
+// machine, because the rename can reach the disk before the data.
+//	returns true if succeed, false otherwise.
+bool		syncFileToDisk(const std::string& file) ;
 //bool		createBackup (const std::string& sFilename, unsigned int nCount = 5);
 
 // returns the CRC32 of the data of length len
@@ -130,7 +138,11 @@ bool    	cleanupDirectory(const std::string& dir, const std::set<std::string> &k
 bool    	cleanupDirectoryFaster(const std::string& dir, const std::set<std::string> &keepFiles);
 
 bool 		hashFile(const std::string& filepath,   std::string &name, RsFileHash &hash, uint64_t &size);
-bool 		getFileHash(const std::string& filepath,RsFileHash &hash, uint64_t &size, RsThread *thread = NULL);
+/**
+ * @param[in] progress when set, called from the calling thread after each block of the file is hashed, with the
+ *                     size in bytes of that block
+ */
+bool 		getFileHash(const std::string& filepath,RsFileHash &hash, uint64_t &size, RsThread *thread = NULL, const std::function<void(uint64_t)>& progress = nullptr);
 
 Sha1CheckSum   sha1sum(const uint8_t *data,uint32_t size) ;
 Sha256CheckSum sha256sum(const uint8_t *data,uint32_t size) ;
@@ -170,6 +182,17 @@ bool 		hashWideFile(std::wstring filepath,std::wstring &name, RsFileHash &hash, 
 bool 		getWideFileHash(std::wstring filepath,                RsFileHash &hash, uint64_t &size);
 
 FILE		*rs_fopen(const char* filename, const char* mode);
+
+#ifdef WINDOWS_SYS
+/**
+ * @brief Converts a UTF-8 path to the UTF-16 path given to the Windows file functions. An absolute path (drive letter or
+ *        \\server\share) of 248 characters or more is completed with GetFullPathNameW and written in its \\?\ form
+ *        (\\?\UNC\ for \\server\share), which the Windows file functions accept beyond MAX_PATH. Shorter paths,
+ *        relative paths and paths already in that form are only converted.
+ * @return false when the path is not valid UTF-8.
+ */
+bool		convertToWindowsPath(const std::string& path, std::wstring& wpath);
+#endif
 
 std::string convertPathToUnix(std::string path);
 bool        isDirectorySeparator(const char &c);

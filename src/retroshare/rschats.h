@@ -25,6 +25,7 @@
 
 #include "retroshare/rstypes.h"
 #include "retroshare/rsevents.h"
+#include "retroshare/rsgxscommon.h"
 
 #define RS_CHAT_LOBBY_EVENT_PEER_LEFT   			0x01
 #define RS_CHAT_LOBBY_EVENT_PEER_STATUS 			0x02
@@ -59,6 +60,7 @@ typedef std::string ChatLobbyNickName ;
 #define RS_DISTANT_CHAT_STATUS_TUNNEL_DN   		  0x0001
 #define RS_DISTANT_CHAT_STATUS_CAN_TALK		 	  0x0002
 #define RS_DISTANT_CHAT_STATUS_REMOTELY_CLOSED 	  0x0003
+#define RS_DISTANT_CHAT_STATUS_PAUSED            0x0004	// closed by this node for idleness, see setDistantChatIdlePause()
 
 #define RS_DISTANT_CHAT_ERROR_NO_ERROR            0x0000
 #define RS_DISTANT_CHAT_ERROR_DECRYPTION_FAILED   0x0001
@@ -92,6 +94,29 @@ struct DistantChatPeerInfo : RsSerializable
         RS_SERIAL_PROCESS(status);
         RS_SERIAL_PROCESS(pending_items);
     }
+};
+
+/// A single message entry transmitted as part of lobby history.
+/// The lines are not signed: author_id is only what the relaying friend
+/// claims. It is used to drop lines of banned identities and is never stored.
+/// Whether the relaying friend wrote or received a line is deliberately not
+/// transmitted: it would tell which lobby identity belongs to that friend.
+struct LobbyHistoryMsgEntry : RsSerializable
+{
+	LobbyHistoryMsgEntry() : send_time(0) {}
+
+	RsGxsId  author_id;     // GXS identity of the message author, as claimed by the relaying friend
+	std::string nick;       // nickname of the author at time of sending
+	uint32_t send_time;     // original send timestamp
+	std::string message;    // message text content
+
+	void serial_process(RsGenericSerializer::SerializeJob j, RsGenericSerializer::SerializeContext& ctx) override
+	{
+		RS_SERIAL_PROCESS(author_id);
+		RS_SERIAL_PROCESS(nick);
+		RS_SERIAL_PROCESS(send_time);
+		RS_SERIAL_PROCESS(message);
+	}
 };
 
 enum class RsChatHistoryChangeFlags: uint8_t
@@ -162,6 +187,29 @@ public:
     }
 };
 
+/// Names one chat message in the receipts (RsChatReceiptEvent, RsChats::markChatMessagesRead()).
+/// Distant chat: author = the identity that wrote the message, id = the first 8 bytes of SHA1(send time as 4 bytes
+/// big endian, then the message), computed the same way by both ends since the message item carries no id.
+struct RsChatMsgRef : RsSerializable
+{
+    RsChatMsgRef() : id(0) {}
+    RsChatMsgRef(const RsGxsId& a, uint64_t i) : author(a), id(i) {}
+
+    RsGxsId author;
+    uint64_t id;
+
+    bool isNull() const { return id == 0 && author.isNull(); }
+    bool operator<(const RsChatMsgRef& r) const { return id < r.id || (id == r.id && author < r.author); }
+    bool operator==(const RsChatMsgRef& r) const { return id == r.id && author == r.author; }
+
+    ///* @see RsEvent @see RsSerializable
+    void serial_process( RsGenericSerializer::SerializeJob j, RsGenericSerializer::SerializeContext& ctx ) override
+    {
+        RS_SERIAL_PROCESS(author);
+        RS_SERIAL_PROCESS(id);
+    }
+};
+
 struct ChatMessage : RsSerializable
 {
     ChatId chat_id; // id of chat endpoint
@@ -176,6 +224,7 @@ struct ChatMessage : RsSerializable
     bool incoming;
     bool online; // for outgoing messages: was this message send?
     //bool system_message;
+    RsChatMsgRef msg_ref; // distant chat: names this message in the receipts, null otherwise
 
     ///* @see RsEvent @see RsSerializable
     void serial_process( RsGenericSerializer::SerializeJob j, RsGenericSerializer::SerializeContext& ctx ) override
@@ -191,6 +240,7 @@ struct ChatMessage : RsSerializable
         RS_SERIAL_PROCESS(msg);
         RS_SERIAL_PROCESS(incoming);
         RS_SERIAL_PROCESS(online);
+        RS_SERIAL_PROCESS(msg_ref);
     }
 };
 
@@ -240,6 +290,8 @@ enum class RsChatLobbyEventCode: uint8_t
     CHAT_LOBBY_EVENT_PEER_JOINED          = 0x07,	 // RS_CHAT_LOBBY_EVENT_PEER_JOINED
     CHAT_LOBBY_EVENT_PEER_CHANGE_NICKNAME = 0x08,	 // RS_CHAT_LOBBY_EVENT_PEER_CHANGE_NICKNAME
     CHAT_LOBBY_EVENT_KEEP_ALIVE           = 0x09,	 // RS_CHAT_LOBBY_EVENT_KEEP_ALIVE
+    CHAT_LOBBY_EVENT_HISTORY_PROBE_RESPONSE = 0x0a,
+    CHAT_LOBBY_EVENT_HISTORY_DATA         = 0x0b,
 };
 
 enum class RsDistantChatEventCode: uint8_t
@@ -249,20 +301,27 @@ enum class RsDistantChatEventCode: uint8_t
     TUNNEL_STATUS_TUNNEL_DN               = 0x02,
     TUNNEL_STATUS_REMOTELY_CLOSED         = 0x03,
     TUNNEL_STATUS_CONNECTION_REFUSED      = 0x04,
+    TUNNEL_STATUS_LOCALLY_CLOSED          = 0x05, // we closed it ourselves (closeDistantChatConnexion), from any client of this core
+    TUNNEL_STATUS_PAUSED                  = 0x06, // this node closed the tunnel of an idle conversation, see setDistantChatIdlePause()
 };
 
 struct RsChatLobbyEvent : RsEvent // This event handles events internal to the distributed chat system
 {
-    RsChatLobbyEvent() : RsEvent(RsEventType::CHAT_SERVICE),mEventCode(RsChatLobbyEventCode::UNKNOWN),mLobbyId(0),mTimeShift(0) {}
+    RsChatLobbyEvent() : RsEvent(RsEventType::CHAT_SERVICE),mEventCode(RsChatLobbyEventCode::UNKNOWN),mLobbyId(0),mTimeShift(0),mGenericCount(0),mHistoryComplete(false) {}
     virtual ~RsChatLobbyEvent() override = default;
 
     RsChatLobbyEventCode mEventCode;
 
     uint64_t mLobbyId;
     RsGxsId mGxsId;
+    RsPeerId mPeerId;
     std::string mStr;
     ChatMessage mMsg;
     int mTimeShift;
+    uint32_t mGenericCount; // Used for returning probe counts/timestamps
+
+    std::vector<LobbyHistoryMsgEntry> mHistoryMsgs; // Passing history messages
+    bool mHistoryComplete; // CHAT_LOBBY_EVENT_HISTORY_DATA: nothing more will come from mPeerId for this request
 
     void serial_process(RsGenericSerializer::SerializeJob j, RsGenericSerializer::SerializeContext &ctx) override {
 
@@ -271,9 +330,13 @@ struct RsChatLobbyEvent : RsEvent // This event handles events internal to the d
         RS_SERIAL_PROCESS(mEventCode);
         RS_SERIAL_PROCESS(mLobbyId);
         RS_SERIAL_PROCESS(mGxsId);
+        RS_SERIAL_PROCESS(mPeerId);
         RS_SERIAL_PROCESS(mStr);
         RS_SERIAL_PROCESS(mMsg);
         RS_SERIAL_PROCESS(mTimeShift);
+        RS_SERIAL_PROCESS(mGenericCount);
+        RS_SERIAL_PROCESS(mHistoryMsgs);
+        RS_SERIAL_PROCESS(mHistoryComplete);
     }
 };
 
@@ -319,6 +382,36 @@ struct RsChatServiceEvent : RsEvent // This event handles chat in general: statu
         RS_SERIAL_PROCESS(mMsg);
         RS_SERIAL_PROCESS(mMsgHistoryId);
         RS_SERIAL_PROCESS(mHistoryChangeType);
+    }
+};
+
+enum class RsChatReceiptKind: uint8_t
+{
+    PEER_CAPABILITIES = 0x00, // the peer told what it sends, see mPeerSendsReadReceipts; mMsgs is empty
+    DELIVERED         = 0x01, // the messages reached the distant node
+    READ              = 0x02, // the reader displayed the messages
+};
+
+/// Receipts for messages this node sent. Distant chat: DELIVERED comes from the tunnel acknowledgement (any peer),
+/// READ only from a peer that sends read receipts (its own setting, see RsChats::setChatReadReceipts()).
+struct RsChatReceiptEvent : RsEvent
+{
+    RsChatReceiptEvent() : RsEvent(RsEventType::CHAT_SERVICE), mKind(RsChatReceiptKind::DELIVERED), mPeerSendsReadReceipts(false) {}
+    virtual ~RsChatReceiptEvent() override = default;
+
+    ChatId mChatId;
+    RsChatReceiptKind mKind;
+    std::vector<RsChatMsgRef> mMsgs;
+    bool mPeerSendsReadReceipts; // PEER_CAPABILITIES only
+
+    void serial_process(RsGenericSerializer::SerializeJob j, RsGenericSerializer::SerializeContext &ctx) override {
+
+        RsEvent::serial_process(j,ctx);
+
+        RS_SERIAL_PROCESS(mChatId);
+        RS_SERIAL_PROCESS(mKind);
+        RS_SERIAL_PROCESS(mMsgs);
+        RS_SERIAL_PROCESS(mPeerSendsReadReceipts);
     }
 };
 
@@ -464,6 +557,35 @@ public:
     virtual void setOwnNodeAvatarData(const unsigned char *data,int size) = 0 ;
     virtual void getOwnNodeAvatarData(unsigned char *& data,int& size) = 0 ;
 
+    /**
+     * @brief getAvatar get the avatar of the given peer, in JPEG format
+     * @jsonapi{development}
+     * When the avatar of the peer is not known yet, this returns false and
+     * asks the peer to send it, so calling this again a bit later may succeed.
+     * @param[in] pid peer id
+     * @param[out] avatar peer avatar, left empty when not available
+     * @return true if an avatar was available, false otherwise
+     */
+    virtual bool getAvatar(const RsPeerId& pid, RsGxsImage& avatar) = 0;
+
+    /**
+     * @brief getOwnAvatar get the avatar of our own node, in JPEG format
+     * @jsonapi{development}
+     * @param[out] avatar own avatar, left empty when none has been set
+     * @return true if an avatar was set, false otherwise
+     */
+    virtual bool getOwnAvatar(RsGxsImage& avatar) = 0;
+
+    /**
+     * @brief setOwnAvatar set the avatar of our own node
+     * @jsonapi{development}
+     * The image is sent as it is to the friend nodes, which expect a JPEG
+     * or a PNG. An empty image removes the avatar.
+     * @param[in] avatar new avatar, at most 32767 bytes
+     * @return false if the image is too big, true otherwise
+     */
+    virtual bool setOwnAvatar(const RsGxsImage& avatar) = 0;
+
     /****************************************/
     /*            Chat lobbies              */
     /****************************************/
@@ -595,6 +717,41 @@ public:
     virtual bool getLobbyAutoSubscribe(const ChatLobbyId &lobby_id) = 0 ;
 
     /**
+     * @brief requestLobbyHistory send a probe to the given friends of a lobby to check available chat history
+     * @jsonapi{development}
+     * @param[in] lobby_id lobby to check
+     * @param[in] peer_ids friends to probe; only those currently participating in the lobby are probed
+     * @return true if at least one probe was sent
+     */
+    virtual bool requestLobbyHistory(const ChatLobbyId& lobby_id, const std::set<RsPeerId>& peer_ids) = 0 ;
+
+    /**
+     * @brief requestLobbyHistoryFromPeer request chat history from a specific peer in a lobby
+     * @jsonapi{development}
+     * @param[in] lobby_id lobby for which to request history
+     * @param[in] peer_id peer to request history from
+     * @param[in] max_count maximum number of messages to fetch
+     * @param[in] oldest_ts maximum age (timestamp) of the oldest message
+     * @return true if request was sent
+     */
+    virtual bool requestLobbyHistoryFromPeer(const ChatLobbyId& lobby_id, const RsPeerId& peer_id, uint32_t max_count, uint32_t oldest_ts) = 0 ;
+
+    /**
+     * @brief allowHistorySharing enable or disable sharing of chat history with friends
+     * @jsonapi{development}
+     * @param[in] allow set to true to allow sharing, false to disallow
+     * @return true on success
+     */
+    virtual bool allowHistorySharing(bool allow) = 0 ;
+
+    /**
+     * @brief isHistorySharingAllowed check if history sharing is allowed
+     * @jsonapi{development}
+     * @return true if sharing is allowed, false otherwise
+     */
+    virtual bool isHistorySharingAllowed() const = 0 ;
+
+    /**
      * @brief createChatLobby create a new chat lobby
      * @jsonapi{development}
      * @param[in] lobby_name lobby name
@@ -624,6 +781,32 @@ public:
      * @return true on success
      */
     virtual bool setDistantChatPermissionFlags(uint32_t flags)=0 ;
+
+    /**
+     * @brief Tell the authors of displayed messages that they were read.
+     * Sends a read receipt for the messages of a distant chat when this node
+     * sends read receipts (setChatReadReceipts()) and the peer understands them;
+     * does nothing otherwise. The references come from ChatMessage::msg_ref.
+     * @jsonapi{development}
+     * @param[in] chat_id the chat the messages were displayed in
+     * @param[in] msgs the messages displayed
+     */
+    virtual void markChatMessagesRead(const ChatId& chat_id, const std::vector<RsChatMsgRef>& msgs)=0 ;
+
+    /**
+     * @brief Whether this node sends read receipts
+     * @jsonapi{development}
+     * @return true when read receipts are sent
+     */
+    virtual bool getChatReadReceipts()=0 ;
+
+    /**
+     * @brief Choose whether this node sends read receipts.
+     * Off by default. Saved in the chat settings.
+     * @jsonapi{development}
+     * @param[in] enabled true to send read receipts
+     */
+    virtual void setChatReadReceipts(bool enabled)=0 ;
 
         /**
      * @brief initiateDistantChatConnexion initiate a connexion for a distant chat
@@ -656,5 +839,17 @@ public:
      * @return true on success
      */
     virtual bool closeDistantChatConnexion(const DistantChatPeerId& pid)=0;
+
+    /**
+     * @brief Pause the distant chats nobody writes in.
+     * An established distant chat sends a keep alive packet every few seconds,
+     * which keeps a phone awake. With a delay set, the tunnel of a conversation
+     * without any message for that long is closed. The conversation stays known:
+     * getDistantChatStatus() answers RS_DISTANT_CHAT_STATUS_PAUSED for it, and
+     * the next message sent in it opens the tunnel again.
+     * @jsonapi{development}
+     * @param[in] seconds delay without message, 0 to never pause (the default)
+     */
+    virtual void setDistantChatIdlePause(uint32_t seconds)=0;
 };
 

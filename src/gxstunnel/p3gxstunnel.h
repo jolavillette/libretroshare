@@ -108,7 +108,10 @@
 //                +---------------- notify client service that Peer(destination_id, tunnel_hash) is ready to talk to             |
 //                                                                                                                               -
 
+#include <atomic>
+
 #include <turtle/turtleclientservice.h>
+#include <pqi/pqiservicemonitor.h>
 #include <retroshare/rsgxstunnel.h>
 #include <services/p3service.h>
 #include <gxstunnel/rsgxstunnelitems.h>
@@ -117,10 +120,15 @@ class RsGixs ;
 
 static const uint32_t GXS_TUNNEL_AES_KEY_SIZE = 16 ;
 
-class p3GxsTunnelService: public RsGxsTunnelService, public RsTurtleClientService, public p3Service
+class p3GxsTunnelService: public RsGxsTunnelService, public RsTurtleClientService, public p3Service, public pqiServiceMonitor
 {
 public:
     explicit p3GxsTunnelService(RsGixs *pids) ;
+
+    /// The destination identity of a tunnel hash: its last 16 bytes are the
+    /// identity in clear. A friend that spares a phone uses it too
+    /// (p3MobileLink).
+    static RsGxsId destinationGxsIdFromHash(const TurtleFileHash& sum) ;
     virtual void connectToTurtleRouter(p3turtle *) override;
 
     uint16_t serviceId() const override { return RS_SERVICE_TYPE_GXS_TUNNEL ; }
@@ -139,6 +147,10 @@ public:
     
     virtual int tick() override;
     virtual RsServiceInfo getServiceInfo() override;
+
+    // derived from pqiServiceMonitor, called when the turtle service of a friend connects or disconnects
+
+    virtual void statusChange(const std::list<pqiServicePeer>& plist) override;
     
 private:
     void flush() ;
@@ -148,23 +160,20 @@ private:
     {
     public:
         GxsTunnelPeerInfo()
-            : last_contact(0), last_keep_alive_sent(0), status(0), direction(0)
+            : last_contact(0), last_keep_alive_sent(0), last_forced_dig(0), status(0), direction(0)
             , total_sent(0), total_received(0)
   #ifndef V07_NON_BACKWARD_COMPATIBLE_CHANGE_004
             , accepts_fast_turtle_items(false)
             , already_probed_for_fast_items(false)
   #endif
-        {
-            memset(aes_key, 0, GXS_TUNNEL_AES_KEY_SIZE);
-        }
+        {}
 
         rstime_t last_contact ; 		// used to keep track of working connexion
         rstime_t last_keep_alive_sent ;	// last time we sent a keep alive packet.
-
-        unsigned char aes_key[GXS_TUNNEL_AES_KEY_SIZE] ;
+        rstime_t last_forced_dig ;	// last time turtle was asked to dig without waiting for its own period.
 
         uint32_t status ;                                     // info: do we have a tunnel ?
-        RsPeerId virtual_peer_id;                             // given by the turtle router. Identifies the tunnel.
+        RsPeerId virtual_peer_id;                             // the tunnel we send on, chosen by locked_selectVirtualPeer(). Keys live in GxsTunnelDHInfo.
         RsGxsId to_gxs_id;                                    // gxs id we're talking to
         RsGxsId own_gxs_id ;                                  // gxs id we're using to talk.
         RsTurtleGenericTunnelItem::Direction direction ;      // specifiec wether we are client(managing the tunnel) or server.
@@ -182,15 +191,22 @@ private:
     class GxsTunnelDHInfo
     {
     public:
-        GxsTunnelDHInfo() : dh(0), direction(0), status(0) {}
+        GxsTunnelDHInfo() : dh(0), direction(0), status(0), last_dh_restart(0), dropped_packets(0), last_contact(0)
+        {
+            memset(aes_key, 0, GXS_TUNNEL_AES_KEY_SIZE);
+        }
 
         DH *dh ;
+        unsigned char aes_key[GXS_TUNNEL_AES_KEY_SIZE] ; // key agreed on this tunnel. Valid once status is KEY_AVAILABLE.
+        rstime_t last_contact ;         // when the key was agreed, then last time data was decrypted on this tunnel
         RsGxsId gxs_id ;
         RsGxsId own_gxs_id ;
         RsGxsTunnelId tunnel_id ; // this is a proxy, since we cna always recompute that from the two previous values.
         RsTurtleGenericTunnelItem::Direction direction ;
 	uint32_t status ;
 	TurtleFileHash hash ;
+        rstime_t last_dh_restart ;      // throttles DH restarts triggered by undecryptable packets
+        uint32_t dropped_packets ;      // undecryptable packets dropped since the last DH restart
     };
 
     struct GxsTunnelData
@@ -209,6 +225,7 @@ private:
 
     std::map<uint64_t,GxsTunnelData> 		pendingGxsTunnelDataItems ;	// items that need provable transport and encryption
     std::list<RsGxsTunnelItem*> 		pendingGxsTunnelItems ;		// items that do not need provable transport, yet need encryption
+    std::map<RsGxsTunnelItem*,TurtleVirtualPeerId> mAckTunnels ;	// connection ACKs waiting in pendingGxsTunnelItems, with the tunnel each one confirms
     std::list<RsGxsTunnelDHPublicKeyItem*> 	pendingDHItems ;		
 
     // Overloaded from RsTurtleClientService
@@ -222,17 +239,18 @@ private:
     
     void startClientGxsTunnelConnection(const RsGxsId &to_gxs_id, const RsGxsId& from_gxs_id, uint32_t service_id, RsGxsTunnelId &tunnel_id) ;
     void locked_restartDHSession(const RsPeerId &virtual_peer_id, const RsGxsId &own_gxs_id) ;
+    bool locked_selectVirtualPeer(const RsGxsTunnelId& tunnel_id, GxsTunnelPeerInfo& info) ;
 
     // utility functions
 
     static TurtleFileHash randomHashFromDestinationGxsId(const RsGxsId& destination) ;
-    static RsGxsId destinationGxsIdFromHash(const TurtleFileHash& sum) ;
 
     // Cryptography management
     
     void handleRecvDHPublicKey(RsGxsTunnelDHPublicKeyItem *item) ;
     bool locked_sendDHPublicKey(const DH *dh, const RsGxsId& own_gxs_id, const RsPeerId& virtual_peer_id) ;
     bool locked_initDHSessionKey(DH *&dh);
+    bool locked_handshakeInProgress(const TurtleFileHash& hash) const ;
 	uint64_t locked_getPacketCounter();
 
     TurtleVirtualPeerId virtualPeerIdFromHash(const TurtleFileHash& hash) ;	// ... and to a hash for p3turtle
@@ -246,6 +264,8 @@ private:
     // Comunication with Turtle service
 
     bool locked_sendEncryptedTunnelData(RsGxsTunnelItem *item) ;
+    // Frees the data items of a tunnel that is being forgotten (no ACK can arrive any more).
+    void locked_dropPendingData(const RsGxsTunnelId& tunnel_id) ;
     bool locked_sendClearTunnelData(RsGxsTunnelDHPublicKeyItem *item);	// this limits the usage to DH items. Others should be encrypted!
     
 #ifndef V07_NON_BACKWARD_COMPATIBLE_CHANGE_004
@@ -261,6 +281,8 @@ private:
     RsMutex  	 mGxsTunnelMtx ;
     
 	uint64_t mCurrentPacketCounter ;
+
+    std::atomic<rstime_t> mLastFriendConnection ;	// a friend that connects may bring a path to the peers we lost
 
     std::map<uint32_t,RsGxsTunnelClientService*> mRegisteredServices ;
     

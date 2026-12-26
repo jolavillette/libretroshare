@@ -261,8 +261,20 @@ void p3MsgService::processIncomingMsg(RsMsgItem *mi,const MsgAddress& from,const
 
     // If the peer is allowed to push files, then auto-download the recommended files.
 
-    RsIdentityDetails id_details;
-    if(rsIdentity->getIdDetails(RsGxsId(mi->PeerId()),id_details) && !id_details.mPgpId.isNull() && (rsPeers->servicePermissionFlags(id_details.mPgpId) & RS_NODE_PERM_ALLOW_PUSH))
+    // The sender is a friend node for a direct mail, an identity for a distant one.
+
+    bool allow_push = false;
+
+    if(from.type() == MsgAddress::MSG_ADDRESS_TYPE_RSPEERID)
+        allow_push = bool(rsPeers->servicePermissionFlags(mi->PeerId()) & RS_NODE_PERM_ALLOW_PUSH);
+    else
+    {
+        RsIdentityDetails id_details;
+        allow_push = rsIdentity->getIdDetails(RsGxsId(mi->PeerId()),id_details) && !id_details.mPgpId.isNull()
+                && (rsPeers->servicePermissionFlags(id_details.mPgpId) & RS_NODE_PERM_ALLOW_PUSH);
+    }
+
+    if(allow_push)
     {
         std::list<RsPeerId> srcIds;
         srcIds.push_back(mi->PeerId());
@@ -1063,9 +1075,10 @@ void p3MsgService::locked_checkForDuplicates()
                 replace_first(mParentId,old_id,new_id);
             }
             else
+            {
+                already_known_ids.insert(it->first);
                 ++it;
-
-            already_known_ids.insert(it->first);
+            }
         }
         mp.insert(new_mp.begin(),new_mp.end());	// merge back the new list in the modified one
 
@@ -1362,6 +1375,17 @@ bool    p3MsgService::MessageDelete(const std::string& mid)
             changed = true;
             delete mit->second;
             mTrashMessages.erase(mit);
+            pEvent->mChangedMsgIds.insert(mid);
+
+            goto end_deleteMessage;
+        }
+        mit = mDraftMessages.find(msgId);
+
+        if (mit != mDraftMessages.end())
+        {
+            changed = true;
+            delete mit->second;
+            mDraftMessages.erase(mit);
             pEvent->mChangedMsgIds.insert(mid);
 
             goto end_deleteMessage;
@@ -1797,8 +1821,10 @@ bool p3MsgService::MessageToDraft(MessageInfo& info, const std::string& msgParen
 
     msg->parentId = strtoul(msgParentId.c_str(), NULL, 10);
 
+    // A draft saved again comes with its id in info.msgId: it replaces the stored draft and keeps that id (and its
+    // tags). Otherwise the draft takes a new id, asked for first since getNewUniqueMsgId() takes the mutex.
+    uint32_t savedMsgId = strtoul(info.msgId.c_str(), NULL, 10);
     uint32_t msgId = getNewUniqueMsgId(); /* grabs Mtx as well */
-    msg->msg.msgId = msgId;
 
     {
         RsStackMutex stack(mMsgMtx); /********** STACK LOCKED MTX ******/
@@ -1808,9 +1834,16 @@ bool p3MsgService::MessageToDraft(MessageInfo& info, const std::string& msgParen
 
         /* STORE MsgID */
 
-        if(mDraftMessages.find(msgId) != mDraftMessages.end())
-            delete mDraftMessages[msgId];
+        auto mit = mDraftMessages.find(savedMsgId);
 
+        if(mit != mDraftMessages.end())
+        {
+            msgId = savedMsgId;
+            msg->tagIds = mit->second->tagIds;
+            delete mit->second;
+        }
+
+        msg->msg.msgId = msgId;
         mDraftMessages[msgId] = msg;
 
         // return new message id
@@ -2117,14 +2150,19 @@ bool p3MsgService::MessageToTrash(const std::string& mid, bool bTrash)
     }
     else
     {
+        RsStackMutex stack(mMsgMtx); /********** STACK LOCKED MTX ******/
+
         auto mit = mTrashMessages.find(msgId);
 
         if(mit != mTrashMessages.end())
         {
             bFound = true;
 
+            // Back to the box the message was trashed from, told by its flags as loadList() does.
             if(mit->second->msg.msgFlags & RS_MSG_FLAGS_OUTGOING)
                 mSentMessages[mit->first] = mit->second;
+            else if(mit->second->msg.msgFlags & RS_MSG_FLAGS_DRAFT)
+                mDraftMessages[mit->first] = mit->second;
             else
                 mReceivedMessages[mit->first] = mit->second;
 
@@ -2425,34 +2463,53 @@ bool p3MsgService::distantMessagingEnabled()
 
 void p3MsgService::manageDistantPeers()
 {
-	// now possibly flush pending messages
+	// Keeps the global router's keys in step with our own identities, on
+	// every pass: an identity created or deleted while the node runs is
+	// registered or unregistered here, not only when the setting changes.
+	// Called from tick() only, so mDistantMessagingRegisteredIds needs no lock.
 
-    if(mShouldEnableDistantMessaging == mDistantMessagingEnabled)
-        return ;
+	bool enable;
+	{
+		RS_STACK_MUTEX(mMsgMtx);
+		enable = mShouldEnableDistantMessaging;
+	}
 
+	std::set<RsGxsId> wanted;
+
+	if(enable)
+	{
+		std::list<RsGxsId> own_id_list;
+
+		if(!mIdService->getOwnIds(own_id_list))
+			return; // own identities not loaded yet: next pass
+
+		wanted.insert(own_id_list.begin(), own_id_list.end());
+	}
+
+	for(const RsGxsId& id: wanted)
+		if( mDistantMessagingRegisteredIds.find(id) == mDistantMessagingRegisteredIds.end() &&
+		        mGRouter->registerKey(id,GROUTER_CLIENT_ID_MESSAGES,"Messaging contact") )
+		{
 #ifdef DEBUG_DISTANT_MSG
-	std::cerr << "p3MsgService::manageDistantPeers()" << std::endl;
+			std::cerr << "Enabling distant messaging, with peer id = " << id << std::endl;
 #endif
-    std::list<RsGxsId> own_id_list ;
+			mDistantMessagingRegisteredIds.insert(id);
+		}
 
-    if(mIdService->getOwnIds(own_id_list))
-    {
+	for(auto it = mDistantMessagingRegisteredIds.begin(); it != mDistantMessagingRegisteredIds.end();)
+		if(wanted.find(*it) == wanted.end())
+		{
 #ifdef DEBUG_DISTANT_MSG
-        for(std::list<RsGxsId>::const_iterator it(own_id_list.begin());it!=own_id_list.end();++it)
-            std::cerr << (mShouldEnableDistantMessaging?"Enabling":"Disabling") << " distant messaging, with peer id = " << *it << std::endl;
+			std::cerr << "Disabling distant messaging, with peer id = " << *it << std::endl;
 #endif
+			mGRouter->unregisterKey(*it,GROUTER_CLIENT_ID_MESSAGES);
+			it = mDistantMessagingRegisteredIds.erase(it);
+		}
+		else
+			++it;
 
-        for(std::list<RsGxsId>::const_iterator it(own_id_list.begin());it!=own_id_list.end();++it)
-        {
-            if(mShouldEnableDistantMessaging)
-                mGRouter->registerKey(*it,GROUTER_CLIENT_ID_MESSAGES,"Messaging contact") ;
-            else
-                mGRouter->unregisterKey(*it,GROUTER_CLIENT_ID_MESSAGES) ;
-        }
-
-        RsStackMutex stack(mMsgMtx); /********** STACK LOCKED MTX ******/
-        mDistantMessagingEnabled = mShouldEnableDistantMessaging ;
-    }
+	RS_STACK_MUTEX(mMsgMtx);
+	mDistantMessagingEnabled = enable;
 }
 
 void p3MsgService::notifyDataStatus( const GRouterMsgPropagationId& id,
@@ -2591,6 +2648,16 @@ bool p3MsgService::receiveGxsTransMail( const RsGxsId& authorId,
 
 	Dbg2() << __PRETTY_FUNCTION__ << " " << authorId << ", " << recipientId
 	       << ",, " << dataSize << std::endl;
+
+	// Same permission check as the global router path does before
+	// receiveGRouterData(): "accept distant messages from contacts only" or
+	// "from nobody" applies to GxsTrans mail too.
+	if(!acceptDataFromPeer(authorId))
+	{
+		RsInfo() << __PRETTY_FUNCTION__ << " mail from " << authorId
+		         << " refused by the distant messaging permissions." << std::endl;
+		return true;
+	}
 
 	Sha1CheckSum hash = RsDirUtil::sha1sum(data, dataSize);
 
