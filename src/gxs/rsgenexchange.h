@@ -773,6 +773,7 @@ public:
     virtual uint32_t getSyncPeriod(const RsGxsGroupId& grpId) override;
     virtual void     setSyncPeriod(const RsGxsGroupId& grpId,uint32_t age_in_secs) override;
     virtual bool     getGroupNetworkStats(const RsGxsGroupId& grpId,RsGroupNetworkStats& stats);
+    bool getGroupSuppliers(const RsGxsGroupId& grpId, std::set<RsPeerId>& suppliers) override;
 
     uint16_t serviceType() const override { return mServType ; }
     uint32_t serviceFullType() const { return RsServiceInfo::RsServiceInfoUIn16ToFullServiceId(mServType); }
