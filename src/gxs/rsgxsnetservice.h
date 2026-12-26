@@ -59,6 +59,9 @@ typedef std::map<RsPeerId, TransactionIdMap > TransactionsPeerMap;
 
 class PgpAuxUtils;
 
+/// Largest GXS message sent to friends, once serialised: 200,000 bytes including signature and headers.
+static const uint32_t MAX_ALLOWED_GXS_MESSAGE_SIZE = 199000;
+
 class RsGroupNetworkStatsRecord
 {
     public:
