@@ -113,6 +113,7 @@ void RsDistantRoomEventItem::serial_process(
 	{
 		RS_SERIAL_PROCESS(mPolicy.mRouting);
 		RS_SERIAL_PROCESS(mPolicy.mMeshChords);
+		if(appended(j, ctx, mPolicy.mPublic)) RS_SERIAL_PROCESS(mPolicy.mPublic);
 	}
 }
 
