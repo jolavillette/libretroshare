@@ -24,6 +24,8 @@
 #include <memory>
 #include <typeinfo>
 #include <vector>
+#include <deque>
+#include <mutex>
 
 #include <restbed>
 #include <openssl/crypto.h>
@@ -465,9 +467,21 @@ void JsonApiServer::registerResources()
 			}
 
 			const std::weak_ptr<rb::Session> weakSession(session);
+
+			/* The scheduled tasks run on several threads: two events posted
+			 * one after the other could be written in the other order. Each
+			 * task sends the oldest event waiting, one task at a time. */
+			struct EventsQueue
+			{
+				std::mutex sendMtx; /// Held while an event is taken and written
+				std::mutex eventsMtx; /// Protects events, never held for long
+				std::deque<std::shared_ptr<const RsEvent>> events;
+			};
+			auto queue = std::make_shared<EventsQueue>();
+
 			RsEventsHandlerId_t hId = rsEvents->generateUniqueHandlerId();
 			std::function<void(std::shared_ptr<const RsEvent>)> multiCallback =
-			        [weakSession, weakService, hId, eventType](
+			        [weakSession, weakService, hId, eventType, queue](
 			        std::shared_ptr<const RsEvent> event )
 			{
 				auto lService = weakService.lock();
@@ -477,13 +491,28 @@ void JsonApiServer::registerResources()
 					return;
 				}
 
-				lService->schedule( [weakSession, hId, event, eventType]()
+				{
+					std::lock_guard<std::mutex> lock(queue->eventsMtx);
+					queue->events.push_back(event);
+				}
+
+				lService->schedule( [weakSession, hId, eventType, queue]()
 				{
 					auto session = weakSession.lock();
 					if(!session || session->is_closed())
 					{
 						if(rsEvents) rsEvents->unregisterEventsHandler(hId);
 						return;
+					}
+
+					std::lock_guard<std::mutex> sendLock(queue->sendMtx);
+
+					std::shared_ptr<const RsEvent> event;
+					{
+						std::lock_guard<std::mutex> lock(queue->eventsMtx);
+						if(queue->events.empty()) return;
+						event = queue->events.front();
+						queue->events.pop_front();
 					}
 
 					RsGenericSerializer::SerializeContext ctx;
