@@ -969,7 +969,7 @@ void p3GxsReputation::banNode(const RsPgpId& id,bool b)
             BannedNodeInfo info;
             info.last_activity_TS = time(nullptr);
             mBannedPgpIds[id] = info;
-            IndicateConfigChanged();
+            IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_OFTEN);
         }
     }
     else
@@ -977,7 +977,7 @@ void p3GxsReputation::banNode(const RsPgpId& id,bool b)
         if(mBannedPgpIds.find(id) != mBannedPgpIds.end())
         {
             mBannedPgpIds.erase(id) ;
-            IndicateConfigChanged();
+            IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_OFTEN);
         }
     }
 }
