@@ -107,6 +107,8 @@ public:
 	bool inviteToRoom( const RsDistantRoomId& roomId, const RsGxsId& inviteeId,
 	                   std::string& invitation ) override;
 	bool joinRoom(const std::string& invitation, RsDistantRoomId& roomId) override;
+	bool joinPublicRoom( const std::string& invitation, const RsGxsId& ownId,
+	                     RsDistantRoomId& roomId ) override;
 	bool sendRoomMessage( const RsDistantRoomId& roomId, const std::string& text,
 	                      uint64_t& counter ) override;
 	bool getRoomMessages( const RsDistantRoomId& roomId, rstime_t sinceRecvTimeMs,
@@ -215,6 +217,9 @@ private:
 
 	/* Called without the mutex. */
 	bool ensureOwnKey(const RsGxsId& id);
+	/// Takes the mutex: our node starts to join the room of the invitation.
+	bool joinWith( const RsDistantRoomInvitationItem& invitation, const RsGxsId& ownId,
+	               RsDistantRoomId& roomId );
 	bool ownIdOf(const RsDistantRoomId& roomId, RsGxsId& ownId);
 	void flushWork();
 
@@ -250,6 +255,8 @@ private:
 	void announcePresence(Room& room, uint64_t nowMs);
 	/// mesh: members heard of within the TTL and us, sorted; empty if nobody else
 	std::vector<RsGxsId> presentMembers(const Room& room, uint64_t nowMs) const;
+	/// The invitation of a public room: the same rights for anybody who has it.
+	bool publicInvitation(const Room& room, std::string& invitation) const;
 	void answerHello(Room& room, const RsGxsId& member, const RsDistantRoomHelloItem& hello);
 	void answerMeshHello(Room& room, const RsGxsId& peer, const RsDistantRoomHelloItem& hello);
 	/// mesh: the HELLO shows an item we lack

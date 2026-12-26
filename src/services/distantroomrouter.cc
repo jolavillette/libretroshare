@@ -386,6 +386,7 @@ void DistantRoomMeshRouter::computeWanted(Room& room)
 	const RsGxsId& own = room.route.mOwnId;
 	std::set<RsGxsId> want;
 	room.probes.clear();
+	room.extras.clear();
 
 	if(room.route.mPassive) {}	// nothing: the members link to us
 	else if(!std::binary_search(m.begin(), m.end(), own))
@@ -412,6 +413,22 @@ void DistantRoomMeshRouter::computeWanted(Room& room)
 					want.insert(p);
 					if(usable(room, p)) break;
 				}
+		}
+
+		// A member next to us on several rings counts once: the ones that
+		// follow on the last ring make up for it. They accept the link even if
+		// they do not want it themselves.
+		const size_t target = std::min(n - 1, 2 + 2*size_t(room.route.mChords));
+		size_t good = 0;
+		for(const RsGxsId& id : want) if(usable(room, id)) ++good;
+		const std::vector<RsGxsId>& last = room.rings.back();
+		const size_t at = static_cast<size_t>(std::find(last.begin(), last.end(), own) - last.begin());
+		for(size_t k = 1; at < n && k < n && good < target; ++k)
+		{
+			const RsGxsId& p = last[(at + k) % n];
+			if(!want.insert(p).second) continue;
+			room.extras.insert(p);
+			if(usable(room, p)) ++good;
 		}
 
 		// Probes: two absent members, for a window each probe period. The
@@ -448,8 +465,8 @@ void DistantRoomMeshRouter::tick(uint64_t nowMs)
 	mNowMs = nowMs;
 
 	std::map<Pair, uint64_t> wanted;	/// pair -> wanted since (earliest)
-	/// an invitee to its contacts, a member to an absent one it probes: the
-	/// other end will not open it
+	/// an invitee to its contacts, a member to an absent one it probes or to
+	/// one on top of its ring neighbours: the other end may not open it
 	std::set<Pair> eager;
 	for(auto& r : mRooms)
 	{
@@ -461,7 +478,8 @@ void DistantRoomMeshRouter::tick(uint64_t nowMs)
 			const Pair p(r.second.route.mOwnId, w.first);
 			auto it = wanted.emplace(p, w.second).first;
 			it->second = std::min(it->second, w.second);
-			if(joining || r.second.probes.count(w.first)) eager.insert(p);
+			if( joining || r.second.probes.count(w.first)
+			        || r.second.extras.count(w.first) ) eager.insert(p);
 		}
 	}
 
