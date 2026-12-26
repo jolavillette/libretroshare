@@ -20,6 +20,8 @@
  *                                                                             *
  *******************************************************************************/
 
+#include <algorithm>
+#include <cctype>
 #include <iomanip>
 #include <math.h>
 #include <sstream>
@@ -36,6 +38,8 @@
 #include "rsserver/p3face.h"
 #include "gxs/rsgixs.h"
 #include "services/p3idservice.h"
+#include "services/p3mobilelink.h"
+#include "services/p3mobilepush.h"
 
 //#define DEBUG_CHAT_LOBBIES 1
 //#define DEBUG_TIME_SHIFT 1		// dedicated switch for the chat time-shift statistics traces
@@ -46,6 +50,10 @@ static const int 		CONNECTION_CHALLENGE_MIN_DELAY      =   15 ; // sends a conne
 static const int 		LOBBY_CACHE_CLEANING_PERIOD         =   10 ; // clean lobby caches every 10 secs (remove old messages)
 
 static const rstime_t		MAX_KEEP_MSG_RECORD                 = 1200 ; // keep msg record for 1200 secs max.
+static const size_t		MAX_HELD_LINES_PER_PHONE            = 1000 ; // lobby lines a home keeps for a phone in background
+static const rstime_t		MAX_HELD_LINE_AGE                   = 86400; // and for at most one day
+static const rstime_t		HELD_ACK_TIMEOUT                    =   60 ; // kept lines not acknowledged after this are sent again
+static const rstime_t		LOBBY_WAKE_GAP                      =  300 ; // a lobby silent this long lets its next line through to a phone in background
 static const rstime_t	 	MAX_KEEP_INACTIVE_NICKNAME          =  180 ; // keep inactive nicknames for 3 mn max.
 static const rstime_t  		MAX_DELAY_BETWEEN_LOBBY_KEEP_ALIVE  =  120 ; // send keep alive packet every 2 minutes.
 static const rstime_t 		MAX_KEEP_PUBLIC_LOBBY_RECORD        =   60 ; // keep inactive lobbies records for 60 secs max.
@@ -130,7 +138,10 @@ void DistributedChatService::flush()
             }
         }
 	}
-	if(last_req_chat_lobby_list + LOBBY_LIST_AUTO_UPDATE_TIME < now)
+	sendHeldItemsToReturnedPhones() ;
+
+	// A phone in background asks for no lobby list (MobileLink).
+	if(last_req_chat_lobby_list + LOBBY_LIST_AUTO_UPDATE_TIME < now && !skipLobbyListAsQuietPhone())
 	{
 		std::vector<VisibleChatLobbyRecord> visible_lobbies_tmp ;
 		getListOfNearbyChatLobbies(visible_lobbies_tmp) ;
@@ -154,7 +165,11 @@ bool DistributedChatService::handleRecvChatLobbyMsgItem(RsChatMsgItem *ci)
 
     rstime_t now = time(NULL) ;
 
-    if(now+100 > (rstime_t) cli->sendTime + MAX_KEEP_MSG_RECORD)	// the message is older than the max cache keep plus 100 seconds ! It's too old, and is going to make an echo!
+    // The lines a home kept while this phone was in background come when the
+    // phone is back, maybe hours late (MobileLink). They take no age limit.
+    bool keptByHome = mMobileLink && mMobileLink->isHome(cli->PeerId()) ;
+
+    if(!keptByHome && now+100 > (rstime_t) cli->sendTime + MAX_KEEP_MSG_RECORD)	// the message is older than the max cache keep plus 100 seconds ! It's too old, and is going to make an echo!
     {
         std::cerr << "Received severely outdated lobby event item (" << now - (rstime_t)cli->sendTime << " in the past)! Dropping it!" << std::endl;
         std::cerr << "Message item is:" << std::endl;
@@ -907,6 +922,38 @@ void DistributedChatService::handleRecvChatLobbyEventItem(RsChatLobbyEventItem *
     rsEvents->postEvent(ev);
 }
 
+bool DistributedChatService::skipLobbyListAsQuietPhone()
+{
+	if(!(mMobileLink && mMobileLink->localQuiet()))
+		return false ;
+
+	rstime_t now = time(NULL) ;
+	RsStackMutex stack(mDistributedChatMtx); /********** STACK LOCKED MTX ******/
+
+	if(now < mLastQuietLobbyListRequest + 600)
+		return true ;
+
+	// A lobby is joined again when a friend lists it. Started in background,
+	// the phone would stay out of its lobbies until the app is opened.
+	for(const auto& known: _known_lobbies_flags)
+		if((known.second & RS_CHAT_LOBBY_FLAGS_AUTO_SUBSCRIBE) && _chat_lobbys.find(known.first) == _chat_lobbys.end())
+		{
+			mLastQuietLobbyListRequest = now ;
+			return false ;
+		}
+	return true ;
+}
+
+void DistributedChatService::requestLobbyListNow()
+{
+	{
+		RsStackMutex stack(mDistributedChatMtx); /********** STACK LOCKED MTX ******/
+		last_visible_lobby_info_request_time = 0 ;
+	}
+	std::vector<VisibleChatLobbyRecord> lobbies ;
+	getListOfNearbyChatLobbies(lobbies) ;
+}
+
 void DistributedChatService::getListOfNearbyChatLobbies(std::vector<VisibleChatLobbyRecord>& visible_lobbies)
 {
 	{
@@ -920,13 +967,19 @@ void DistributedChatService::getListOfNearbyChatLobbies(std::vector<VisibleChatL
 
 	rstime_t now = time(NULL) ;
 
-	if(now > MIN_DELAY_BETWEEN_PUBLIC_LOBBY_REQ + last_visible_lobby_info_request_time)
+	// A phone in background asks for no lobby list, and nobody asks it for
+	// its own (MobileLink): it would wake its radio every two minutes.
+	if(now > MIN_DELAY_BETWEEN_PUBLIC_LOBBY_REQ + last_visible_lobby_info_request_time &&
+	   !skipLobbyListAsQuietPhone())
 	{
 		std::set<RsPeerId> ids ;
 		mServControl->getPeersConnected(mServType, ids);
+		uint32_t asked = 0 ;
 
 		for(std::set<RsPeerId>::const_iterator it(ids.begin());it!=ids.end();++it)
 		{
+			if(mMobileLink && mMobileLink->isQuietPhone(*it)) continue;
+
 #ifdef DEBUG_CHAT_LOBBIES
 			std::cerr << "  asking list of public lobbies to " << *it << std::endl;
 #endif
@@ -934,9 +987,17 @@ void DistributedChatService::getListOfNearbyChatLobbies(std::vector<VisibleChatL
 			item->PeerId(*it) ;
 
 			sendChatItem(item);
+			++asked ;
 		}
-		last_visible_lobby_info_request_time = now ;
-		_should_reset_lobby_counts = true ;
+
+		// A request that went to nobody (no friend connected yet, right
+		// after the start) does not count: the next read asks again instead
+		// of waiting for the delay between two requests.
+		if(asked > 0)
+		{
+			last_visible_lobby_info_request_time = now ;
+			_should_reset_lobby_counts = true ;
+		}
 	}
 }
 
@@ -994,15 +1055,38 @@ bool DistributedChatService::bounceLobbyObject(RsChatLobbyBouncingObject *item,c
 	lobby.msg_cache[item->msg_id] = now ;
 	lobby.last_activity = now ;
 
-	// Check that if we have a lobby bouncing object, it's not flooding the lobby
-	if(!locked_bouncingObjectCheck(item,peer_id,lobby.participating_friends.size()))
+	// Check that if we have a lobby bouncing object, it's not flooding the lobby.
+	// What a home kept for this phone while it was in background comes in one
+	// burst when it is back, the presence of every participant first: counted
+	// as a flood, the lines that followed were dropped. A phone passes
+	// nothing on, so there is nothing to protect from its home (MobileLink).
+	if(!(mMobileLink && mMobileLink->isHome(peer_id)) &&
+	   !locked_bouncingObjectCheck(item,peer_id,lobby.participating_friends.size()))
 		return false;
+
+	// A phone is a leaf of its lobbies: it shows what it receives and sends
+	// its own lines, it does not pass on those of the others. Its friends are
+	// desktop nodes that reach each other without it (MobileLink).
+	if(peer_id != mServControl->getOwnId() && mMobileLink && mMobileLink->getPhoneMode())
+		return true ;
 
 	// Forward to allparticipating friends, except this peer.
 
 	for(std::set<RsPeerId>::const_iterator it(lobby.participating_friends.begin());it!=lobby.participating_friends.end();++it)
-		if((*it)!=peer_id && mServControl->isPeerConnected(mServType, *it)) 
+		if((*it)!=peer_id)
 		{
+			const bool connected = mServControl->isPeerConnected(mServType, *it) ;
+
+			// A phone in background gets now only the lines that mention it;
+			// the rest waits for its return. A phone in background whose
+			// link is down, as happens at each change of network, gets
+			// nothing now: everything waits (MobileLink).
+			if(mMobileLink && mMobileLink->isQuietPhone(*it) && locked_holdForQuietPhone(*it, item, connected))
+				continue ;
+
+			if(!connected)
+				continue ;
+
 			RsChatLobbyBouncingObject *obj2 = item->duplicate() ; // makes a copy
 			RsChatItem *item2 = dynamic_cast<RsChatItem*>(obj2) ;
 
@@ -1016,6 +1100,269 @@ bool DistributedChatService::bounceLobbyObject(RsChatLobbyBouncingObject *item,c
 	++lobby.connexion_challenge_count ;
 
 	return true ;
+}
+
+bool DistributedChatService::makePresignedKeepAlives(const ChatLobbyId& lobby_id, rstime_t from, uint32_t count, std::list<RsChatLobbyEventItem*>& items)
+{
+	RsStackMutex stack(mDistributedChatMtx); /********** STACK LOCKED MTX ******/
+
+	for(uint32_t i = 0; i < count; ++i)
+	{
+		RsChatLobbyEventItem *item = new RsChatLobbyEventItem() ;
+		item->event_type = RS_CHAT_LOBBY_EVENT_KEEP_ALIVE ;
+		item->sendTime = from + i * MAX_DELAY_BETWEEN_LOBBY_KEEP_ALIVE ;
+
+		if(!locked_initLobbyBouncableObject(lobby_id, *item))
+		{
+			delete item ;
+			return false ;
+		}
+		items.push_back(item) ;
+	}
+	return true ;
+}
+
+void DistributedChatService::releasePresignedKeepAlive(RsChatLobbyEventItem *item)
+{
+	handleRecvChatLobbyEventItem(item) ;
+	delete item ;
+}
+
+DistributedChatService::~DistributedChatService()
+{
+	for(auto& held: mHeldForPhones)
+	{
+		for(RsChatLobbyMsgItem *line: held.second.lines) delete line ;
+		for(auto& presence: held.second.presence) delete presence.second ;
+	}
+}
+
+bool DistributedChatService::locked_holdForQuietPhone(const RsPeerId& phone, RsChatLobbyBouncingObject *item, bool connected)
+{
+	if(RsChatLobbyMsgItem *line = dynamic_cast<RsChatLobbyMsgItem*>(item))
+	{
+		HeldForPhone& held(mHeldForPhones[phone]) ;
+
+		// The first line of a lobby since the phone went to background, or
+		// after the lobby was silent for a while, goes at once: the phone
+		// shows it as a notification, so its user knows the lobby is alive
+		// again. What follows closely waits, as before.
+		rstime_t now = time(NULL) ;
+		rstime_t& last(held.lastLine[line->lobby_id]) ;
+		const bool wakes = last == 0 || now >= last + LOBBY_WAKE_GAP ;
+
+		// Nothing goes at once without a link, nor to a phone that is told
+		// by push: its link looks alive for minutes after its system froze
+		// it, and a line sent there would be lost. That phone's lines are
+		// all kept, and the push service decides when to ring.
+		const bool direct = connected && !(mMobilePush && mMobilePush->pushesTo(phone)) ;
+
+		// The next line after the link is back will tell.
+		if(direct)
+			last = now ;
+
+		// A line that mentions the phone goes at once too, and every line
+		// when the phone's user asked for them all.
+		if(direct && (wakes || locked_mentionsPhone(phone, *line) ||
+		              mMobileLink->wantsAllLobbyLines(phone)))
+			return false ;
+
+		held.lines.push_back(dynamic_cast<RsChatLobbyMsgItem*>(line->duplicate())) ;
+
+		if(mMobilePush)
+		{
+			auto lobby = _chat_lobbys.find(line->lobby_id) ;
+			mMobilePush->lineHeldForPhone(phone, line->lobby_id, lobby != _chat_lobbys.end() ? lobby->second.lobby_name : std::string(), *line) ;
+		}
+
+		while(held.lines.size() > MAX_HELD_LINES_PER_PHONE)
+		{
+			delete held.lines.front() ;
+			held.lines.pop_front() ;
+			if(held.sentLines > 0) --held.sentLines ;
+		}
+		return true ;
+	}
+
+	if(RsChatLobbyEventItem *event = dynamic_cast<RsChatLobbyEventItem*>(item))
+	{
+		switch(event->event_type)
+		{
+		case RS_CHAT_LOBBY_EVENT_KEEP_ALIVE:
+		case RS_CHAT_LOBBY_EVENT_PEER_JOINED:
+		case RS_CHAT_LOBBY_EVENT_PEER_LEFT:
+		{
+			RsChatLobbyEventItem*& last(mHeldForPhones[phone].presence[std::make_pair(event->lobby_id, event->signature.keyId)]) ;
+			delete last ;
+			last = dynamic_cast<RsChatLobbyEventItem*>(event->duplicate()) ;
+			return true ;
+		}
+		default:	// typing, status, nickname change: of no use later
+			return true ;
+		}
+	}
+
+	return false ;
+}
+
+bool DistributedChatService::locked_mentionsPhone(const RsPeerId& phone, const RsChatLobbyMsgItem& line)
+{
+	RsGxsId id ;
+	if(!mMobileLink->phoneLobbyIdentity(phone, line.lobby_id, id))
+		return false ;
+
+	RsIdentityDetails details ;
+	if(!rsIdentity || !rsIdentity->getIdDetails(id, details) || details.mNickname.empty())
+		return false ;
+
+	auto lower = [](std::string s)
+	{
+		std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return std::tolower(c); }) ;
+		return s ;
+	} ;
+
+	return lower(line.message).find(lower(details.mNickname)) != std::string::npos ;
+}
+
+void DistributedChatService::sendHeldItemsToReturnedPhones()
+{
+	if(!mMobileLink)
+		return ;
+
+	std::list<RsChatItem*> to_send ;
+	std::list<std::pair<RsPeerId,uint32_t> > batches ;
+	{
+		RsStackMutex stack(mDistributedChatMtx); /********** STACK LOCKED MTX ******/
+
+		rstime_t now = time(NULL) ;
+
+		for(auto it = mHeldForPhones.begin(); it != mHeldForPhones.end();)
+		{
+			const RsPeerId& phone(it->first) ;
+			HeldForPhone& held(it->second) ;
+
+			// What became too old goes, also for a phone that never comes
+			// back. The phone takes no event older than
+			// MAX_KEEP_MSG_RECORD - 100.
+
+			while(!held.lines.empty() && (rstime_t)held.lines.front()->sendTime + MAX_HELD_LINE_AGE <= now)
+			{
+				delete held.lines.front() ;
+				held.lines.pop_front() ;
+				if(held.sentLines > 0) --held.sentLines ;
+			}
+
+			for(auto pit = held.presence.begin(); pit != held.presence.end();)
+				if((rstime_t)pit->second->sendTime + MAX_KEEP_MSG_RECORD - 100 <= now)
+				{
+					delete pit->second ;
+					pit = held.presence.erase(pit) ;
+				}
+				else
+					++pit ;
+
+			if(held.lines.empty() && held.presence.empty())
+			{
+				// Kept while the phone is in background: it tells which
+				// lobbies were silent.
+				if(mMobileLink->isQuietPhone(phone))
+					++it ;
+				else
+					it = mHeldForPhones.erase(it) ;
+				continue ;
+			}
+
+			const bool connected = mServControl->isPeerConnected(mServType, phone) ;
+
+			if(!connected || (held.sentBatch != 0 && now >= held.sentAt + HELD_ACK_TIMEOUT))
+			{
+				// Lines sent and not acknowledged are sent again at the
+				// phone's next return.
+				held.sentBatch = 0 ;
+				held.sentLines = 0 ;
+			}
+
+			if(!connected || mMobileLink->isQuietPhone(phone) || held.sentBatch != 0)
+			{
+				++it ;
+				continue ;
+			}
+
+			// The presence first, so that the participant lists are right
+			// before the lines come.
+
+			for(auto& presence: held.presence)
+			{
+				presence.second->PeerId(phone) ;
+				to_send.push_back(presence.second) ;
+			}
+			held.presence.clear() ;
+
+			if(held.lines.empty())
+			{
+				it = mHeldForPhones.erase(it) ;
+				continue ;
+			}
+
+			if(!mMobileLink->acknowledgesHeld(phone))
+			{
+				for(RsChatLobbyMsgItem *line: held.lines)
+				{
+					line->PeerId(phone) ;
+					to_send.push_back(line) ;
+				}
+				it = mHeldForPhones.erase(it) ;
+				continue ;
+			}
+
+			// The lines stay here until the phone says it has them: a link
+			// that dies while they travel must not lose them.
+
+			for(RsChatLobbyMsgItem *line: held.lines)
+			{
+				RsChatLobbyMsgItem *copy = dynamic_cast<RsChatLobbyMsgItem*>(line->duplicate()) ;
+				copy->PeerId(phone) ;
+				to_send.push_back(copy) ;
+			}
+
+			if(++mLastHeldBatch == 0) ++mLastHeldBatch ;
+
+			held.sentBatch = mLastHeldBatch ;
+			held.sentLines = held.lines.size() ;
+			held.sentAt = now ;
+			held.lastLine.clear() ;	// the phone is back
+			batches.push_back(std::make_pair(phone, held.sentBatch)) ;
+			++it ;
+		}
+	}
+
+	for(RsChatItem *item: to_send)
+		checkSizeAndSendLobbyMessage(item) ;
+
+	for(const auto& batch: batches)
+		mMobileLink->sendHeldEnd(batch.first, batch.second) ;
+}
+
+void DistributedChatService::heldLinesAcknowledged(const RsPeerId& phone, uint32_t batch)
+{
+	RsStackMutex stack(mDistributedChatMtx); /********** STACK LOCKED MTX ******/
+
+	auto it = mHeldForPhones.find(phone) ;
+	if(it == mHeldForPhones.end() || batch == 0 || it->second.sentBatch != batch)
+		return ;
+
+	HeldForPhone& held(it->second) ;
+
+	for(; held.sentLines > 0 && !held.lines.empty(); --held.sentLines)
+	{
+		delete held.lines.front() ;
+		held.lines.pop_front() ;
+	}
+	held.sentBatch = 0 ;
+	held.sentLines = 0 ;
+
+	if(held.lines.empty() && held.presence.empty())
+		mHeldForPhones.erase(it) ;
 }
 
 void DistributedChatService::sendLobbyStatusString(const ChatLobbyId& lobby_id,const std::string& status_string)
@@ -1293,6 +1640,9 @@ void DistributedChatService::sendConnectionChallenge(ChatLobbyId lobby_id)
 
 	for(std::set<RsPeerId>::const_iterator it(ids.begin());it!=ids.end();++it)
 	{
+		// Each challenge would wake a phone in background; it gets them again once back (MobileLink).
+		if(mMobileLink && mMobileLink->isQuietPhone(*it)) continue;
+
 		RsChatLobbyConnectChallengeItem *item = new RsChatLobbyConnectChallengeItem ;
 
 		uint64_t code = makeConnexionChallengeCode(*it,lobby_id,msg_id) ;
@@ -2095,7 +2445,7 @@ void DistributedChatService::cleanLobbyCaches()
 
 			// 4 - send lobby keep-alive packet
 			//
-			if(it->second.last_keep_alive_packet_time + MAX_DELAY_BETWEEN_LOBBY_KEEP_ALIVE < now)
+			if(it->second.last_keep_alive_packet_time + MAX_DELAY_BETWEEN_LOBBY_KEEP_ALIVE < now && !(mMobileLink && mMobileLink->localQuiet()))	// a phone in background sends none (MobileLink)
 			{
 				keep_alive_lobby_ids.push_back(it->first) ;
 				it->second.last_keep_alive_packet_time = now ;

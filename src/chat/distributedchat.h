@@ -44,16 +44,43 @@ class RsChatLobbyUnsubscribeItem ;
 
 class RsChatItem ;
 class RsChatMsgItem ;
+class RsChatLobbyMsgItem ;
+class RsChatLobbyEventItem ;
+class RsChatLobbyBouncingObject ;
 class RsGixs ;
+class p3MobileLink ;
+class p3MobilePush ;
 
 class DistributedChatService
 {
 	public:
 		DistributedChatService(uint32_t service_type,p3ServiceControl *sc,p3HistoryMgr *hm,RsGixs *is) ;
 
-		virtual ~DistributedChatService() {}
+		virtual ~DistributedChatService() ;
 
 		void flush() ;
+
+		/// The service that tells which friends are phones in background,
+		/// and whether this node is one (MobileLink). Set once at start-up.
+		void setMobileLink(p3MobileLink *mobileLink) { mMobileLink = mobileLink ; }
+
+		/// The service that turns the lines kept for a phone into push
+		/// notifications (MobilePush). Set once at start-up.
+		void setMobilePush(p3MobilePush *mobilePush) { mMobilePush = mobilePush ; }
+
+		/// Phone side (MobileLink): count keep-alives for lobby lobby_id,
+		/// signed now for later, the first one dated from and the next ones
+		/// one keep-alive interval apart. The caller owns the items.
+		bool makePresignedKeepAlives(const ChatLobbyId& lobby_id, rstime_t from, uint32_t count, std::list<RsChatLobbyEventItem*>& items) ;
+
+		/// Home side (MobileLink): handles a keep-alive a phone signed in
+		/// advance as if the phone had just sent it, so that it reaches the
+		/// lobby's other participants. Takes ownership of item, whose peer
+		/// id is the phone.
+		void releasePresignedKeepAlive(RsChatLobbyEventItem *item) ;
+
+		/// Home side: phone received the kept lines of batch (MobileLink).
+		void heldLinesAcknowledged(const RsPeerId& phone, uint32_t batch) ;
 
 		// Interface part to communicate with
 		//
@@ -77,6 +104,11 @@ class DistributedChatService
 		ChatLobbyId createChatLobby(const std::string& lobby_name,const RsGxsId& lobby_identity,const std::string& lobby_topic, const std::set<RsPeerId>& invited_friends,ChatLobbyFlags flags) ;
 
 		void getListOfNearbyChatLobbies(std::vector<VisibleChatLobbyRecord>& public_lobbies) ;
+
+		/// Asks the friends for their lobbies now, whatever the last request:
+		/// a phone back from the background has forgotten the lobbies it is
+		/// not in (MobileLink).
+		void requestLobbyListNow() ;
 		bool joinVisibleChatLobby(const ChatLobbyId& id, const RsGxsId &gxs_id) ;
 
 	protected:
@@ -165,4 +197,50 @@ class DistributedChatService
 		p3ServiceControl *mServControl; 
 		p3HistoryMgr *mHistMgr;
 		RsGixs *mGixs ;
+
+		// What a home keeps for a phone in background (MobileLink), and sends
+		// it when it comes back.
+
+		struct HeldForPhone
+		{
+			/// Lobby lines, in arrival order.
+			std::list<RsChatLobbyMsgItem*> lines ;
+
+			/// The last keep-alive, join or leave of each participant, per
+			/// lobby: enough for the phone's participant lists.
+			std::map<std::pair<ChatLobbyId,RsGxsId>,RsChatLobbyEventItem*> presence ;
+
+			/// When the last line of each lobby came, since the phone went
+			/// to background: a lobby that was silent lets one line through.
+			std::map<ChatLobbyId,rstime_t> lastLine ;
+
+			/// The first sentLines lines were sent as batch sentBatch at
+			/// sentAt and wait for the phone's acknowledgement; 0 when
+			/// nothing is waiting.
+			uint32_t sentBatch = 0 ;
+			size_t sentLines = 0 ;
+			rstime_t sentAt = 0 ;
+		};
+
+		/// Keeps item for phone, unless it is a line that mentions the phone,
+		/// which goes at once. True when kept.
+		bool locked_holdForQuietPhone(const RsPeerId& phone, RsChatLobbyBouncingObject *item, bool connected) ;
+
+		/// Whether this node, a phone in background, leaves the lobby list
+		/// alone (MobileLink). It does not when a lobby it subscribed to is
+		/// still to be joined again, as after a start in background: then it
+		/// asks, at most every ten minutes.
+		bool skipLobbyListAsQuietPhone() ;
+		rstime_t mLastQuietLobbyListRequest = 0 ;
+
+		/// Whether line mentions phone's nickname in its lobby.
+		bool locked_mentionsPhone(const RsPeerId& phone, const RsChatLobbyMsgItem& line) ;
+
+		/// Sends their kept items to the phones that came back.
+		void sendHeldItemsToReturnedPhones() ;
+
+		p3MobileLink *mMobileLink = nullptr ;
+		p3MobilePush *mMobilePush = nullptr ;
+		std::map<RsPeerId,HeldForPhone> mHeldForPhones ;	// locked by mDistributedChatMtx
+		uint32_t mLastHeldBatch = 0 ;						// locked by mDistributedChatMtx
 };

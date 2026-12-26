@@ -908,6 +908,8 @@ RsGRouter *rsGRouter = NULL ;
 
 #ifdef RS_RTT
 #include "services/p3rtt.h"
+#include "services/p3mobilelink.h"
+#include "services/p3mobilepush.h"
 #endif
 
 
@@ -1743,6 +1745,38 @@ int RsServer::StartupRetroShare()
 	p3BandwidthControl *mBwCtrl = new p3BandwidthControl(pqih);
 	pqih -> addService(mBwCtrl, true); 
 
+	p3MobileLink *mMobileLink = new p3MobileLink(serviceCtrl);
+	pqih -> addService(mMobileLink, true);
+	rsMobileLink = mMobileLink;
+	tr->setMobileLink(mMobileLink);
+	pqih->setMobileLink(mMobileLink);
+	mLinkMgr->setMobileLink(mMobileLink);
+	mStatusSrv->setMobileLink(mMobileLink);
+	mDisc->setMobileLink(mMobileLink);
+#ifdef RS_BROADCAST_DISCOVERY
+	if(broadcastDiscoveryService) broadcastDiscoveryService->setMobileLink(mMobileLink);
+#endif // def RS_BROADCAST_DISCOVERY
+	mHeart->setMobileLink(mMobileLink);
+	chatSrv->setMobileLink(mMobileLink);
+	mMobileLink->setChatService(chatSrv);
+
+	p3MobilePush *mMobilePush = new p3MobilePush(serviceCtrl, mMobileLink);
+	pqih -> addService(mMobilePush, true);
+	rsMobilePush = mMobilePush;
+	chatSrv->setMobilePush(mMobilePush);
+	tr->setMobilePush(mMobilePush);
+
+	mBwCtrl->setMobileLink(mMobileLink);
+	mReputations->setMobileLink(mMobileLink);
+	if(mBanList) mBanList->setMobileLink(mMobileLink);
+#ifdef RS_RTT
+	mRtt->setMobileLink(mMobileLink);
+#endif
+#ifdef RS_ENABLE_GXS
+	RsGxsNetService::setMobileLink(mMobileLink);
+	mMobileLink->setFileServer(ftserver);
+#endif
+
 #ifdef SERVICES_DSDV
 	p3Dsdv *mDsdv = new p3Dsdv(serviceCtrl);
 	pqih -> addService(mDsdv, true);
@@ -1781,6 +1815,8 @@ int RsServer::StartupRetroShare()
 	serviceCtrl->registerServiceMonitor(mStatusSrv, mStatusSrv->getServiceInfo().mServiceType);
 	serviceCtrl->registerServiceMonitor(chatSrv, chatSrv->getServiceInfo().mServiceType);
 	serviceCtrl->registerServiceMonitor(mBwCtrl, mBwCtrl->getServiceInfo().mServiceType);
+	serviceCtrl->registerServiceMonitor(mMobileLink, mMobileLink->getServiceInfo().mServiceType);
+	serviceCtrl->registerServiceMonitor(mMobilePush, mMobilePush->getServiceInfo().mServiceType);
 
 	/**************************************************************************/
     // Turtle search for GXS services
@@ -1807,6 +1843,8 @@ int RsServer::StartupRetroShare()
 	mConfigMgr->addConfiguration("p3History.cfg"   , mHistoryMgr);
 	mConfigMgr->addConfiguration("p3Status.cfg"    , mStatusSrv);
 	mConfigMgr->addConfiguration("turtle.cfg"      , tr);
+	mConfigMgr->addConfiguration("mobilelink.cfg"  , mMobileLink);
+	mConfigMgr->addConfiguration("mobilepush.cfg"  , mMobilePush);
 
     if(mBanList != NULL)
 		mConfigMgr->addConfiguration("banlist.cfg"     , mBanList);
