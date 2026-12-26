@@ -772,7 +772,11 @@ bool p3GxsForums::createPost(
 	        || waitToken(
 	            token,
 	            std::chrono::milliseconds(5000) ) != RsTokenService::COMPLETE )
-		return failure("Failure creating GXS message");
+	{
+		std::string error = "Failure creating GXS message";
+		msgRefusedForSize(token, error);
+		return failure(error);
+	}
 
 	if(!RsGenExchange::getPublishedMsgMeta(token, post.mMeta))
 		return failure("Failure getting created GXS message metadata");

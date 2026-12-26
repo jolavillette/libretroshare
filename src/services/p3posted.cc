@@ -20,6 +20,7 @@
  *                                                                             *
  *******************************************************************************/
 #include "services/p3posted.h"
+#include "gxs/rsgxsnetservice.h"
 #include "retroshare/rsgxscircles.h"
 #include "retroshare/rspeers.h"
 #include "rsitems/rsposteditems.h"
@@ -833,8 +834,8 @@ bool p3Posted::createPostV2(const RsGxsGroupId& boardId,
     RsGenericSerializer::SerializeContext ctx;
     post.serial_process(RsGenericSerializer::SIZE_ESTIMATE,ctx);
 
-    if(ctx.mSize > 200000) {
-        error_message = "Maximum size of 200000 bytes exceeded for board post.";
+    if(ctx.mOffset > MAX_ALLOWED_GXS_MESSAGE_SIZE) {
+        error_message = "Maximum size of " + std::to_string(MAX_ALLOWED_GXS_MESSAGE_SIZE) + " bytes exceeded for board post.";
         RsErr() << error_message;
         return false;
     }
@@ -925,7 +926,11 @@ bool p3Posted::createCommentV2(
 
     RsTokenService::GxsRequestStatus wSt = waitToken(token);
     if(wSt != RsTokenService::COMPLETE)
-        return failure( "GXS operation waitToken failed with: " + std::to_string(wSt) );
+    {
+        std::string error = "GXS operation waitToken failed with: " + std::to_string(wSt);
+        msgRefusedForSize(token, error);
+        return failure(error);
+    }
 
     if(!RsGenExchange::getPublishedMsgMeta(token, cmt.mMeta))
         return failure("Failure getting created comment data.");

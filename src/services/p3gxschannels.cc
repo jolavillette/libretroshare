@@ -2034,6 +2034,7 @@ bool p3GxsChannels::createPostV2(
 	if(!createPost(token, post) || waitToken(token) != RsTokenService::COMPLETE)
 	{
 		errorMessage = "GXS operation failed";
+		msgRefusedForSize(token, errorMessage);
 		return false;
 	}
 
@@ -2141,8 +2142,11 @@ bool p3GxsChannels::createCommentV2(
 
 	RsTokenService::GxsRequestStatus wSt = waitToken(token);
 	if(wSt != RsTokenService::COMPLETE)
-		return failure( "GXS operation waitToken failed with: " +
-		                std::to_string(wSt) );
+	{
+		std::string error = "GXS operation waitToken failed with: " + std::to_string(wSt);
+		msgRefusedForSize(token, error);
+		return failure(error);
+	}
 
 	if(!RsGenExchange::getPublishedMsgMeta(token, cmt.mMeta))
 		return failure("Failure getting created comment data.");
