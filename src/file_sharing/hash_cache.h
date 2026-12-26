@@ -105,6 +105,9 @@ private:
     void startHashThread();
     void stopHashThread();
 
+    /// Runs threadTick() until the thread is stopped, then writes the hashes computed since the last write.
+    void run() override;
+
     // loading/saving the entire hash database to a file
 
     void locked_save() ;
