@@ -48,13 +48,15 @@ class p3ServiceInfo: public p3Service, public pqiMonitor
 		virtual int   tick();
 		virtual int   status();
 
+		/// Handles the service list of a friend in the thread that reads its link
+		virtual bool  recvItem(RsItem *item) override;
+
 		/*************** pqiMonitor callback ***********************/
 		virtual void statusChange(const std::list<pqipeer> &plist);
 
 	private:
 
 		bool    sendPackets();
-		bool 	processIncoming();
 
 		bool 	recvServiceInfoList(RsServiceInfoListItem *item);
 		int 	sendServiceInfoList(const RsPeerId &peerid);
@@ -63,6 +65,9 @@ class p3ServiceInfo: public p3Service, public pqiMonitor
 		RsMutex mInfoMtx;
 
 		std::set<RsPeerId> mPeersToUpdate;
+		/// Friends whose current link has had our service list, as far as the
+		/// link changes told to statusChange() show
+		std::set<RsPeerId> mListSent;
 		p3ServiceControl *mServiceControl;
 };
 
