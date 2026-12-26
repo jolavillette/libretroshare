@@ -760,6 +760,11 @@ bool    pqipersongrp::notifyConnect(const RsPeerId& id, uint32_t ptype, bool suc
 	return (NULL != mLinkMgr);
 }
 
+void pqipersongrp::notifyFirstItem(const RsPeerId& id)
+{
+	if (mLinkMgr) mLinkMgr->firstItemReceived(id);
+}
+
 /******************************** DUMMY Specific features ***************************/
 
 #include "pqi/pqibin.h"
