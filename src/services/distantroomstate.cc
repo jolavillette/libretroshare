@@ -85,12 +85,6 @@ bool DistantRoomState::mayPost(const RsGxsId& id) const
 	return !mClosed && r != Role::NONE && r >= mPolicy.mPostRole;
 }
 
-bool DistantRoomState::mayInvite(const RsGxsId& id) const
-{
-	const Role r = roleOf(id);
-	return !mClosed && (r >= Role::ADMIN || (mPolicy.mPublic && r != Role::NONE));
-}
-
 int DistantRoomState::eventIndex(const Sha1CheckSum& h) const
 {
 	auto it = mEventIndex.find(h);
@@ -115,6 +109,8 @@ DistantRoomState::Verdict DistantRoomState::checkRights(const RsDistantRoomEvent
 	const Role author = roleOf(ev.mAuthor);
 	const Role target = roleOf(ev.mTarget);
 	if(mClosed) return Verdict::NOT_ALLOWED;
+	if(mPolicy.mPublic)
+		return ev.mKind == Kind::JOIN || ev.mKind == Kind::LEAVE ? Verdict::OK : Verdict::NOT_ALLOWED;
 
 	switch(ev.mKind)
 	{
@@ -122,15 +118,14 @@ DistantRoomState::Verdict DistantRoomState::checkRights(const RsDistantRoomEvent
 		return Verdict::BAD_CHAIN;	// only as the first event
 
 	case Kind::INVITE:
-		if(!mayInvite(ev.mAuthor) || ev.mTarget.isNull()) return Verdict::NOT_ALLOWED;
-		// Public room: another member's invitation may have been used already.
-		if(target != Role::NONE && !mPolicy.mPublic) return Verdict::NOT_ALLOWED;
+		if(author < Role::ADMIN) return Verdict::NOT_ALLOWED;
+		if(ev.mTarget.isNull() || target != Role::NONE) return Verdict::NOT_ALLOWED;
 		return Verdict::OK;
 
 	case Kind::JOIN:
 	{
 		auto it = mInvites.find(ev.mAuthor);
-		if(it == mInvites.end() || !it->second.count(ev.mRef)) return Verdict::NOT_ALLOWED;
+		if(it == mInvites.end() || it->second != ev.mRef) return Verdict::NOT_ALLOWED;
 		return Verdict::OK;
 	}
 
@@ -201,6 +196,7 @@ DistantRoomState::Verdict DistantRoomState::applyEvent(
 		m.key = ev.mKey;
 		m.hasKey = true;
 		m.joinedAtMs = nowMs;
+		m.changedBy = ev.mCounter;
 	}
 	else
 	{
@@ -230,15 +226,15 @@ DistantRoomState::Verdict DistantRoomState::applyEvent(
 		switch(ev.mKind)
 		{
 		case Kind::INVITE:
-			if(isMember(ev.mTarget)) break;
-			if(!mPolicy.mPublic) mInvites[ev.mTarget].clear();
-			mInvites[ev.mTarget].insert(hash);
+			mInvites[ev.mTarget] = hash;
 			break;
 		case Kind::JOIN:
 		{
+			Member& m = mMembers[ev.mAuthor];
+			if(mPolicy.mPublic && ev.mCounter <= m.changedBy) break;	// it left since
+			m.changedBy = ev.mCounter;
 			mInvites.erase(ev.mAuthor);
 			mRemovedAt.erase(ev.mAuthor);
-			Member& m = mMembers[ev.mAuthor];
 			m.role = mPolicy.mJoinRole == Role::OWNER ? Role::ADMIN : mPolicy.mJoinRole;
 			if(m.role == Role::NONE) m.role = Role::READER;
 			m.key = ev.mKey;
@@ -247,9 +243,14 @@ DistantRoomState::Verdict DistantRoomState::applyEvent(
 			break;
 		}
 		case Kind::LEAVE:
-			mMembers[ev.mAuthor].role = Role::NONE;
+		{
+			Member& m = mMembers[ev.mAuthor];
+			if(mPolicy.mPublic && ev.mCounter <= m.changedBy) break;	// it joined again since
+			m.changedBy = ev.mCounter;
+			m.role = Role::NONE;
 			mRemovedAt[ev.mAuthor] = static_cast<int>(mLog.size());
 			break;
+		}
 		case Kind::ROLE:
 			mMembers[ev.mTarget].role = ev.mRole;
 			break;

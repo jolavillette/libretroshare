@@ -102,9 +102,10 @@ struct RsDistantRoomPolicy : RsSerializable
 	/// mesh: rings in a shuffled order on top of the sorted one, each one up
 	/// to two more tunnels per member; 0 = the sorted ring only. Fixed at creation.
 	uint8_t mMeshChords = 1;
-	/// Public room, mesh only, fixed at creation: every member, its creator
-	/// included, is a writer who may invite. Nobody owns the room: there are no
-	/// admins, no expulsion, no change of settings, and nobody closes it.
+	/// Public room, mesh only, fixed at creation: whoever has its link joins it,
+	/// and every member may hand the link out. Every member, its creator
+	/// included, is a writer. Nobody owns the room: there are no admins, no
+	/// expulsion, no change of settings, and nobody closes it.
 	bool mPublic = false;
 
 	void serial_process( RsGenericSerializer::SerializeJob j,
@@ -266,15 +267,15 @@ class RsDistantRooms
 {
 public:
 	/**
-	 * @brief Create a room conducted by this node
+	 * @brief Create a room
 	 * @jsonapi{development}
 	 * @param[in] name room name, seen by members and invitees
 	 * @param[in] ownerId own identity that owns the room
-	 * @param[in] policy room rules; mRouting MESH makes a room without a
-	 *	conductor
+	 * @param[in] policy room rules; mRouting must be MESH, mPublic makes a
+	 *	public room
 	 * @param[out] roomId id of the new room
-	 * @return false if the owner identity is not ours or the room identity
-	 *	could not be made
+	 * @return false if the owner identity is not ours, or for a hosted room:
+	 *	their creation is disabled
 	 */
 	virtual bool createRoom( const std::string& name, const RsGxsId& ownerId,
 	                         const RsDistantRoomPolicy& policy,
@@ -284,8 +285,9 @@ public:
 	 * @brief Invite an identity; the invitation is handed over out of band
 	 * @jsonapi{development}
 	 * @param[in] roomId room
-	 * @param[in] inviteeId identity invited
-	 * @param[out] invitation text the invitee passes to joinRoom()
+	 * @param[in] inviteeId identity invited; not used in a public room
+	 * @param[out] invitation text the invitee passes to joinRoom(); in a public
+	 *	room, text anybody passes to joinPublicRoom()
 	 * @return false if this node may not invite under the room policy, or if the
 	 *	identity is a member already
 	 */
@@ -303,6 +305,18 @@ public:
 	 */
 	virtual bool joinRoom( const std::string& invitation,
 	                       RsDistantRoomId& roomId ) = 0;
+
+	/**
+	 * @brief Join a public room with the invitation of any of its members
+	 * @jsonapi{development}
+	 * @param[in] invitation text made by inviteToRoom()
+	 * @param[in] ownId own identity to take part with
+	 * @param[out] roomId room joined
+	 * @return false if the invitation is malformed or not one of a public
+	 *	room, if the identity is not ours, or if we are in the room already
+	 */
+	virtual bool joinPublicRoom( const std::string& invitation, const RsGxsId& ownId,
+	                             RsDistantRoomId& roomId ) = 0;
 
 	/**
 	 * @brief Post a text message

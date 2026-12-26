@@ -64,6 +64,9 @@ const int      OWN_KEY_WAIT_STEPS  = 100;		/// 100 ms each: a new identity reach
 /// restart it starts past them, so that a crash never makes it use one twice,
 /// even if the clock went back (see loadList()).
 const uint64_t OWN_COUNTER_SKIP    = 1000;
+const size_t   PUBLIC_CONTACTS     = 5;		/// members named in the invitation of a public room
+/// Creation of hosted rooms; those that exist keep working.
+const bool     HOSTED_ROOMS        = false;
 
 uint64_t nowMs()
 {
@@ -510,7 +513,7 @@ bool p3DistantRooms::isMesh(const Room& room)
 bool p3DistantRooms::meshPeer(const Room& room, const RsGxsId& id)
 {
 	if(room.state.initialised() && room.state.isMember(room.ownId))
-		return room.state.isMember(id) || room.state.isInvited(id);
+		return room.state.isPublic() || room.state.isMember(id) || room.state.isInvited(id);
 	// Not a member yet: the contacts of the invitation, or any member.
 	return std::find(room.contacts.begin(), room.contacts.end(), id) != room.contacts.end()
 	        || room.state.isMember(id);
@@ -1312,8 +1315,13 @@ bool p3DistantRooms::createRoom(
         const std::string& name, const RsGxsId& ownerId,
         const RsDistantRoomPolicy& policy, RsDistantRoomId& roomId )
 {
-	if(!mGixs->isOwnId(ownerId) || !ensureOwnKey(ownerId)) return false;
 	const bool mesh = policy.mRouting == RsDistantRoomRouting::MESH;
+	if(!mesh && !HOSTED_ROOMS)
+	{
+		RsWarn() << __PRETTY_FUNCTION__ << " hosted rooms are disabled." << std::endl;
+		return false;
+	}
+	if(!mGixs->isOwnId(ownerId) || !ensureOwnKey(ownerId)) return false;
 
 	// The room identity: made for the room, so that members cannot link it to
 	// the identities of the host. A mesh room has no conductor: the creation
@@ -1369,11 +1377,13 @@ bool p3DistantRooms::inviteToRoom(
         const RsDistantRoomId& roomId, const RsGxsId& inviteeId, std::string& invitation )
 {
 	RsGxsId own;
-	if(inviteeId.isNull() || !ownIdOf(roomId, own) || !ensureOwnKey(own)) return false;
+	if(!ownIdOf(roomId, own) || !ensureOwnKey(own)) return false;
 
 	RS_STACK_MUTEX(mMtx);
 	Room* room = openRoom(roomId);
-	if(!room || !room->state.mayInvite(own) || room->state.isMember(inviteeId)) return false;
+	if(!room) return false;
+	if(room->state.isPublic()) return publicInvitation(*room, invitation);
+	if(inviteeId.isNull()) return false;
 
 	RsDistantRoomEventItem ev;
 	ev.mKind = Kind::INVITE;
@@ -1417,34 +1427,92 @@ bool p3DistantRooms::joinRoom(const std::string& invitation, RsDistantRoomId& ro
 	if(!DistantRoomState::verifyKey(inv->mConductorKey, inv->mConductorId)) return false;
 	if(!mGixs->isOwnId(inv->mInvitee) || !ensureOwnKey(inv->mInvitee)) return false;
 
+	return joinWith(*inv, inv->mInvitee, roomId);
+}
+
+bool p3DistantRooms::publicInvitation(const Room& room, std::string& invitation) const
+{
+	if(!room.state.isMember(room.ownId)) return false;
+
+	RsDistantRoomInvitationItem inv;
+	inv.mRoomId = room.state.roomId();
+	inv.mName = room.state.name();
+	inv.mConductorId = room.state.conductorId();
+	const std::vector<uint8_t>& create = room.state.log().front().mBytes;
+	inv.mInviteEvent = RsDirUtil::sha1sum(create.data(), static_cast<uint32_t>(create.size()));
+	inv.mRouting = RsDistantRoomRouting::MESH;
+
+	// Who opens the invitation links to these members, whoever is online: us,
+	// the members we link to, then others heard of lately.
+	inv.mContacts.push_back(room.ownId);
+	std::vector<RsGxsId> others = mRouter->peers(room.state.roomId());
+	const std::vector<RsGxsId> present = presentMembers(room, nowMs());
+	others.insert(others.end(), present.begin(), present.end());
+	for(const RsGxsId& id : others)
+		if( inv.mContacts.size() < PUBLIC_CONTACTS && room.state.isMember(id)
+		        && std::find(inv.mContacts.begin(), inv.mContacts.end(), id) == inv.mContacts.end() )
+			inv.mContacts.push_back(id);
+
+	std::vector<uint8_t> bytes = RsDistantRoomCodec::toBytes(&inv);
+	if(bytes.empty()) return false;
+	RsBase64::encode(bytes.data(), bytes.size(), invitation, true, true);
+	return true;
+}
+
+bool p3DistantRooms::joinPublicRoom(
+        const std::string& invitation, const RsGxsId& ownId, RsDistantRoomId& roomId )
+{
+	std::vector<uint8_t> bytes;
+	if(RsBase64::decode(invitation, bytes) || bytes.empty()) return false;
+
+	std::unique_ptr<RsItem> item( RsDistantRoomCodec::fromBytes(
+	                                  bytes.data(), static_cast<uint32_t>(bytes.size()) ) );
+	auto* inv = dynamic_cast<RsDistantRoomInvitationItem*>(item.get());
+	if( !inv || inv->mVersion < 1 || inv->mRoomId.isNull() || inv->mInviteEvent.isNull()
+	        || !inv->mInvitee.isNull() || inv->mRouting != RsDistantRoomRouting::MESH
+	        || inv->mContacts.empty() )
+		return false;
+	// Made by anybody: no more tunnels than a true one asks for.
+	if(inv->mContacts.size() > PUBLIC_CONTACTS) inv->mContacts.resize(PUBLIC_CONTACTS);
+	if(!mGixs->isOwnId(ownId) || !ensureOwnKey(ownId)) return false;
+
+	return joinWith(*inv, ownId, roomId);
+}
+
+bool p3DistantRooms::joinWith(
+        const RsDistantRoomInvitationItem& invitation, const RsGxsId& ownId, RsDistantRoomId& roomId )
+{
 	RsTlvPublicRSAKey ownKey;
-	if(!mGixs->getKey(inv->mInvitee, ownKey)) return false;
+	if(!mGixs->getKey(ownId, ownKey)) return false;
 
 	RS_STACK_MUTEX(mMtx);
-	if(Room* old = findRoom(inv->mRoomId))
+	if(Room* old = findRoom(invitation.mRoomId))
 	{
 		if(!old->leftAtMs) return false;	// already in that room
 		// Left, and invited again: the room starts over.
-		mRouter->removeRoute(inv->mRoomId);
-		mRooms.erase(inv->mRoomId);
+		mRouter->removeRoute(invitation.mRoomId);
+		mRooms.erase(invitation.mRoomId);
 	}
 
-	std::unique_ptr<Room> room(new Room(inv->mRoomId));
-	room->name = inv->mName;
-	room->ownId = inv->mInvitee;
-	room->conductorId = inv->mConductorId;
-	room->conductorKey = inv->mConductorKey;
-	room->routing = inv->mRouting;
-	room->contacts = inv->mContacts;
+	std::unique_ptr<Room> room(new Room(invitation.mRoomId));
+	room->name = invitation.mName;
+	room->ownId = ownId;
+	room->conductorId = invitation.mConductorId;
+	room->conductorKey = invitation.mConductorKey;
+	room->routing = invitation.mRouting;
+	room->contacts = invitation.mContacts;
+	// Public room: a JOIN counts if it is later than our last LEAVE.
+	if(invitation.mInvitee.isNull()) room->ownCounter = nowMs();
 	if(room->routing == RsDistantRoomRouting::MESH && room->contacts.empty())
-		room->contacts.push_back(inv->mConductorId);	// the owner, in a mesh room
+		room->contacts.push_back(invitation.mConductorId);	// the owner, in a mesh room
 
-	// JOIN follows its INVITE; it takes effect when the conductor sends it back
-	// with the log (mesh: when we hold the INVITE).
+	// JOIN follows its INVITE (public room: the creation); it takes effect
+	// when the conductor sends it back with the log (mesh: when we hold the
+	// event it follows).
 	RsDistantRoomEventItem ev;
 	ev.mKind = Kind::JOIN;
-	ev.mPrev.push_back(inv->mInviteEvent);
-	ev.mRef = inv->mInviteEvent;
+	ev.mPrev.push_back(invitation.mInviteEvent);
+	ev.mRef = invitation.mInviteEvent;
 	ev.mKey = ownKey;
 
 	std::vector<uint8_t> evBytes;
@@ -1455,7 +1523,7 @@ bool p3DistantRooms::joinRoom(const std::string& invitation, RsDistantRoomId& ro
 	room->outbox.push_back(b);
 
 	mRouter->addRoute(routeOf(*room));
-	roomId = inv->mRoomId;
+	roomId = invitation.mRoomId;
 	mRooms[roomId] = std::move(room);
 	stateChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
 	return true;

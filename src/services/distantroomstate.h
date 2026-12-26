@@ -49,12 +49,10 @@
  * same admin, say); such a pair may leave members in different states, until
  * a deterministic order of concurrent events is added.
  *
- * Public room (mPublic): every member is a writer and may invite; nobody has
- * the rights of an owner or an admin, so no event but INVITE, JOIN and LEAVE is
- * accepted after the creation. Two members may invite the same identity at the
- * same time: each invitation is good for one JOIN. One that comes after the
- * JOIN stays in the log, without effect, so that every member keeps the same
- * log.
+ * Public room (mPublic): the log has the creation, then JOIN and LEAVE events
+ * only. Anybody joins, without an INVITE. A JOIN or a LEAVE is always accepted,
+ * and the one of highest counter says whether its author is a member, so that
+ * the members agree whatever the order of arrival.
  *
  * CLOSE, by the owner, ends the room: no event and no new message is accepted
  * after it.
@@ -78,6 +76,7 @@ public:
 		RsTlvPublicRSAKey key;
 		bool hasKey = false;
 		uint64_t joinedAtMs = 0;	/// when its JOIN (or CREATE) was accepted here
+		uint64_t changedBy = 0;		/// counter of its last JOIN or LEAVE
 		std::string name;			/// nickname signed in its last event but CREATE
 	};
 
@@ -105,6 +104,7 @@ public:
 
 	bool initialised() const { return !mLog.empty(); }
 	bool mesh() const { return mPolicy.mRouting == RsDistantRoomRouting::MESH; }
+	bool isPublic() const { return mPolicy.mPublic; }
 	const RsDistantRoomId& roomId() const { return mRoomId; }
 	const std::string& name() const { return mName; }
 	const RsDistantRoomPolicy& policy() const { return mPolicy; }
@@ -123,7 +123,6 @@ public:
 	int removedAt(const RsGxsId& id) const;
 	bool canSeeMembers(RsDistantRoomRole role) const;
 	bool mayPost(const RsGxsId& id) const;
-	bool mayInvite(const RsGxsId& id) const;
 	/// the owner closed the room
 	bool closed() const { return mClosed; }
 	/// send time of the CLOSE, seconds, the owner's clock
@@ -160,8 +159,7 @@ private:
 	RsGxsId mConductorId;
 	RsTlvPublicRSAKey mConductorKey;
 	std::map<RsGxsId, Member> mMembers;			/// every identity that was a member, role NONE once gone
-	/// pending invitations: invitee -> INVITE hashes (the last one only, but in a public room)
-	std::map<RsGxsId, std::set<Sha1CheckSum> > mInvites;
+	std::map<RsGxsId, Sha1CheckSum> mInvites;	/// pending invitations: invitee -> INVITE hash
 	std::map<RsGxsId, int> mRemovedAt;			/// expelled members and invitees, members who left
 	bool mClosed = false;
 	uint64_t mClosedAt = 0;
