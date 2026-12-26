@@ -109,6 +109,8 @@ DistantRoomState::Verdict DistantRoomState::checkRights(const RsDistantRoomEvent
 	const Role author = roleOf(ev.mAuthor);
 	const Role target = roleOf(ev.mTarget);
 	if(mClosed) return Verdict::NOT_ALLOWED;
+	if(mPolicy.mPublic)
+		return ev.mKind == Kind::JOIN || ev.mKind == Kind::LEAVE ? Verdict::OK : Verdict::NOT_ALLOWED;
 
 	switch(ev.mKind)
 	{
@@ -179,14 +181,22 @@ DistantRoomState::Verdict DistantRoomState::applyEvent(
 
 		mName = ev.mName;
 		mPolicy = ev.mPolicy;
+		if(!mesh()) mPolicy.mPublic = false;
+		if(mPolicy.mPublic)
+		{
+			mPolicy.mPostRole = Role::WRITER;
+			mPolicy.mJoinRole = Role::WRITER;
+			mPolicy.mListVisibility = RsDistantRoomListVisibility::ALL;
+		}
 		mOwner = ev.mAuthor;
 		mConductorId = ev.mTarget;
 		mConductorKey = ev.mTargetKey;
 		Member& m = mMembers[ev.mAuthor];
-		m.role = Role::OWNER;
+		m.role = mPolicy.mPublic ? Role::WRITER : Role::OWNER;
 		m.key = ev.mKey;
 		m.hasKey = true;
 		m.joinedAtMs = nowMs;
+		m.changedBy = ev.mCounter;
 	}
 	else
 	{
@@ -220,9 +230,11 @@ DistantRoomState::Verdict DistantRoomState::applyEvent(
 			break;
 		case Kind::JOIN:
 		{
+			Member& m = mMembers[ev.mAuthor];
+			if(mPolicy.mPublic && ev.mCounter <= m.changedBy) break;	// it left since
+			m.changedBy = ev.mCounter;
 			mInvites.erase(ev.mAuthor);
 			mRemovedAt.erase(ev.mAuthor);
-			Member& m = mMembers[ev.mAuthor];
 			m.role = mPolicy.mJoinRole == Role::OWNER ? Role::ADMIN : mPolicy.mJoinRole;
 			if(m.role == Role::NONE) m.role = Role::READER;
 			m.key = ev.mKey;
@@ -231,9 +243,14 @@ DistantRoomState::Verdict DistantRoomState::applyEvent(
 			break;
 		}
 		case Kind::LEAVE:
-			mMembers[ev.mAuthor].role = Role::NONE;
+		{
+			Member& m = mMembers[ev.mAuthor];
+			if(mPolicy.mPublic && ev.mCounter <= m.changedBy) break;	// it joined again since
+			m.changedBy = ev.mCounter;
+			m.role = Role::NONE;
 			mRemovedAt[ev.mAuthor] = static_cast<int>(mLog.size());
 			break;
+		}
 		case Kind::ROLE:
 			mMembers[ev.mTarget].role = ev.mRole;
 			break;
@@ -250,6 +267,7 @@ DistantRoomState::Verdict DistantRoomState::applyEvent(
 			mPolicy = ev.mPolicy;
 			mPolicy.mRouting = routing;
 			mPolicy.mMeshChords = chords;
+			mPolicy.mPublic = false;	// a public room has no SETTINGS
 			break;
 		}
 		case Kind::CLOSE:
