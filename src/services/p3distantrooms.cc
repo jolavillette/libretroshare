@@ -1373,7 +1373,7 @@ bool p3DistantRooms::inviteToRoom(
 
 	RS_STACK_MUTEX(mMtx);
 	Room* room = openRoom(roomId);
-	if(!room) return false;
+	if(!room || !room->state.inviteCounts(room->state.roleOf(own), inviteeId)) return false;
 
 	RsDistantRoomEventItem ev;
 	ev.mKind = Kind::INVITE;

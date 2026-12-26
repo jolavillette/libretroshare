@@ -113,6 +113,8 @@ void RsDistantRoomEventItem::serial_process(
 	{
 		RS_SERIAL_PROCESS(mPolicy.mRouting);
 		RS_SERIAL_PROCESS(mPolicy.mMeshChords);
+		if(appended(j, ctx, mPolicy.mInviteRole != RsDistantRoomRole::ADMIN))
+			RS_SERIAL_PROCESS(mPolicy.mInviteRole);
 	}
 }
 

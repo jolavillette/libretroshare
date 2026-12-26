@@ -102,6 +102,10 @@ struct RsDistantRoomPolicy : RsSerializable
 	/// mesh: rings in a shuffled order on top of the sorted one, each one up
 	/// to two more tunnels per member; 0 = the sorted ring only. Fixed at creation.
 	uint8_t mMeshChords = 1;
+	/// lowest role that may invite. Below ADMIN in mesh rooms only: any member
+	/// of that role invites, but an expelled identity is invited back by the
+	/// owner and the admins only. Fixed at creation.
+	RsDistantRoomRole mInviteRole = RsDistantRoomRole::ADMIN;
 
 	void serial_process( RsGenericSerializer::SerializeJob j,
 	                     RsGenericSerializer::SerializeContext& ctx ) override
@@ -113,6 +117,7 @@ struct RsDistantRoomPolicy : RsSerializable
 		RS_SERIAL_PROCESS(mHistorySecs);
 		RS_SERIAL_PROCESS(mRouting);
 		RS_SERIAL_PROCESS(mMeshChords);
+		RS_SERIAL_PROCESS(mInviteRole);
 	}
 };
 
