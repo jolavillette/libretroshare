@@ -757,6 +757,11 @@ private:
     GrpConfigMap mServerGrpConfigMap;
 
     RsGxsServerGrpUpdate mGrpServerUpdate;
+
+    // Authors whose posts a message list sent to a friend held back for their reputation: author -> group -> sign
+    // flags of the group. Checked once a minute (checkWithheldAuthors), not saved.
+    std::map<RsGxsId, std::map<RsGxsGroupId,uint32_t> > mWithheldAuthors;
+    void checkWithheldAuthors();
     RsServiceInfo mServiceInfo;
     
     std::map<RsGxsMessageId,rstime_t> mRejectedMessages;
