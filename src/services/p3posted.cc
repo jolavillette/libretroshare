@@ -373,7 +373,9 @@ bool p3Posted::getBoardsInfo(
     }
     else
     {
-		if( !requestGroupInfo(token, opts, boardsIds) || waitToken(token) != RsTokenService::COMPLETE )
+		// One board: high priority, so that another request for group data (the
+		// same board asked from another thread after a post) does not cancel it.
+		if( !requestGroupInfo(token, opts, boardsIds, boardsIds.size()==1) || waitToken(token) != RsTokenService::COMPLETE )
             return false;
     }
 
