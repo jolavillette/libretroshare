@@ -1047,6 +1047,12 @@ void p3discovery2::processContactInfo(const RsPeerId &fromId, const RsDiscContac
 	}
 	updatePeerAddressList(item);
 
+	// The name of a node we never connected to. The node itself is the source
+	// of its name (recvOwnContactInfo()): a friend's word only fills an empty one.
+	peerState known;
+	if(!item->location.empty() && mPeerMgr->getFriendNetStatus(item->sslId, known) && known.location.empty())
+		mPeerMgr->setLocation(item->sslId, item->location);
+
 	if(should_notify_discovery)
     {
         if(rsEvents)
