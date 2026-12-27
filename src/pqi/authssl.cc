@@ -228,6 +228,120 @@ AuthSSL::~AuthSSL() = default;
 
 static int verify_x509_callback(int preverify_ok, X509_STORE_CTX *ctx);
 
+/* Listening port of the caller, sent along with its certificate.
+ *
+ * The called node asks for it with an empty extension in its certificate
+ * request, the caller answers with 2 bytes in network order next to its
+ * certificate. Both messages are encrypted and exist in TLS 1.3 only. Nodes
+ * which don't know the extension ignore it. */
+
+#if OPENSSL_VERSION_NUMBER >= 0x10101000L && !defined(LIBRESSL_VERSION_NUMBER)
+#	define RS_TLS_LISTENING_PORT_EXTENSION
+#endif
+
+#ifdef RS_TLS_LISTENING_PORT_EXTENSION
+/// In the range reserved for private use by RFC 8446
+static constexpr unsigned int LISTENING_PORT_EXTENSION_TYPE = 0xff52;
+
+/// Max number of refused callers whose address is remembered
+static constexpr size_t MAX_REFUSED_CALLERS = 100;
+
+/// Index of the port received from the caller, in the ex data of the SSL
+static int listeningPortSslIndex()
+{
+	static const int index =
+	        SSL_get_ex_new_index(0, nullptr, nullptr, nullptr, nullptr);
+	return index;
+}
+
+static bool getSslPeerAddress(const SSL* ssl, sockaddr_storage& addr)
+{
+	sockaddr_storage_clear(addr);
+	socklen_t len = sizeof(addr);
+	const int fd = SSL_get_fd(ssl);
+
+	if( fd < 0 ||
+	        getpeername(fd, reinterpret_cast<sockaddr*>(&addr), &len) != 0 )
+		return false;
+
+	sockaddr_storage_ipv6_to_ipv4(addr);
+	return true;
+}
+
+/// Port at which the node we are calling can call us, 0 if it must not know
+static uint16_t listeningPortFor(SSL* ssl)
+{
+	/* The certificate of the called node is already verified at this point */
+	X509* x509 = SSL_get_peer_certificate(ssl);
+	if(!x509) return 0;
+	const RsPeerId sslId = RsX509Cert::getCertSslId(*x509);
+	X509_free(x509);
+
+	RsPeerDetails own;
+	RsPeerDetails called;
+	sockaddr_storage addr;
+
+	if( !rsPeers || !rsPeers->getPeerDetails(rsPeers->getOwnId(), own) ||
+	        !rsPeers->getPeerDetails(sslId, called) ||
+	        own.isHiddenNode || called.isHiddenNode ||
+	        !getSslPeerAddress(ssl, addr) )
+		return 0;
+
+	/* On the local network the router is not crossed, so the port it forwards
+	 * doesn't matter */
+	return sockaddr_storage_isPrivateNet(addr) || !own.extPort ?
+	            own.localPort : own.extPort;
+}
+
+static int addListeningPortExtension(
+        SSL* ssl, unsigned int /*type*/, unsigned int context,
+        const unsigned char** out, size_t* outlen, X509* /*x509*/,
+        size_t chainIndex, int* /*alert*/, void* /*arg*/ )
+{
+	if(context & SSL_EXT_TLS1_3_CERTIFICATE_REQUEST)
+	{
+		*out = nullptr;
+		*outlen = 0;
+		return 1;
+	}
+
+	if(SSL_is_server(ssl) || chainIndex != 0) return 0;
+
+	const uint16_t port = listeningPortFor(ssl);
+	if(!port) return 0;
+
+	unsigned char* data = static_cast<unsigned char*>(OPENSSL_malloc(2));
+	if(!data) return 0;
+
+	data[0] = static_cast<unsigned char>(port >> 8);
+	data[1] = static_cast<unsigned char>(port & 0xff);
+	*out = data;
+	*outlen = 2;
+	return 1;
+}
+
+static void freeListeningPortExtension(
+        SSL* /*ssl*/, unsigned int /*type*/, unsigned int /*context*/,
+        const unsigned char* out, void* /*arg*/ )
+{ OPENSSL_free(const_cast<unsigned char*>(out)); }
+
+/// Never fails: a caller sending garbage is handled as if it sent nothing
+static int parseListeningPortExtension(
+        SSL* ssl, unsigned int /*type*/, unsigned int context,
+        const unsigned char* in, size_t inlen, X509* /*x509*/,
+        size_t chainIndex, int* /*alert*/, void* /*arg*/ )
+{
+	if( (context & SSL_EXT_TLS1_3_CERTIFICATE) && SSL_is_server(ssl) &&
+	        chainIndex == 0 && inlen == 2 )
+	{
+		const uintptr_t port = (static_cast<uintptr_t>(in[0]) << 8) | in[1];
+		SSL_set_ex_data( ssl, listeningPortSslIndex(),
+		                 reinterpret_cast<void*>(port) );
+	}
+	return 1;
+}
+#endif // def RS_TLS_LISTENING_PORT_EXTENSION
+
 std::string RsX509Cert::getCertName(const X509& x509)
 {
 #if OPENSSL_VERSION_NUMBER < 0x10100000L || defined(LIBRESSL_VERSION_NUMBER)
@@ -598,6 +712,16 @@ bool AuthSSLimpl::InitAuth(
 	SSL_CTX_set_verify(sslctx, SSL_VERIFY_PEER | 
 			SSL_VERIFY_FAIL_IF_NO_PEER_CERT, 
 				verify_x509_callback);
+
+#ifdef RS_TLS_LISTENING_PORT_EXTENSION
+	if(!SSL_CTX_add_custom_ext(
+	            sslctx, LISTENING_PORT_EXTENSION_TYPE,
+	            SSL_EXT_TLS1_3_CERTIFICATE_REQUEST | SSL_EXT_TLS1_3_CERTIFICATE,
+	            addListeningPortExtension, freeListeningPortExtension, nullptr,
+	            parseListeningPortExtension, nullptr ))
+		RsWarn() << __PRETTY_FUNCTION__ << " cannot exchange listening ports "
+		         << "with nodes which are not friends yet" << std::endl;
+#endif
 
 	mOwnCert = x509;
 
@@ -1284,6 +1408,64 @@ err: // TODO: this label is very short and might collide every easly
 static int verify_x509_callback(int preverify_ok, X509_STORE_CTX *ctx)
 { return AuthSSL::instance().VerifyX509Callback(preverify_ok, ctx); }
 
+void AuthSSLimpl::storeRefusedCallerAddress(
+        const RsPeerId& sslId, X509_STORE_CTX* ctx )
+{
+#ifdef RS_TLS_LISTENING_PORT_EXTENSION
+	SSL* ssl = static_cast<SSL*>(X509_STORE_CTX_get_ex_data(
+	            ctx, SSL_get_ex_data_X509_STORE_CTX_idx() ));
+
+	/* Only calls we receive, the address of the nodes we call is known */
+	if(!ssl || !SSL_is_server(ssl)) return;
+
+	const uint16_t port = static_cast<uint16_t>(reinterpret_cast<uintptr_t>(
+	            SSL_get_ex_data(ssl, listeningPortSslIndex()) ));
+	if(!port) return;
+
+	/* The calls a hidden node receives come from its Tor or I2P proxy */
+	RsPeerDetails own;
+	if( !rsPeers || !rsPeers->getPeerDetails(rsPeers->getOwnId(), own) ||
+	        own.isHiddenNode )
+		return;
+
+	RefusedCaller caller;
+	if( !getSslPeerAddress(ssl, caller.mAddr) ||
+	        !sockaddr_storage_isValidNet(caller.mAddr) ||
+	        sockaddr_storage_isLoopbackNet(caller.mAddr) ||
+	        !sockaddr_storage_setport(caller.mAddr, port) )
+		return;
+	caller.mTime = time(nullptr);
+
+	RS_STACK_MUTEX(sslMtx);
+
+	if( mRefusedCallers.size() >= MAX_REFUSED_CALLERS &&
+	        !mRefusedCallers.count(sslId) )
+	{
+		auto oldest = mRefusedCallers.begin();
+		for(auto it = mRefusedCallers.begin(); it != mRefusedCallers.end(); ++it)
+			if(it->second.mTime < oldest->second.mTime) oldest = it;
+		mRefusedCallers.erase(oldest);
+	}
+
+	mRefusedCallers[sslId] = caller;
+#else
+	(void) sslId; (void) ctx;
+#endif
+}
+
+bool AuthSSLimpl::takeRefusedCallerAddress(
+        const RsPeerId& sslId, sockaddr_storage& addr )
+{
+	RS_STACK_MUTEX(sslMtx);
+
+	auto it = mRefusedCallers.find(sslId);
+	if(it == mRefusedCallers.end()) return false;
+
+	addr = it->second.mAddr;
+	mRefusedCallers.erase(it);
+	return true;
+}
+
 int AuthSSLimpl::VerifyX509Callback(int /*preverify_ok*/, X509_STORE_CTX* ctx)
 {
 	/* According to OpenSSL documentation must return 0 if verification failed
@@ -1454,6 +1636,9 @@ int AuthSSLimpl::VerifyX509Callback(int /*preverify_ok*/, X509_STORE_CTX* ctx)
 			rsEvents->postEvent(std::move(ev));
 		}
 
+		if(auth_diagnostic == RS_SSL_HANDSHAKE_DIAGNOSTIC_ISSUER_UNKNOWN)
+			storeRefusedCallerAddress(sslId, ctx);
+
         //if (auth_diagnostic == RS_SSL_HANDSHAKE_DIAGNOSTIC_ISSUER_UNKNOWN)
         //	RsServer::notify()->AddPopupMessage(RS_POPUP_CONNECT_ATTEMPT, pgpId.toStdString(), sslCn, sslId.toStdString()); /* notify Connect Attempt */
 
@@ -1481,6 +1666,8 @@ int AuthSSLimpl::VerifyX509Callback(int /*preverify_ok*/, X509_STORE_CTX* ctx)
 			ev->mErrorCode = RsAuthSslError::NOT_A_FRIEND;
 			rsEvents->postEvent(std::move(ev));
 		}
+
+		storeRefusedCallerAddress(sslId, ctx);
 
         //RsServer::notify()->AddPopupMessage(RS_POPUP_CONNECT_ATTEMPT, pgpId.toStdString(), sslCn, sslId.toStdString()); /* notify Connect Attempt */
 

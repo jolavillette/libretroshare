@@ -401,6 +401,10 @@ protected:
     p3NetMgrIMPL  *mNetMgr;
 
 private:
+	/// Call a node just added as friend, if it called us before and said where
+	/// it listens
+	void callBackNewFriend(const RsPeerId& sslId);
+
     RsMutex mPeerMtx; /* protects below */
 
     bool     mStatusChanged;

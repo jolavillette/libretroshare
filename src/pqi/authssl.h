@@ -141,6 +141,19 @@ public:
 	 */
 	virtual int VerifyX509Callback(int preverify_ok, X509_STORE_CTX* ctx) = 0;
 
+	/**
+	 * @brief Get the address at which a refused caller says it can be called
+	 * The IP is the one the call came from, only the port is announced by the
+	 * caller. Nothing proves that the caller owns the certificate it showed, so
+	 * the address is only good for trying a connection. It is forgotten once
+	 * returned.
+	 * @param[in] sslId node to call back
+	 * @param[out] addr address and listening port of the node
+	 * @return false if the node did not announce any port
+	 */
+	virtual bool takeRefusedCallerAddress(
+	        const RsPeerId& sslId, sockaddr_storage& addr ) = 0;
+
 	/// SSL specific functions used in pqissl/pqissllistener
 	virtual SSL_CTX* getCTX() = 0;
 
@@ -215,6 +228,10 @@ public:
 	int VerifyX509Callback(int preverify_ok, X509_STORE_CTX *ctx) override;
 
 	/// @see AuthSSL
+	bool takeRefusedCallerAddress(
+	        const RsPeerId& sslId, sockaddr_storage& addr ) override;
+
+	/// @see AuthSSL
 	bool parseX509DetailsFromFile(
 	        const std::string& certFilePath, RsPeerId& certId,
 	        RsPgpId& issuer, std::string& location ) override;
@@ -233,6 +250,10 @@ public:
 	SSL_CTX* getCTX() override;
 
 private:
+
+	/// Remember where a caller which is not a friend can be called back
+	void storeRefusedCallerAddress(
+	        const RsPeerId& sslId, X509_STORE_CTX* ctx );
 
 	bool LocalStoreCert(X509* x509);
 	bool RemoveX509(const RsPeerId id);
@@ -261,6 +282,9 @@ private:
 
 	int init;
 	std::map<RsPeerId, X509*> mCerts;
+
+	struct RefusedCaller { sockaddr_storage mAddr; rstime_t mTime; };
+	std::map<RsPeerId, RefusedCaller> mRefusedCallers;
 
 	RsPgpId _last_gpgid_to_connect;
 	std::string _last_sslcn_to_connect;
