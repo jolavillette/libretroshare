@@ -1648,7 +1648,9 @@ bool    AuthSSLimpl::encrypt(void *&out, int &outlen, const void *in, int inlen,
 
 bool    AuthSSLimpl::decrypt(void *&out, int &outlen, const void *in, int inlen)
 {
-	RsStackMutex stack(sslMtx); /******* LOCKED ******/
+	// Not under sslMtx: only mOwnPrivateKey is read, which InitAuth() sets
+	// once before any use, and OpenSSL lets several threads use the same key
+	// at once. The config files are decrypted in parallel at startup.
 
 
 
