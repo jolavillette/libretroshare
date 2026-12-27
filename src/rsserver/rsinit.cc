@@ -192,7 +192,6 @@ struct RsInitConfig
 		std::string logfname;
 
 		bool udpListenerOnly;
-		std::string opModeStr;
 		std::string optBaseDir;
 
 		uint16_t jsonApiPort;
@@ -243,7 +242,6 @@ void RsInit::InitRsConfig()
 	rsInitConfig->passwd         = "";
 	rsInitConfig->debugLevel	= PQL_WARNING;
 	rsInitConfig->udpListenerOnly = false;
-	rsInitConfig->opModeStr = std::string("");
 
 #ifdef WINDOWS_SYS
 	// test for portable version
@@ -1946,10 +1944,6 @@ int RsServer::StartupRetroShare()
 		mPeerMgr->forceHiddenNode();
 	}
 
-	if (!rsInitConfig->opModeStr.empty())
-	{
-		rsConfig->setOperatingMode(rsInitConfig->opModeStr);
-	}
 	mNetMgr -> checkNetAddress();
 
 	if (rsInitConfig->hiddenNodeSet) {
