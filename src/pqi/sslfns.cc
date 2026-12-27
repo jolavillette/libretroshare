@@ -40,6 +40,7 @@
 
 #include <iostream>
 #include <iomanip>
+#include <errno.h>
 #include <string.h>
 
 /****
@@ -117,17 +118,24 @@ X509_REQ *GenerateX509Req(
 	    // open the file.
 	    FILE *out;
 	    if (NULL == (out = RsDirUtil::rs_fopen(pkey_file.c_str(), "w")))
-		    throw std::runtime_error("Couldn't Create Key File \"" + pkey_file + "\"");
+	    {
+		    const std::string reason = strerror(errno);
+		    throw std::runtime_error("Cannot write the node key file \"" + pkey_file + "\": " + reason);
+	    }
 
 	    const EVP_CIPHER *cipher = EVP_des_ede3_cbc();
 
 	    if (!PEM_write_PrivateKey(out,pkey,cipher, NULL,0,NULL,(void *) passwd.c_str()))
 	    {
 		    fclose(out) ;
-		    throw std::runtime_error("Couldn't Save Private Key to file \""+pkey_file+"\"");
+		    throw std::runtime_error("Cannot write the node key file \""+pkey_file+"\"");
 	    }
 
-	    fclose(out);
+	    if (fclose(out) != 0)
+	    {
+		    const std::string reason = strerror(errno);
+		    throw std::runtime_error("Cannot write the node key file \"" + pkey_file + "\": " + reason);
+	    }
 
 	    // We have now created a private key....
 	    std::cerr << "GenerateX509Req() Saved Private Key to file \"" << pkey_file << "\"" << std::endl;
@@ -137,12 +145,15 @@ X509_REQ *GenerateX509Req(
 	    EVP_PKEY *tst_pkey = NULL;
 
 	    if (NULL == (tst_in = RsDirUtil::rs_fopen(pkey_file.c_str(), "rb")))
-		    throw std::runtime_error("GenerateX509Req() Couldn't Open Private Key file \""+pkey_file+"\"") ;
+	    {
+		    const std::string reason = strerror(errno);
+		    throw std::runtime_error("Cannot read back the node key file \"" + pkey_file + "\": " + reason) ;
+	    }
 
 	    if (NULL == (tst_pkey = PEM_read_PrivateKey(tst_in,NULL,NULL,(void *) passwd.c_str())))
 	    {
 		    fclose(tst_in);
-		    throw std::runtime_error("GenerateX509Req() Couldn't read Private Key file \""+pkey_file+"\"") ;
+		    throw std::runtime_error("Cannot read back the node key file \""+pkey_file+"\"") ;
 	    }
 
 	    fclose(tst_in);
