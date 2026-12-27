@@ -39,6 +39,8 @@
 #include "util/rsdebug.h"
 #include "util/rsstring.h"
 
+#include <cstdlib>
+
 #include "rsitems/rsconfigitems.h"
 
 #include "retroshare/rsiface.h"
@@ -51,6 +53,19 @@
 
 static struct RsLog::logInfo p3connectzoneInfo = {RsLog::Default, "p3connect"};
 #define p3connectzone &p3connectzoneInfo
+
+/* Connection attempt probe: one line per connection request, attempt and
+ * result, to see when and why a friend is (not) called again. On by default on
+ * Android, where a phone has few friends; RS_LINK_PROBE=1 turns it on elsewhere. */
+static bool linkProbe()
+{
+#ifdef __ANDROID__
+	return true;
+#else
+	static const bool on = getenv("RS_LINK_PROBE") != nullptr;
+	return on;
+#endif
+}
 
 /****
  * #define LINKMGR_DEBUG 1
@@ -696,6 +711,12 @@ bool p3LinkMgrIMPL::connectAttempt(const RsPeerId &id, struct sockaddr_storage &
 	domain_addr = it->second.currentConnAddrAttempt.domain_addr;
 	domain_port = it->second.currentConnAddrAttempt.domain_port;
 
+	if (linkProbe())
+		RsInfo() << "LINK-PROBE attempt " << id << " to "
+		         << sockaddr_storage_tostring(raddr) << " type " << type
+		         << " delay " << delay << " s period " << period << " s, "
+		         << it->second.connAddrs.size() << " addresses left" << std::endl;
+
 	/********* Setup LinkType parameters **********/
 
 #define TRICKLE_LIMIT		2001		// 2kb
@@ -859,6 +880,20 @@ bool p3LinkMgrIMPL::connectResult(const RsPeerId &id, bool success, bool isIncom
 #endif
 			return false;
 		}
+
+		if (linkProbe())
+			RsInfo() << "LINK-PROBE result " << id << " "
+			         << ( success ? "connected"
+			              : (it->second.state & RS_PEER_S_CONNECTED) ? "link lost"
+			              : "attempt failed" )
+			         << (isIncomingConnection ? " (incoming)" : "")
+			         << " with " << sockaddr_storage_tostring(remote_peer_address)
+			         << ", attempt "
+			         << ( it->second.inConnAttempt
+			              ? sockaddr_storage_tostring(it->second.currentConnAddrAttempt.addr)
+			              : std::string("none") )
+			         << ", " << it->second.connAddrs.size() << " addresses left"
+			         << std::endl;
 
 		/* now we can tell if we think we were connected - proper point to log */
 
@@ -2041,6 +2076,11 @@ bool  p3LinkMgrIMPL::locked_ConnectAttempt_Complete(peerConnectState *peer)
 
 	if (peer->inConnAttempt) 
 	{
+		if (linkProbe())
+			RsInfo() << "LINK-PROBE request " << peer->id << ": attempt to "
+			         << sockaddr_storage_tostring(peer->currentConnAddrAttempt.addr)
+			         << " still running, " << peer->connAddrs.size()
+			         << " addresses queued" << std::endl;
                 /*  -> it'll automatically use the addresses we added */
 #ifdef LINKMGR_DEBUG
 		std::cerr << "p3LinkMgrIMPL::locked_ConnectAttempt_Complete() Already in CONNECT ATTEMPT";
@@ -2061,12 +2101,20 @@ bool  p3LinkMgrIMPL::locked_ConnectAttempt_Complete(peerConnectState *peer)
 		std::cerr << out << std::endl;
 #endif
 
+		if (linkProbe())
+			RsInfo() << "LINK-PROBE request " << peer->id << ": starting, "
+			         << peer->connAddrs.size() << " addresses" << std::endl;
+
 		peer->actions |= RS_PEER_CONNECT_REQ;
 		mStatusChanged = true;
 	    return true; 
 	} 
 	else 
 	{
+		if (linkProbe())
+			RsInfo() << "LINK-PROBE request " << peer->id
+			         << ": no address to call" << std::endl;
+
 #ifdef LINKMGR_DEBUG
 		std::string out = "p3LinkMgrIMPL::locked_ConnectAttempt_Complete() No addr in the connect attempt list. Not suitable for CONNECT ATTEMPT!";
 		rslog(RSL_DEBUG_ALERT, p3connectzone, out);
