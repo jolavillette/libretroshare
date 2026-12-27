@@ -83,6 +83,7 @@ bool DistantChatService::handleOutgoingItem(RsChatItem *item)
     const DistantChatPeerId dcpid(item->PeerId()) ;
     const bool is_message = dynamic_cast<RsChatMsgItem*>(item) != nullptr ;
     RsGxsId to_id,from_id ;
+    bool remotely_closed = false ;
 
     {
         RS_STACK_MUTEX(mDistantChatMtx) ;
@@ -97,6 +98,7 @@ bool DistantChatService::handleOutgoingItem(RsChatItem *item)
 
         to_id = it->second.to_id ;
         from_id = it->second.from_id ;
+        remotely_closed = it->second.remotely_closed ;
     }
 
     // A conversation without a tunnel is paused, or the peer closed it. A message asks for a new tunnel and waits
@@ -122,7 +124,9 @@ bool DistantChatService::handleOutgoingItem(RsChatItem *item)
         tunnel_known = mGxsTunnels->getTunnelInfo(RsGxsTunnelId(dcpid),tinfo) ;
     }
 
-    if(!tunnel_known)
+    // The peer closed the chat but the tunnel is up for another service: this service has to join it again.
+
+    if(!tunnel_known || remotely_closed)
     {
         if(!is_message)
             return true ;
@@ -271,7 +275,10 @@ void DistantChatService::notifyTunnelStatus( const RsGxsTunnelId& tunnel_id, uin
                                             auto it = mDistantChatContacts.find(DistantChatPeerId(tunnel_id)) ;
 
                                             if(it != mDistantChatContacts.end())
+                                            {
                                                 it->second.paused = false ;
+                                                it->second.remotely_closed = true ;
+                                            }
                                         }
                                         break ;
     }
@@ -310,6 +317,7 @@ void DistantChatService::receiveData( const RsGxsTunnelId& tunnel_id, unsigned c
 	    contact.to_id = tinfo.destination_gxs_id ;
 	    contact.from_id = tinfo.source_gxs_id ;
 	    contact.paused = false ;
+	    contact.remotely_closed = false ;
 
 	    if(contact.last_message == 0)
 		    contact.last_message = time(NULL) ;
@@ -371,6 +379,7 @@ bool DistantChatService::initiateDistantChatConnexion(
         dc_contact.to_id = to_gxs_id ;
         dc_contact.last_message = time(NULL) ;
         dc_contact.paused = false ;
+        dc_contact.remotely_closed = false ;
     }
 
     error_code = RS_DISTANT_CHAT_ERROR_NO_ERROR ;
@@ -417,6 +426,9 @@ bool DistantChatService::getDistantChatStatus(const DistantChatPeerId& tunnel_id
 
 	cinfo.to_id  = tinfo.destination_gxs_id;
 	cinfo.own_id = tinfo.source_gxs_id;
+
+	auto cit = mDistantChatContacts.find(tunnel_id) ;
+	const bool remotely_closed = cit != mDistantChatContacts.end() && cit->second.remotely_closed ;
     cinfo.pending_items = tinfo.pending_data_packets;
 	cinfo.peer_id = tunnel_id;
 
@@ -429,6 +441,9 @@ bool DistantChatService::getDistantChatStatus(const DistantChatPeerId& tunnel_id
 	default:
 		cinfo.status = RS_DISTANT_CHAT_STATUS_UNKNOWN; break;
 	}
+
+	if(remotely_closed)	// the tunnel only stays up for other services
+		cinfo.status = RS_DISTANT_CHAT_STATUS_REMOTELY_CLOSED;
 
 	return true;
 }
@@ -850,7 +865,7 @@ void DistantChatService::sendDistantChatReadReceipts(const DistantChatPeerId& dc
         auto cit = mDistantChatContacts.find(dcpid) ;
         auto pit = mReceiptPeers.find(dcpid) ;
 
-        if(cit == mDistantChatContacts.end() || pit == mReceiptPeers.end() || !pit->second.knows_receipts)
+        if(cit == mDistantChatContacts.end() || cit->second.remotely_closed || pit == mReceiptPeers.end() || !pit->second.knows_receipts)
             return ;
 
         ReceiptPeer& peer(pit->second) ;
@@ -886,7 +901,8 @@ void DistantChatService::setDistantChatReadReceipts(bool enabled)
         mSendReadReceipts = enabled ;
 
         for(auto it(mDistantChatContacts.begin());it!=mDistantChatContacts.end();++it)
-            peers.push_back(it->first) ;
+            if(!it->second.remotely_closed)
+                peers.push_back(it->first) ;
     }
 
     triggerConfigSave() ;

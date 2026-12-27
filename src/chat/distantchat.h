@@ -101,6 +101,7 @@ private:
         RsGxsId from_id ;
         RsGxsId to_id ;
         rstime_t last_message = 0 ;	// last chat message sent or received, or the start of the conversation
+        bool remotely_closed = false ;	// the peer closed the chat; the tunnel may still be up for other services
         bool paused = false ;		// this node closed the tunnel for idleness
     };
     // This maps contains the current peers to talk to with distant chat. A contact

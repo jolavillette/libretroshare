@@ -39,6 +39,8 @@
 const uint32_t RS_GXS_TUNNEL_FLAG_CLOSING_DISTANT_CONNECTION = 0x0400;
 const uint32_t RS_GXS_TUNNEL_FLAG_ACK_DISTANT_CONNECTION     = 0x0800;
 const uint32_t RS_GXS_TUNNEL_FLAG_KEEP_ALIVE                 = 0x1000;
+const uint32_t RS_GXS_TUNNEL_FLAG_SERVICE_CLOSED             = 0x8000;	// one service left the tunnel, others still use it
+const uint32_t RS_GXS_TUNNEL_FLAG_SERVICE_CLOSED_ACK         = 0x10000;
 
 const uint8_t RS_PKT_SUBTYPE_GXS_TUNNEL_DATA           = 0x01 ;	
 const uint8_t RS_PKT_SUBTYPE_GXS_TUNNEL_DH_PUBLIC_KEY  = 0x02 ;
@@ -93,7 +95,7 @@ public:
 class RsGxsTunnelStatusItem: public RsGxsTunnelItem
 {
 	public:
-		RsGxsTunnelStatusItem() :RsGxsTunnelItem(RS_PKT_SUBTYPE_GXS_TUNNEL_STATUS) , status(0) {}
+		RsGxsTunnelStatusItem() :RsGxsTunnelItem(RS_PKT_SUBTYPE_GXS_TUNNEL_STATUS) , status(0), service_id(0) {}
 		RsGxsTunnelStatusItem(void *data,uint32_t size) ; // deserialization
 
 		virtual ~RsGxsTunnelStatusItem() {}
@@ -101,6 +103,7 @@ class RsGxsTunnelStatusItem: public RsGxsTunnelItem
 		virtual void serial_process(RsGenericSerializer::SerializeJob j,RsGenericSerializer::SerializeContext& ctx);
 
 		uint32_t status ;
+		uint32_t service_id ;	// service the status is about, 0 for the whole tunnel
 };
 
 // Used to confirm reception of an encrypted item. 
