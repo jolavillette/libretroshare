@@ -1420,6 +1420,7 @@ bool p3PeerMgrIMPL::addFriend(const RsPeerId& input_id, const RsPgpId& input_gpg
 	if (notifyLinkMgr)
 	{
 		mLinkMgr->addFriend(id, vs_dht != RS_VS_DHT_OFF);
+		callBackNewFriend(id);
 	}
 
 	{
@@ -1584,9 +1585,21 @@ bool p3PeerMgrIMPL::addSslOnlyFriend( const RsPeerId& sslId, const RsPgpId& pgp_
 			       .setPort(dt.localPort);
 			addPeerLocator(sslId, locator);
 		}
+
+		callBackNewFriend(sslId);
 	}
 
 	return true;
+}
+
+void p3PeerMgrIMPL::callBackNewFriend(const RsPeerId& sslId)
+{
+	sockaddr_storage addr;
+	if(!AuthSSL::instance().takeRefusedCallerAddress(sslId, addr)) return;
+
+	RsInfo() << __PRETTY_FUNCTION__ << " calling back new friend " << sslId
+	         << " at " << addr << std::endl;
+	mLinkMgr->tryConnectTCP(sslId, addr);
 }
 
 bool p3PeerMgrIMPL::removeFriend(const RsPgpId &id)
