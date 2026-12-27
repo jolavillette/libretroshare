@@ -90,6 +90,8 @@ public:
 	virtual int GetMaxDataRates(int &inKb, int &outKb) override {int inKBWhenIdle; int outKBWhenIdle;return getMaxDataRates(inKb,outKb,inKBWhenIdle,outKBWhenIdle);}
 	virtual int setMaxDataRates(int inKb, int outKb , int inKBWhenIdle, int outKBWhenIdle) override;
 	virtual int getMaxDataRates(int &inKb, int &outKb , int &inKBWhenIdle, int &outKBWhenIdle) override;
+	virtual void setTemporaryMaxDataRates(int inKb, int outKb) override;
+	virtual void getTemporaryMaxDataRates(int &inKb, int &outKb) override;
 	virtual int GetCurrentDataRates( float &inKb, float &outKb ) override;
 	virtual int GetTrafficSum( uint64_t &inb, uint64_t &outb ) override;
 
@@ -116,6 +118,10 @@ private:
 	float mRateUpload;
 	float mRateDownloadWhenIdle;
 	float mRateUploadWhenIdle;
+
+	/// Limits that replace the saved ones for this run, 0 for none.
+	float mTemporaryRateDownload;
+	float mTemporaryRateUpload;
 	bool mIsIdle;
 
 
