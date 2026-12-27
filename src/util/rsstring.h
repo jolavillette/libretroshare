@@ -30,6 +30,14 @@ namespace librs {
 
 		bool ConvertUtf8ToUtf16(const std::string& source, std::wstring& dest);
 		bool ConvertUtf16ToUtf8(const std::wstring& source, std::string& dest);
+#ifdef __APPLE__
+		/** Gives @p source in Unicode normalization form C (letters with
+		 *  accents composed, as keyboards type them), through CoreFoundation.
+		 *  The file systems of Apple systems give most names with accents
+		 *  decomposed (form D).
+		 *  @return false if @p source is not valid UTF-8 */
+		bool ConvertUtf8ToNfc(const std::string& source, std::string& dest);
+#endif
 #if 0
 		bool is_alphanumeric(char c) ;
 		bool is_alphanumeric(const std::string& s);
