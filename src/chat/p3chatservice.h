@@ -254,7 +254,8 @@ protected:
 	bool isOnline(const RsPeerId &pid) ;
 
 	/// This is to be used by subclasses/parents to call IndicateConfigChanged()
-    virtual void triggerConfigSave()override  { IndicateConfigChanged() ; }
+    // Rooms joined, left or created, the identity used in them: saved within seconds, a crash must not lose them
+    virtual void triggerConfigSave()override  { IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_NOW) ; }
 
 	/// Same, for storing messages in incoming list
     RS_DEPRECATED virtual void locked_storeIncomingMsg(RsChatMsgItem *) override;
