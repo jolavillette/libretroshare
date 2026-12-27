@@ -19,6 +19,8 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.       *
  *                                                                             *
  *******************************************************************************/
+#include <algorithm>
+
 #include "rsserver/p3serverconfig.h"
 #include "services/p3bwctrl.h"
 #include "rsitems/rstrafficstatsitems.h"
@@ -44,6 +46,7 @@ p3ServerConfig::p3ServerConfig(p3PeerMgr *peerMgr, p3LinkMgr *linkMgr, p3NetMgr 
     , mUserLevel(RsConfigUserLvl::NEW) // START LEVEL
     , mRateDownload(DEFAULT_DOWNLOAD_KB_RATE), mRateUpload(DEFAULT_UPLOAD_KB_RATE)
     , mRateDownloadWhenIdle(DEFAULT_DOWNLOAD_KB_RATE), mRateUploadWhenIdle(DEFAULT_UPLOAD_KB_RATE)
+    , mTemporaryRateDownload(0), mTemporaryRateUpload(0)
     , mIsIdle(false)
 {
 }
@@ -459,6 +462,11 @@ void p3ServerConfig::applyMaxDataRates()
 			dl_rate = mRateDownload;
 			ul_rate = mRateUpload;
 		}
+
+		if (mTemporaryRateDownload > 0)
+			dl_rate = mTemporaryRateDownload;
+		if (mTemporaryRateUpload > 0)
+			ul_rate = mTemporaryRateUpload;
 	}
 
 	if (dl_rate < MIN_MINIMAL_RATE)
@@ -495,6 +503,24 @@ int p3ServerConfig::setMaxDataRates( int inKb, int outKb , int inKBWhenIdle , in
 	return 1;
 }
 
+
+void p3ServerConfig::setTemporaryMaxDataRates(int inKb, int outKb)
+{
+	{
+		RS_STACK_MUTEX(configMtx); /******* LOCKED MUTEX *****/
+		mTemporaryRateDownload = std::max(0, inKb);
+		mTemporaryRateUpload = std::max(0, outKb);
+	}
+
+	applyMaxDataRates();
+}
+
+void p3ServerConfig::getTemporaryMaxDataRates(int &inKb, int &outKb)
+{
+	RS_STACK_MUTEX(configMtx); /******* LOCKED MUTEX *****/
+	inKb = mTemporaryRateDownload;
+	outKb = mTemporaryRateUpload;
+}
 
 int p3ServerConfig::getMaxDataRates(int &inKb, int &outKb , int &inKBWhenIdle, int &outKBWhenIdle) /* in kbrates */
 {
