@@ -3666,6 +3666,16 @@ void RsGenExchange::performUpdateValidation()
         RsGxsGrpMetaData *oldGrpMeta(mit->second->metaData);
         RsNxsGrp *oldGrp(mit->second);
 
+        // Not newer than the version we hold: a second friend sent the same version while the
+        // first copy was being stored, or an older one arrived late. Nothing to update, and
+        // nothing wrong with the group either: it is not reported as rejected.
+        if(gu.newGrp->metaData->mPublishTs <= oldGrpMeta->mPublishTs)
+        {
+            delete gu.newGrp;
+            gu.newGrp = nullptr;
+            continue;
+        }
+
 		if(updateValid(*oldGrpMeta, *gu.newGrp))
 		{
 			if(gu.newGrp->metaData->mCircleType == GXS_CIRCLE_TYPE_YOUR_FRIENDS_ONLY)
