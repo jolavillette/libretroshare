@@ -533,7 +533,9 @@ void p3discovery2::updatePeerAddressList(const RsDiscContactItem *item)
 		std::cerr << addrstr;
 		std::cerr << std::endl;
 #endif
+		addrProbeSetOrigin("discovery from " + item->PeerId().toStdString());
 		mPeerMgr->updateAddressList(item->sslId, addrsFromPeer);
+		addrProbeSetOrigin(std::string());
 	}
 }
 
