@@ -28,6 +28,7 @@
 #include <stdlib.h>
 #include <assert.h>
 #include <iostream>
+#include <memory>
 #include <cerrno>
 #include <cmath>
 #include <cstdio>
@@ -1020,6 +1021,22 @@ void p3turtle::handleSearchRequest(RsTurtleSearchRequestItem *item)
 		         << item->depth << ". This is not allowed => dropping."
 		         << std::endl;
 		return;
+	}
+
+	// A malformed expression must not be forwarded: it can crash the friends that receive it.
+
+	const RsTurtleRegExpSearchRequestItem *regexp_item = dynamic_cast<const RsTurtleRegExpSearchRequestItem*>(item);
+
+	if(regexp_item)
+	{
+		std::unique_ptr<RsRegularExpression::Expression> exp(RsRegularExpression::LinearizedExpression::toExpr(regexp_item->expr));
+
+		if(!exp)
+		{
+			RsWarn() << __PRETTY_FUNCTION__ << " Got a malformed search expression from "
+			         << item->PeerId() << " => dropping." << std::endl;
+			return;
+		}
 	}
 
 	{
