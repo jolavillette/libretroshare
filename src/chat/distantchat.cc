@@ -79,15 +79,61 @@ void DistantChatService::connectToGxsTunnelService(RsGxsTunnelService *tr)
 
 bool DistantChatService::handleOutgoingItem(RsChatItem *item)
 {
-    RsGxsTunnelId tunnel_id ;
-    
+    const DistantChatPeerId dcpid(item->PeerId()) ;
+    const bool is_message = dynamic_cast<RsChatMsgItem*>(item) != nullptr ;
+    RsGxsId to_id,from_id ;
+
     {
         RS_STACK_MUTEX(mDistantChatMtx) ;
 
-        std::map<DistantChatPeerId,DistantChatContact>::const_iterator it=mDistantChatContacts.find(DistantChatPeerId(item->PeerId()));
+        std::map<DistantChatPeerId,DistantChatContact>::iterator it=mDistantChatContacts.find(dcpid);
 
         if(it == mDistantChatContacts.end())
             return false ;
+
+        if(is_message)
+            it->second.last_message = time(NULL) ;
+
+        to_id = it->second.to_id ;
+        from_id = it->second.from_id ;
+    }
+
+    // A conversation without a tunnel is paused, or the peer closed it. A message asks for a new tunnel and waits
+    // in the tunnel service until it is there. Anything else (a typing notice) is not worth a tunnel.
+
+    RsGxsTunnelService::GxsTunnelInfo tinfo ;
+    bool tunnel_known = mGxsTunnels->getTunnelInfo(RsGxsTunnelId(dcpid),tinfo) ;
+
+    // The tunnel service may still hold a contact that cannot bring a tunnel back: one the peer closed, or one made
+    // by a tunnel the peer had dug and that is gone, for which this side asks for nothing. A message would wait in
+    // it for ever. Requesting the tunnel registers this service on that contact, closing it then removes the
+    // contact, and the request below starts a new one that this side digs for.
+
+    if(is_message && tunnel_known && tinfo.tunnel_status != RsGxsTunnelService::RS_GXS_TUNNEL_STATUS_CAN_TALK
+       && (tinfo.is_client_side || tinfo.tunnel_status == RsGxsTunnelService::RS_GXS_TUNNEL_STATUS_REMOTELY_CLOSED))
+    {
+        RsGxsTunnelId stale_id ;
+        uint32_t error_code = 0 ;
+
+        mGxsTunnels->requestSecuredTunnel(to_id,from_id,stale_id,DISTANT_CHAT_GXS_TUNNEL_SERVICE_ID,error_code) ;
+        mGxsTunnels->closeExistingTunnel(RsGxsTunnelId(dcpid),DISTANT_CHAT_GXS_TUNNEL_SERVICE_ID) ;
+
+        tunnel_known = mGxsTunnels->getTunnelInfo(RsGxsTunnelId(dcpid),tinfo) ;
+    }
+
+    if(!tunnel_known)
+    {
+        if(!is_message)
+            return true ;
+
+        DistantChatPeerId new_dcpid ;
+        uint32_t error_code = 0 ;
+
+        if(!initiateDistantChatConnexion(to_id,from_id,new_dcpid,error_code,false))
+        {
+            std::cerr << "(EE) DistantChatService::handleOutgoingItem(): cannot ask for a new tunnel for conversation " << dcpid << ", error " << error_code << ". The message is not sent." << std::endl;
+            return true ;
+        }
     }
 
 #ifdef CHAT_DEBUG
@@ -207,6 +253,20 @@ void DistantChatService::notifyTunnelStatus( const RsGxsTunnelId& tunnel_id, uin
         
     case RsGxsTunnelService::RS_GXS_TUNNEL_STATUS_REMOTELY_CLOSED:
                                         ev->mEventCode = RsDistantChatEventCode::TUNNEL_STATUS_REMOTELY_CLOSED;
+
+                                        // The side that asked for the tunnel would dig a new one at once, and the keep
+                                        // alive packets would flow again in a conversation the peer has just left.
+                                        // Stop using the tunnel; the contact stays, so that a message sent later asks
+                                        // for a new one.
+                                        mGxsTunnels->closeExistingTunnel(tunnel_id,DISTANT_CHAT_GXS_TUNNEL_SERVICE_ID) ;
+                                        {
+                                            RS_STACK_MUTEX(mDistantChatMtx) ;
+
+                                            auto it = mDistantChatContacts.find(DistantChatPeerId(tunnel_id)) ;
+
+                                            if(it != mDistantChatContacts.end())
+                                                it->second.paused = false ;
+                                        }
                                         break ;
     }
 
@@ -238,6 +298,10 @@ void DistantChatService::receiveData( const RsGxsTunnelId& tunnel_id, unsigned c
 
 	    contact.to_id = tinfo.destination_gxs_id ;
 	    contact.from_id = tinfo.source_gxs_id ;
+	    contact.paused = false ;
+
+	    if(contact.last_message == 0)
+		    contact.last_message = time(NULL) ;
     }
 
     RsItem *item = RsChatSerialiser().deserialise(data,&data_size) ;
@@ -245,6 +309,16 @@ void DistantChatService::receiveData( const RsGxsTunnelId& tunnel_id, unsigned c
 
     if(item != NULL)
     {
+	    if(dynamic_cast<RsChatMsgItem*>(item) != nullptr)
+	    {
+		    RS_STACK_MUTEX(mDistantChatMtx) ;
+
+		    auto it = mDistantChatContacts.find(DistantChatPeerId(tunnel_id)) ;
+
+		    if(it != mDistantChatContacts.end())
+			    it->second.last_message = time(NULL) ;
+	    }
+
 	    item->PeerId(RsPeerId(tunnel_id)) ;	// just in case, but normally this is already done.
 
 	    handleIncomingItem(item) ;
@@ -277,10 +351,16 @@ bool DistantChatService::initiateDistantChatConnexion(
 
     dcpid = DistantChatPeerId(tunnel_id) ;
 
-    DistantChatContact& dc_contact(mDistantChatContacts[dcpid]) ;
+    {
+        RS_STACK_MUTEX(mDistantChatMtx) ;
 
-    dc_contact.from_id = from_gxs_id ;
-    dc_contact.to_id = to_gxs_id ;
+        DistantChatContact& dc_contact(mDistantChatContacts[dcpid]) ;
+
+        dc_contact.from_id = from_gxs_id ;
+        dc_contact.to_id = to_gxs_id ;
+        dc_contact.last_message = time(NULL) ;
+        dc_contact.paused = false ;
+    }
 
     error_code = RS_DISTANT_CHAT_ERROR_NO_ERROR ;
 
@@ -306,7 +386,23 @@ bool DistantChatService::getDistantChatStatus(const DistantChatPeerId& tunnel_id
 
 	RsGxsTunnelService::GxsTunnelInfo tinfo;
 
-	if(!mGxsTunnels->getTunnelInfo(RsGxsTunnelId(tunnel_id),tinfo)) return false;
+	if(!mGxsTunnels->getTunnelInfo(RsGxsTunnelId(tunnel_id),tinfo))
+	{
+		// No tunnel. The conversation is still known when this node paused it or when the peer closed it.
+
+		auto it = mDistantChatContacts.find(tunnel_id) ;
+
+		if(it == mDistantChatContacts.end())
+			return false;
+
+		cinfo.to_id = it->second.to_id;
+		cinfo.own_id = it->second.from_id;
+		cinfo.pending_items = 0;
+		cinfo.peer_id = tunnel_id;
+		cinfo.status = it->second.paused ? RS_DISTANT_CHAT_STATUS_PAUSED : RS_DISTANT_CHAT_STATUS_REMOTELY_CLOSED;
+
+		return true;
+	}
 
 	cinfo.to_id  = tinfo.destination_gxs_id;
 	cinfo.own_id = tinfo.source_gxs_id;
@@ -380,6 +476,69 @@ bool DistantChatService::closeDistantChatConnexion(const DistantChatPeerId &tunn
     }
 
     return closed ;
+}
+
+void DistantChatService::setDistantChatIdlePause(uint32_t seconds)
+{
+    RS_STACK_MUTEX(mDistantChatMtx) ;
+
+    mIdlePauseDelay = seconds ;
+    mLastIdleCheck = 0 ;
+}
+
+void DistantChatService::pauseIdleDistantChats()
+{
+    static const rstime_t IDLE_CHECK_PERIOD = 30 ;
+
+    std::vector<DistantChatPeerId> idle ;
+    {
+        RS_STACK_MUTEX(mDistantChatMtx) ;
+
+        if(mIdlePauseDelay == 0)
+            return ;
+
+        rstime_t now = time(NULL) ;
+
+        if(now < mLastIdleCheck + IDLE_CHECK_PERIOD)
+            return ;
+
+        mLastIdleCheck = now ;
+
+        for(auto it(mDistantChatContacts.begin());it!=mDistantChatContacts.end();++it)
+            if(!it->second.paused && it->second.last_message + (rstime_t)mIdlePauseDelay < now)
+                idle.push_back(it->first) ;
+    }
+
+    for(const DistantChatPeerId& dcpid: idle)
+    {
+        // Only an established tunnel sends keep alive packets. One still being dug may carry a message that waits
+        // for it: it is left alone.
+
+        RsGxsTunnelService::GxsTunnelInfo tinfo ;
+
+        if(!mGxsTunnels->getTunnelInfo(RsGxsTunnelId(dcpid),tinfo) || tinfo.tunnel_status != RsGxsTunnelService::RS_GXS_TUNNEL_STATUS_CAN_TALK)
+            continue ;
+
+        if(!mGxsTunnels->closeExistingTunnel(RsGxsTunnelId(dcpid),DISTANT_CHAT_GXS_TUNNEL_SERVICE_ID))
+            continue ;
+
+        {
+            RS_STACK_MUTEX(mDistantChatMtx) ;
+
+            auto it = mDistantChatContacts.find(dcpid) ;
+
+            if(it != mDistantChatContacts.end())
+                it->second.paused = true ;
+        }
+
+        if(rsEvents)
+        {
+            auto ev = std::make_shared<RsDistantChatEvent>();
+            ev->mEventCode = RsDistantChatEventCode::TUNNEL_STATUS_PAUSED;
+            ev->mId = dcpid;
+            rsEvents->postEvent(ev);
+        }
+    }
 }
 
 uint32_t DistantChatService::getDistantChatPermissionFlags()
