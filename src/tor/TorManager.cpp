@@ -253,14 +253,21 @@ bool TorManager::setupHiddenService()
             RsInfo() << "  Got key from legacy dir: " << d->hiddenService->privateKey().bytes().toHex().toString().substr(0,40) << "..." ;
             RsInfo() << "  Service id is: " << d->hiddenService->serviceId() ;
 
-            if(d->hiddenService->serviceId().size() != 56)
+            // Only a v3 key is kept. Its service id comes from the "hostname" file, which may be missing:
+            // Tor gives it back when the key is published, so the key (and the onion address) stays.
+            // Replacing the key there gave the node or the friend server a new onion address.
+            const std::string key_text = d->hiddenService->privateKey().bytes().toString();
+
+            if(key_text.compare(0,11,"ED25519-V3:") != 0)
             {
-                RsWarn() << "  Existing service id is not a proper Tor v3 service ID. Creating a new one..." ;
+                RsWarn() << "  Existing key is not a Tor v3 key. Creating a new one..." ;
                 delete d->hiddenService;
                 d->hiddenService = nullptr;
 
                 RsDirUtil::removeFile(key_path);
             }
+            else if(d->hiddenService->serviceId().size() != 56)
+                RsWarn() << "  No service id saved with the key: Tor will give it back when publishing." ;
         }
         else
             RsWarn() << "  Failed to load existing hidden service. Creating a new one." ;
@@ -344,6 +351,10 @@ void TorManager::hiddenServiceHostnameChanged()
 {
     if(!d->hiddenService)
         return ;
+
+    // Tor sends the service id before the private key, whose saving creates the folder: create it here
+    // too, or the hostname of a new service is never written.
+    RsDirUtil::checkCreateDirectory(d->hiddenServiceDir);
 
     std::string outfile2_name = RsDirUtil::makePath(d->hiddenServiceDir,"/hostname") ;
     std::ofstream of(outfile2_name);
