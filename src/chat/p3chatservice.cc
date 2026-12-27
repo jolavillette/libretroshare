@@ -684,6 +684,16 @@ bool p3ChatService::sendChat(ChatId destination, std::string msg)
     message.incoming = false;
     message.online = true;
 
+    if(destination.isDistantChatId())
+    {
+        DistantChatPeerInfo dcpinfo;
+
+        if(DistantChatService::getDistantChatStatus(destination.toDistantChatId(), dcpinfo))
+            message.msg_ref = RsChatMsgRef(dcpinfo.own_id, DistantChatService::makeMessageReceiptId(ci->sendTime, ci->message));
+
+        ci->delivery_ref = message.msg_ref;	// every slice of it carries the reference
+    }
+
 	if(!isOnline(vpid)  && !destination.isDistantChatId())
 	{
 		message.online = false;
@@ -922,6 +932,9 @@ void p3ChatService::handleIncomingItem(RsItem *item)
 		break;
 	case RS_PKT_SUBTYPE_CHAT_AVATAR_INFO:
 		handleRecvChatAvatarInfoItem(dynamic_cast<RsChatAvatarInfoItem*>(item));
+		break;
+	case RS_PKT_SUBTYPE_CHAT_RECEIPT:
+		DistantChatService::handleRecvChatReceiptItem(dynamic_cast<RsChatReceiptItem*>(item));
 		break;
 	default:
 	{
@@ -1245,6 +1258,14 @@ bool p3ChatService::handleRecvChatMsgItem(RsChatMsgItem *& ci)
     initChatMessage(ci, cm);
     cm.incoming = true;
     cm.online = true;
+
+    if(cm.chat_id.isDistantChatId())
+    {
+        DistantChatPeerInfo dcpinfo;
+
+        if(DistantChatService::getDistantChatStatus(cm.chat_id.toDistantChatId(), dcpinfo))
+            cm.msg_ref = RsChatMsgRef(dcpinfo.to_id, DistantChatService::makeMessageReceiptId(ci->sendTime, ci->message));
+    }
     
     auto ev = std::make_shared<RsChatServiceEvent>();
     ev->mEventCode = RsChatServiceEventCode::CHAT_MESSAGE_RECEIVED;
@@ -2021,4 +2042,20 @@ void p3ChatService::statusChange(const std::list<pqiServicePeer> &plist)
 			IndicateConfigChanged();
 		}
 	}
+}
+
+void p3ChatService::markChatMessagesRead(const ChatId& chat_id, const std::vector<RsChatMsgRef>& msgs)
+{
+    if(chat_id.isDistantChatId())
+        DistantChatService::sendDistantChatReadReceipts(chat_id.toDistantChatId(), msgs);
+}
+
+bool p3ChatService::getChatReadReceipts()
+{
+    return DistantChatService::getDistantChatReadReceipts();
+}
+
+void p3ChatService::setChatReadReceipts(bool enabled)
+{
+    DistantChatService::setDistantChatReadReceipts(enabled);
 }
