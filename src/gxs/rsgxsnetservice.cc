@@ -4904,8 +4904,11 @@ void RsGxsNetService::handleRecvSyncMessage(RsNxsSyncMsgReqItem *item,bool item_
 				if(ait == author_can_be_forwarded.end())
 				{
 					RsIdentityDetails details ;
+					// The posts of our own identities always leave: one friend's negative opinion of one of
+					// them must not keep its posts from all our friends.
 					bool can_forward = rsIdentity->getIdDetails(m->mAuthorId,details)
-					                && !(details.mReputation.mOverallReputationLevel < minReputationForForwardingMessages(grpMeta->mSignFlags, details.mFlags));
+					                && ( (details.mFlags & RS_IDENTITY_FLAGS_IS_OWN_ID)
+					                     || !(details.mReputation.mOverallReputationLevel < minReputationForForwardingMessages(grpMeta->mSignFlags, details.mFlags)) );
 
 					ait = author_can_be_forwarded.insert(std::make_pair(m->mAuthorId,can_forward)).first;
 				}
