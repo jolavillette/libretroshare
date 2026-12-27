@@ -187,6 +187,29 @@ public:
     }
 };
 
+/// Names one chat message in the receipts (RsChatReceiptEvent, RsChats::markChatMessagesRead()).
+/// Distant chat: author = the identity that wrote the message, id = the first 8 bytes of SHA1(send time as 4 bytes
+/// big endian, then the message), computed the same way by both ends since the message item carries no id.
+struct RsChatMsgRef : RsSerializable
+{
+    RsChatMsgRef() : id(0) {}
+    RsChatMsgRef(const RsGxsId& a, uint64_t i) : author(a), id(i) {}
+
+    RsGxsId author;
+    uint64_t id;
+
+    bool isNull() const { return id == 0 && author.isNull(); }
+    bool operator<(const RsChatMsgRef& r) const { return id < r.id || (id == r.id && author < r.author); }
+    bool operator==(const RsChatMsgRef& r) const { return id == r.id && author == r.author; }
+
+    ///* @see RsEvent @see RsSerializable
+    void serial_process( RsGenericSerializer::SerializeJob j, RsGenericSerializer::SerializeContext& ctx ) override
+    {
+        RS_SERIAL_PROCESS(author);
+        RS_SERIAL_PROCESS(id);
+    }
+};
+
 struct ChatMessage : RsSerializable
 {
     ChatId chat_id; // id of chat endpoint
@@ -201,6 +224,7 @@ struct ChatMessage : RsSerializable
     bool incoming;
     bool online; // for outgoing messages: was this message send?
     //bool system_message;
+    RsChatMsgRef msg_ref; // distant chat: names this message in the receipts, null otherwise
 
     ///* @see RsEvent @see RsSerializable
     void serial_process( RsGenericSerializer::SerializeJob j, RsGenericSerializer::SerializeContext& ctx ) override
@@ -216,6 +240,7 @@ struct ChatMessage : RsSerializable
         RS_SERIAL_PROCESS(msg);
         RS_SERIAL_PROCESS(incoming);
         RS_SERIAL_PROCESS(online);
+        RS_SERIAL_PROCESS(msg_ref);
     }
 };
 
@@ -357,6 +382,36 @@ struct RsChatServiceEvent : RsEvent // This event handles chat in general: statu
         RS_SERIAL_PROCESS(mMsg);
         RS_SERIAL_PROCESS(mMsgHistoryId);
         RS_SERIAL_PROCESS(mHistoryChangeType);
+    }
+};
+
+enum class RsChatReceiptKind: uint8_t
+{
+    PEER_CAPABILITIES = 0x00, // the peer told what it sends, see mPeerSendsReadReceipts; mMsgs is empty
+    DELIVERED         = 0x01, // the messages reached the distant node
+    READ              = 0x02, // the reader displayed the messages
+};
+
+/// Receipts for messages this node sent. Distant chat: DELIVERED comes from the tunnel acknowledgement (any peer),
+/// READ only from a peer that sends read receipts (its own setting, see RsChats::setChatReadReceipts()).
+struct RsChatReceiptEvent : RsEvent
+{
+    RsChatReceiptEvent() : RsEvent(RsEventType::CHAT_SERVICE), mKind(RsChatReceiptKind::DELIVERED), mPeerSendsReadReceipts(false) {}
+    virtual ~RsChatReceiptEvent() override = default;
+
+    ChatId mChatId;
+    RsChatReceiptKind mKind;
+    std::vector<RsChatMsgRef> mMsgs;
+    bool mPeerSendsReadReceipts; // PEER_CAPABILITIES only
+
+    void serial_process(RsGenericSerializer::SerializeJob j, RsGenericSerializer::SerializeContext &ctx) override {
+
+        RsEvent::serial_process(j,ctx);
+
+        RS_SERIAL_PROCESS(mChatId);
+        RS_SERIAL_PROCESS(mKind);
+        RS_SERIAL_PROCESS(mMsgs);
+        RS_SERIAL_PROCESS(mPeerSendsReadReceipts);
     }
 };
 
@@ -726,6 +781,32 @@ public:
      * @return true on success
      */
     virtual bool setDistantChatPermissionFlags(uint32_t flags)=0 ;
+
+    /**
+     * @brief Tell the authors of displayed messages that they were read.
+     * Sends a read receipt for the messages of a distant chat when this node
+     * sends read receipts (setChatReadReceipts()) and the peer understands them;
+     * does nothing otherwise. The references come from ChatMessage::msg_ref.
+     * @jsonapi{development}
+     * @param[in] chat_id the chat the messages were displayed in
+     * @param[in] msgs the messages displayed
+     */
+    virtual void markChatMessagesRead(const ChatId& chat_id, const std::vector<RsChatMsgRef>& msgs)=0 ;
+
+    /**
+     * @brief Whether this node sends read receipts
+     * @jsonapi{development}
+     * @return true when read receipts are sent
+     */
+    virtual bool getChatReadReceipts()=0 ;
+
+    /**
+     * @brief Choose whether this node sends read receipts.
+     * Off by default. Saved in the chat settings.
+     * @jsonapi{development}
+     * @param[in] enabled true to send read receipts
+     */
+    virtual void setChatReadReceipts(bool enabled)=0 ;
 
         /**
      * @brief initiateDistantChatConnexion initiate a connexion for a distant chat
