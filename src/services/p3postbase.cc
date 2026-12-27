@@ -114,6 +114,7 @@ void p3PostBase::notifyChanges(std::vector<RsGxsNotify *> &changes)
                     ev->mPostedMsgId    = msgChange->mMsgId;
                     ev->mPostedThreadId = msgChange->mNewMsgItem->meta.mThreadId;
                     ev->mPostedGroupId  = msgChange->mGroupId;
+                    ev->mPublishedByUs = (msgChange->getType() == RsGxsNotify::TYPE_PUBLISHED);
 
                     if(nullptr != dynamic_cast<RsGxsCommentItem*>(msgChange->mNewMsgItem))
                         ev->mPostedEventCode = RsPostedEventCode::NEW_COMMENT;
