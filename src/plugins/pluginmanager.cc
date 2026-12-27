@@ -154,6 +154,37 @@ void RsPluginManager::enablePlugin(const RsFileHash& hash)
 	}
 }
 
+void RsPluginManager::loadPluginManifests(const std::vector<std::string>& directories)
+{
+	for(const std::string& directory: directories)
+	{
+		const std::string manifest = directory + "/plugins.sha1" ;
+		FILE *f = RsDirUtil::rs_fopen(manifest.c_str(), "r") ;
+
+		if(!f)
+			continue ;
+
+		std::cerr << "Reading plugin manifest " << manifest << std::endl;
+
+		// One line per plugin, as written by sha1sum: the hash, then the file name. The
+		// name is not used: packaging may rename a plugin (.so to .dylib on macOS).
+		char line[1024] ;
+
+		while(fgets(line, sizeof(line), f))
+		{
+			const std::string hex = std::string(line).substr(0, strcspn(line, " \t\r\n")) ;
+
+			if(hex.length() != 2*RsFileHash::SIZE_IN_BYTES ||
+			   hex.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
+				continue ;
+
+			_manifest_hashes.insert(RsFileHash(hex)) ;
+			std::cerr << "  Listed plugin hash: " << hex << std::endl;
+		}
+		fclose(f) ;
+	}
+}
+
 void RsPluginManager::loadPlugins(const std::vector<std::string>& plugin_directories)
 {
 	_plugin_directories = plugin_directories ;
@@ -342,7 +373,15 @@ bool RsPluginManager::loadPlugin(const std::string& plugin_name,bool first_time)
 
 	std::cerr << "    -> hash = " << pinfo.file_hash << std::endl;
 
-	if(!_allow_all_plugins)
+	// A plugin listed in a plugins.sha1 file next to the executable was built with it:
+	// no question, unless the user disabled it.
+	const bool listed_in_manifest =
+	        _manifest_hashes.find(pinfo.file_hash) != _manifest_hashes.end() &&
+	        _rejected_hashes.find(pinfo.file_hash) == _rejected_hashes.end() ;
+
+	if(listed_in_manifest)
+		std::cerr << "    -> listed in plugins.sha1 next to the executable." << std::endl;
+	else if(!_allow_all_plugins)
 	{
         if(_accepted_hashes.find(pinfo.file_hash) == _accepted_hashes.end() && _rejected_hashes.find(pinfo.file_hash) == _rejected_hashes.end() )
         {
