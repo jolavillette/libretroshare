@@ -524,6 +524,36 @@ void p3discovery2::updatePeerAddressList(const RsDiscContactItem *item)
 		addrsFromPeer.mLocal.extractFromTlv(item->localAddrList);
 		addrsFromPeer.mExt.extractFromTlv(item->extAddrList);
 
+		/* What a friend says about another node's addresses is hearsay: its
+		 * history holds what it merged from others, and even its current
+		 * address for that node may be the one a UDP relay gave it (the
+		 * relay's own IP), on an older node. Stored here and announced again,
+		 * a wrong entry spread through the whole network with its original
+		 * "seen" time, so that it never aged out. So the addresses are stored
+		 * only from the node itself. A third party's current external address
+		 * for the node is only tried, like an address the DHT found: if a TCP
+		 * connection succeeds there, the link manager stores it. That still
+		 * finds, through a mutual friend, a friend whose address changed. */
+		if(item->sslId != item->PeerId())
+		{
+			sockaddr_storage hint = item->extAddrV4.addr;
+			if( sockaddr_storage_isExternalNet(hint) &&
+			        sockaddr_storage_port(hint) != 0 )
+			{
+				sockaddr_storage none;
+				sockaddr_storage_clear(none);
+				mLinkMgr->peerConnectRequest( item->sslId, hint, none, none,
+				                              RS_CB_DHT, RS_CB_FLAG_MODE_TCP,
+				                              0, 0 );
+			}
+			return;
+		}
+
+		/* The node gave these addresses itself. The sources it stored in
+		 * its own list say nothing here. */
+		for(auto& a: addrsFromPeer.mLocal.mAddrs) a.mSrc = RS_ADDR_SRC_SELF;
+		for(auto& a: addrsFromPeer.mExt.mAddrs)   a.mSrc = RS_ADDR_SRC_SELF;
+
 #ifdef P3DISC_DEBUG
 		std::cerr << "Setting address list to peer " << item->sslId
 		          << ", to be:" << std::endl ;
@@ -902,7 +932,12 @@ void p3discovery2::sendContactInfo_locked(const RsPgpId &aboutId, const RsPeerId
 
                 // send to each peer its own connection address.
 
-                if(sit->first == toId && mLinkMgr->getFriendNetStatus(sit->first,detail2))
+                // Not over a UDP relay: that address is the relay's view of
+                // the peer (often the relay's own IP), not the peer's address.
+                if( sit->first == toId &&
+                        mLinkMgr->getFriendNetStatus(sit->first,detail2) &&
+                        !( (detail2.connecttype & RS_NET_CONN_UDP_ALL) &&
+                           (detail2.linkType & RS_NET_CONN_TRANS_UDP_RELAY) ) )
                     pkt->currentConnectAddress.addr = detail2.connectaddr;
                 else
                     sockaddr_storage_clear(pkt->currentConnectAddress.addr) ;
