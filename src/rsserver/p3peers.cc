@@ -367,8 +367,11 @@ bool p3Peers::getPeerDetails(const RsPeerId& id, RsPeerDetails &d)
 		}
 		else
 		{
+			/* While the address is unknown the port set for it is kept: see
+			 * setExtAddress() */
 			d.extAddr = "INVALID_IP";
-			d.extPort = 0;
+			d.extPort = ps.serveraddr.ss_family == AF_INET ?
+			            sockaddr_storage_port(ps.serveraddr) : 0;
 		}
 
 		d.dyndns        = ps.dyndns;
@@ -1062,9 +1065,19 @@ bool p3Peers::setExtAddress(const RsPeerId &id,
 #endif
 
 	sockaddr_storage addr;
-	if (sockaddr_storage_inet_pton(addr, addr_str))
-		if (sockaddr_storage_setport(addr, port))
-			return mPeerMgr->setExtAddress(id, addr);
+	if (addr_str == "INVALID_IP")
+	{
+		/* The address is not known yet, as getPeerDetails() gives it: the port
+		 * is kept alone, on the null address. The network manager takes it
+		 * with the address once that is found. */
+		sockaddr_storage_clear(addr);
+		addr.ss_family = AF_INET;
+	}
+	else if (!sockaddr_storage_inet_pton(addr, addr_str))
+		return false;
+
+	if (sockaddr_storage_setport(addr, port))
+		return mPeerMgr->setExtAddress(id, addr);
 	return false;
 }
 
