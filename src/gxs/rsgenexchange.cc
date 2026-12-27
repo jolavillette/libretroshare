@@ -37,6 +37,7 @@
 #include "rsitems/rsnxsitems.h"
 #include "rsgixs.h"
 #include "rsgxsutil.h"
+#include "rsgxsnetservice.h"
 #include "rsserver/p3face.h"
 #include "retroshare/rsevents.h"
 #include "util/radix64.h"
@@ -2005,6 +2006,26 @@ void RsGenExchange::publishMsg(uint32_t& token, RsGxsMsgItem *msgItem)
 {
 					RS_STACK_MUTEX(mGenMtx) ;
     token = mDataAccess->generatePublicToken();
+
+    // A bigger message would be stored and shown here, but friends are never sent its data.
+
+    const uint32_t size = mSerialiser->size(msgItem);
+
+    if(size > MAX_ALLOWED_GXS_MESSAGE_SIZE)
+    {
+        RsErr() << "GXS service " << std::hex << mServType << std::dec << ": message for group " << msgItem->meta.mGroupId
+                << " refused, its size is " << size << " bytes and the limit is " << MAX_ALLOWED_GXS_MESSAGE_SIZE << " bytes.";
+
+        while(mMsgsTooBig.size() >= 100)
+            mMsgsTooBig.erase(mMsgsTooBig.begin());
+
+        mMsgsTooBig[token] = size;
+        mDataAccess->updatePublicRequestStatus(token, RsTokenService::FAILED);
+
+        delete msgItem;
+        return;
+    }
+
     mMsgsToPublish.insert(std::make_pair(token, msgItem));
 
 #ifdef GEN_EXCH_DEBUG	
@@ -2012,6 +2033,21 @@ void RsGenExchange::publishMsg(uint32_t& token, RsGxsMsgItem *msgItem)
     std::cerr << std::endl;
 #endif
 
+}
+
+bool RsGenExchange::msgRefusedForSize(uint32_t token, std::string& error)
+{
+    RS_STACK_MUTEX(mGenMtx);
+
+    auto it = mMsgsTooBig.find(token);
+
+    if(it == mMsgsTooBig.end())
+        return false;
+
+    error = "This message is too big to be sent: " + std::to_string(it->second) +
+            " bytes with its pictures, the limit is " + std::to_string(MAX_ALLOWED_GXS_MESSAGE_SIZE) + " bytes.";
+    mMsgsTooBig.erase(it);
+    return true;
 }
 
 uint32_t RsGenExchange::getDefaultSyncPeriod()
