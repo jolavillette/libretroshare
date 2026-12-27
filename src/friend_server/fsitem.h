@@ -36,6 +36,7 @@ const uint8_t RS_PKT_SUBTYPE_FS_CLIENT_REMOVE              = 0x02 ;
 const uint8_t RS_PKT_SUBTYPE_FS_SERVER_RESPONSE            = 0x03 ;
 const uint8_t RS_PKT_SUBTYPE_FS_SERVER_ENCRYPTED_RESPONSE  = 0x04 ;
 const uint8_t RS_PKT_SUBTYPE_FS_SERVER_STATUS              = 0x05 ;
+const uint8_t RS_PKT_SUBTYPE_FS_CLIENT_PUBLISH_TLS         = 0x06 ;
 
 class RsFriendServerItem: public RsItem
 {
@@ -52,6 +53,9 @@ class RsFriendServerClientPublishItem: public RsFriendServerItem
 {
 public:
     RsFriendServerClientPublishItem() : RsFriendServerItem(RS_PKT_SUBTYPE_FS_CLIENT_PUBLISH),n_requested_friends(0) {}
+protected:
+    explicit RsFriendServerClientPublishItem(uint8_t subtype) : RsFriendServerItem(subtype),n_requested_friends(0) {}
+public:
 
     void serial_process(RsGenericSerializer::SerializeJob j,RsGenericSerializer::SerializeContext& ctx) override
     {
@@ -73,6 +77,28 @@ public:
     std::string        short_invite;
     std::string        pgp_public_key_b64;
     std::map<RsPeerId,RsFriendServer::PeerFriendshipLevel> already_received_peers;
+};
+
+// Same request, with the client's TLS certificate: the server encrypts its answer to the certificate's key,
+// which the node has unlocked as long as it runs. With the plain request the answer is encrypted to the PGP
+// key, and reading it needs the profile passphrase.
+class RsFriendServerClientPublishTlsItem: public RsFriendServerClientPublishItem
+{
+public:
+    RsFriendServerClientPublishTlsItem() : RsFriendServerClientPublishItem(RS_PKT_SUBTYPE_FS_CLIENT_PUBLISH_TLS) {}
+
+    void serial_process(RsGenericSerializer::SerializeJob j,RsGenericSerializer::SerializeContext& ctx) override
+    {
+        RsFriendServerClientPublishItem::serial_process(j,ctx);
+        RS_SERIAL_PROCESS(ssl_certificate);
+    }
+    virtual void clear()  override
+    {
+        RsFriendServerClientPublishItem::clear();
+        ssl_certificate.clear();
+    }
+
+    std::string ssl_certificate;	// PEM
 };
 
 class RsFriendServerStatusItem: public RsFriendServerItem
@@ -183,6 +209,7 @@ struct FsSerializer : RsServiceSerializer
         {
         case RS_PKT_SUBTYPE_FS_CLIENT_REMOVE:             return new RsFriendServerClientRemoveItem();
         case RS_PKT_SUBTYPE_FS_CLIENT_PUBLISH:            return new RsFriendServerClientPublishItem();
+        case RS_PKT_SUBTYPE_FS_CLIENT_PUBLISH_TLS:        return new RsFriendServerClientPublishTlsItem();
         case RS_PKT_SUBTYPE_FS_SERVER_RESPONSE:           return new RsFriendServerServerResponseItem();
         case RS_PKT_SUBTYPE_FS_SERVER_STATUS:             return new RsFriendServerStatusItem();
         case RS_PKT_SUBTYPE_FS_SERVER_ENCRYPTED_RESPONSE: return new RsFriendServerEncryptedServerResponseItem();
