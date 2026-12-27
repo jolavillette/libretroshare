@@ -1161,15 +1161,21 @@ int p3PeerMgrIMPL::getFriendCount(bool ssl, bool online)
 		return mFriendList.size();
 	}
 
-	// count all gpg id's
-	std::list<RsPgpId> gpgIds;
-    AuthPGP::getPgpAcceptedList(gpgIds);
+	// count all gpg id's: the accepted keys, and the gpg id's of the friend
+	// nodes, which the online count above counts. A node added by short invite
+	// comes with its gpg id only, its key reaches the keyring later through
+	// discovery. Our own gpg id comes in when we have more than one location.
+	std::list<RsPgpId> acceptedIds;
+	AuthPGP::getPgpAcceptedList(acceptedIds);
 
-	// add own gpg id, if we have more than one location
-	std::list<RsPeerId> ownSslIds;
-    getAssociatedPeers(AuthPGP::getPgpOwnId(), ownSslIds);
+	std::set<RsPgpId> gpgIds(acceptedIds.begin(), acceptedIds.end());
+	{
+		RS_STACK_MUTEX(mPeerMtx);
+		for(const auto& it: mFriendList)
+			gpgIds.insert(it.second.gpg_id);
+	}
 
-	return gpgIds.size() + ((ownSslIds.size() > 0) ? 1 : 0);
+	return gpgIds.size();
 }
 
 bool p3PeerMgrIMPL::getFriendNetStatus(const RsPeerId &id, peerState &state)
