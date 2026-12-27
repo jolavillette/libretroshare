@@ -2116,6 +2116,18 @@ bool p3GxsCircles::cancelCircleMembership(const RsGxsId& own_gxsid,const RsGxsCi
     return pushCircleMembershipRequest(own_gxsid,circle_id,RsGxsCircleSubscriptionType::UNSUBSCRIBE) ;
 }
 
+std::error_condition p3GxsCircles::requestSynchronization()
+{
+	auto errc = RsGenExchange::netService()->checkUpdatesNow();
+	if(errc) return errc;
+	return RsGenExchange::netService()->requestPull();
+}
+
+std::error_condition p3GxsCircles::resetSynchronization()
+{
+	return RsGenExchange::netService()->resetSyncWithFriends();
+}
+
 bool p3GxsCircles::locked_processMembershipMessages(RsGxsCircleCache& cache, const std::vector<RsGxsMsgItem*>& items, GxsMsgReq& messages_to_delete, const std::set<RsGxsId> &own_ids)
 {
 #ifdef DEBUG_CIRCLES
