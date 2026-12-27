@@ -1427,6 +1427,8 @@ bool 	ftController::FileControl(const RsFileHash& hash, uint32_t flags)
  std::cerr << "ftController::FileControl(" << hash << ",";
  std::cerr << flags << ")"<<std::endl;
 #endif
+	bool redigg_tunnels = false ;
+	{
 	RsStackMutex stack(ctrlMutex); /******* LOCKED ********/
 
 	/*check if the file in the download map*/
@@ -1448,6 +1450,14 @@ bool 	ftController::FileControl(const RsFileHash& hash, uint32_t flags)
 			break;
 
 		case RS_FILE_CTRL_START:
+			// A tunnel closes at each end after a minute without file data: the source stamps it when it
+			// queues the data, we stamp it when the data arrives. After a pause on a slow link the
+			// source's end is gone while ours, kept alive by the data still in flight, lasts longer,
+			// and our requests are dropped at the source. Digging again opens the same tunnel at the
+			// source (its id depends only on the file hash and on the two nodes).
+			if(mit->second->mState == ftFileControl::PAUSED && (mit->second->mFlags & RS_FILE_REQ_ANONYMOUS_ROUTING))
+				redigg_tunnels = true ;
+
 			mit->second->mState = ftFileControl::DOWNLOADING ;
 			std::cerr << "setting state to " << ftFileControl::DOWNLOADING << std::endl ;
 			break;
@@ -1461,6 +1471,10 @@ bool 	ftController::FileControl(const RsFileHash& hash, uint32_t flags)
 			return false;
 	}
     IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_OFTEN) ;
+	} // ctrlMutex released
+
+	if(redigg_tunnels)
+		mFtServer->reDiggTunnels(hash) ;
 
 	return true;
 }
