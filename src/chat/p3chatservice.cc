@@ -627,11 +627,19 @@ void p3ChatService::checkSizeAndSendMessage(RsChatMsgItem *msg)
 
 bool p3ChatService::isOnline(const RsPeerId& pid)
 {
-	// check if the id is a tunnel id or a peer id.
+	// A friend node is online when its link is. Only another id can be a distant chat tunnel, whose
+	// status takes the mutex of the tunnel service: the GUI asks this for every avatar it shows.
+	if(mServiceCtrl->isPeerConnected(getServiceInfo().mServiceType, pid))
+		return true;
+
+	if(rsPeers && rsPeers->isFriend(pid))
+		return false;
+
 	DistantChatPeerInfo dcpinfo;
-    if(DistantChatService::getDistantChatStatus(DistantChatPeerId(pid),dcpinfo))
+	if(DistantChatService::getDistantChatStatus(DistantChatPeerId(pid),dcpinfo))
 		return dcpinfo.status == RS_DISTANT_CHAT_STATUS_CAN_TALK;
-	else return mServiceCtrl->isPeerConnected(getServiceInfo().mServiceType, pid);
+
+	return false;
 }
 
 bool p3ChatService::sendChat(ChatId destination, std::string msg)
