@@ -2104,8 +2104,10 @@ bool DistributedChatService::joinVisibleChatLobby(const ChatLobbyId& lobby_id,co
 
 	triggerConfigSave();	// so that we save the subscribed lobbies
 
+	// The friends come from the room lists they sent and may have left the room since: the invitation goes as a
+	// connexion challenge answer, which a friend in the room takes as our arrival and a friend without it drops.
 	for(std::list<RsPeerId>::const_iterator it(invited_friends.begin());it!=invited_friends.end();++it)
-		invitePeerToLobby(lobby_id,*it) ;
+		invitePeerToLobby(lobby_id,*it,true) ;
 
     auto ev = std::make_shared<RsChatLobbyEvent>();
     ev->mEventCode = RsChatLobbyEventCode::CHAT_LOBBY_LIST_CHANGED;
