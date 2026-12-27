@@ -173,6 +173,7 @@ private:
         std::map<uint64_t,rstime_t> received_data_prints ;    // list of recently received messages, to avoid duplicates. Kept for 20 mins at most.
         uint32_t total_sent ;                                 // total data sent to this peer
         uint32_t total_received ;                             // total data received by this peer
+        bool told_silent = false ;                            // the services were told TUNNEL_DN because the peer was silent
 #ifndef V07_NON_BACKWARD_COMPATIBLE_CHANGE_004
         bool accepts_fast_turtle_items;                       // does the tunnel accept RsTurtleGenericFastDataItem type?
         bool already_probed_for_fast_items;                   // has the tunnel been probed already? If not, a fast item will be sent
@@ -201,6 +202,18 @@ private:
         rstime_t    last_sending_attempt ;
     };
     
+    // A tunnel status to tell to a service from tick(), off the mutex.
+    struct StatusNotification
+    {
+        RsGxsTunnelId tunnel_id ;
+        uint32_t service_id ;
+        uint32_t tunnel_status ;
+    };
+    std::list<StatusNotification> mStatusNotifications ;
+
+    void locked_queueStatusNotification(const RsGxsTunnelId& tunnel_id,uint32_t service_id,uint32_t tunnel_status) ;
+    void sendStatusNotifications() ;
+
     // This maps contains the current peers to talk to with distant chat.
     //
     std::map<RsGxsTunnelId,GxsTunnelPeerInfo> 		_gxs_tunnel_contacts ;		// current peers we can talk to

@@ -113,6 +113,7 @@ int p3GxsTunnelService::tick()
 #endif
     
     flush() ;
+    sendStatusNotifications() ;
 
     return 0 ;
 }
@@ -223,6 +224,11 @@ void p3GxsTunnelService::flush()
             
             it->second.status = RS_GXS_TUNNEL_STATUS_TUNNEL_DN ;
             it->second.virtual_peer_id.clear() ;
+
+            for(uint32_t service_id: it->second.client_services)
+                locked_queueStatusNotification(it->first,service_id,RS_GXS_TUNNEL_STATUS_TUNNEL_DN) ;
+
+            it->second.told_silent = true ;
 
             // Also reset turtle router monitoring so as to make the tunnel handling more responsive. If we don't do that,
             // the TR will wait 60 secs for the tunnel to die, which causes a significant waiting time in the chat window.
@@ -888,6 +894,13 @@ bool p3GxsTunnelService::handleEncryptedData(const uint8_t *data_bytes,uint32_t 
             rejectPacket("packet decryption failed") ;
             return false ;
         }
+        // The peer is back on the tunnel it was silent on: no new handshake, hence no ACK item, will tell the services.
+
+        if(it2->second.told_silent && it2->second.status == RS_GXS_TUNNEL_STATUS_TUNNEL_DN)
+            for(uint32_t service_id: it2->second.client_services)
+                locked_queueStatusNotification(it2->first,service_id,RS_GXS_TUNNEL_STATUS_CAN_TALK) ;
+
+        it2->second.told_silent = false ;
         it2->second.status = RS_GXS_TUNNEL_STATUS_CAN_TALK ;
         it2->second.last_contact = time(NULL) ;
 
@@ -1479,6 +1492,20 @@ bool p3GxsTunnelService::requestSecuredTunnel(const RsGxsId& to_gxs_id, const Rs
     }
     RsGxsId own_gxs_id = from_gxs_id ;
 
+    // The tunnel may already be up, for another service. Its status does not change then, so this service would never
+    // be told that it can talk. It is told from tick(): the caller may hold its own mutex, and does not know the tunnel
+    // id yet.
+    {
+        RS_STACK_MUTEX(mGxsTunnelMtx); /********** STACK LOCKED MTX ******/
+
+        const RsGxsTunnelId existing_id = makeGxsTunnelId(from_gxs_id,to_gxs_id) ;
+        auto it = _gxs_tunnel_contacts.find(existing_id) ;
+
+        if(it != _gxs_tunnel_contacts.end() && it->second.status == RS_GXS_TUNNEL_STATUS_CAN_TALK
+                && it->second.client_services.insert(service_id).second)
+            locked_queueStatusNotification(existing_id,service_id,RS_GXS_TUNNEL_STATUS_CAN_TALK) ;
+    }
+
     startClientGxsTunnelConnection(to_gxs_id,own_gxs_id,service_id,tunnel_id) ;
 
     error_code = RS_GXS_TUNNEL_ERROR_NO_ERROR ;
@@ -1817,6 +1844,50 @@ bool p3GxsTunnelService::getTunnelsInfo(std::vector<RsGxsTunnelService::GxsTunne
     }
     
     return true ;
+}
+
+void p3GxsTunnelService::locked_queueStatusNotification(const RsGxsTunnelId& tunnel_id,uint32_t service_id,uint32_t tunnel_status)
+{
+    StatusNotification n ;
+
+    n.tunnel_id = tunnel_id ;
+    n.service_id = service_id ;
+    n.tunnel_status = tunnel_status ;
+
+    mStatusNotifications.push_back(n) ;
+}
+
+void p3GxsTunnelService::sendStatusNotifications()
+{
+    std::list<std::pair<RsGxsTunnelClientService*,StatusNotification> > to_send ;
+
+    {
+        RS_STACK_MUTEX(mGxsTunnelMtx); /********** STACK LOCKED MTX ******/
+
+        for(const StatusNotification& n: mStatusNotifications)
+        {
+            auto service = mRegisteredServices.find(n.service_id) ;
+
+            if(service == mRegisteredServices.end())
+                continue ;
+
+            // The tunnel may have been lost or closed since: only tell what still holds.
+
+            auto contact = _gxs_tunnel_contacts.find(n.tunnel_id) ;
+
+            if(contact == _gxs_tunnel_contacts.end() || contact->second.status != n.tunnel_status
+                    || contact->second.client_services.find(n.service_id) == contact->second.client_services.end())
+                continue ;
+
+            to_send.push_back(std::make_pair(service->second,n)) ;
+        }
+        mStatusNotifications.clear() ;
+    }
+
+    // Off the mutex: the services may call the tunnel service back.
+
+    for(const auto& n: to_send)
+        n.first->notifyTunnelStatus(n.second.tunnel_id,n.second.tunnel_status) ;
 }
 
 void p3GxsTunnelService::debug_dump()
