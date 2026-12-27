@@ -354,6 +354,23 @@ void ftFileCreator::removeFileSource(const RsPeerId& peer_id)
 	chunkMap.removeFileSource(peer_id) ;
 }
 
+void ftFileCreator::askSliceAgain(uint64_t offset)
+{
+	RsStackMutex stack(ftcMutex); /********** STACK LOCKED MTX ******/
+
+	// mChunks is keyed by the current offset of each pending slice: the slice that holds offset is the last one
+	// that starts at or before it.
+	std::map<uint64_t,ftChunk>::iterator it = mChunks.upper_bound(offset) ;
+
+	if(it == mChunks.begin())
+		return ;
+
+	--it ;
+
+	if(offset < it->second.offset + it->second.size)
+		it->second.ts = 0 ;	// getMissingChunk() asks again a slice asked more than CHUNK_MAX_AGE ago
+}
+
 int ftFileCreator::locked_initializeFileAttrs()
 {
 #ifdef FILE_DEBUG
