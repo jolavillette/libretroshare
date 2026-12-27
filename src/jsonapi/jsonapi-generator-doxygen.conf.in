@@ -154,6 +154,7 @@ EXCLUDE                = \
   @PROJECT_SOURCE_DIR@/src/tests \
   @PROJECT_SOURCE_DIR@/src/unused \
   @PROJECT_SOURCE_DIR@/src/unfinished \
+  @JSON_API_EXCLUDED_HEADERS@ \
 
 # The EXCLUDE_SYMLINKS tag can be used to select whether or not files or
 # directories that are symbolic links (a Unix file system feature) are excluded
