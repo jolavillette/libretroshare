@@ -173,7 +173,7 @@ private:
         std::map<uint64_t,rstime_t> received_data_prints ;    // list of recently received messages, to avoid duplicates. Kept for 20 mins at most.
         uint32_t total_sent ;                                 // total data sent to this peer
         uint32_t total_received ;                             // total data received by this peer
-        bool told_silent = false ;                            // the services were told TUNNEL_DN because the peer was silent
+        bool told_down = false ;                              // the services were told TUNNEL_DN, and not CAN_TALK since
 #ifndef V07_NON_BACKWARD_COMPATIBLE_CHANGE_004
         bool accepts_fast_turtle_items;                       // does the tunnel accept RsTurtleGenericFastDataItem type?
         bool already_probed_for_fast_items;                   // has the tunnel been probed already? If not, a fast item will be sent

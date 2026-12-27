@@ -228,7 +228,7 @@ void p3GxsTunnelService::flush()
             for(uint32_t service_id: it->second.client_services)
                 locked_queueStatusNotification(it->first,service_id,RS_GXS_TUNNEL_STATUS_TUNNEL_DN) ;
 
-            it->second.told_silent = true ;
+            it->second.told_down = true ;
 
             // Also reset turtle router monitoring so as to make the tunnel handling more responsive. If we don't do that,
             // the TR will wait 60 secs for the tunnel to die, which causes a significant waiting time in the chat window.
@@ -687,6 +687,9 @@ void p3GxsTunnelService::removeVirtualPeer(const TurtleFileHash& hash,const Turt
             if(it2 != mRegisteredServices.end())
                 client_services.insert(it2->second) ;
         }
+
+        if(tunnel_dn)
+            it2->second.told_down = true ;
     }
 
     if(tunnel_dn)
@@ -894,13 +897,6 @@ bool p3GxsTunnelService::handleEncryptedData(const uint8_t *data_bytes,uint32_t 
             rejectPacket("packet decryption failed") ;
             return false ;
         }
-        // The peer is back on the tunnel it was silent on: no new handshake, hence no ACK item, will tell the services.
-
-        if(it2->second.told_silent && it2->second.status == RS_GXS_TUNNEL_STATUS_TUNNEL_DN)
-            for(uint32_t service_id: it2->second.client_services)
-                locked_queueStatusNotification(it2->first,service_id,RS_GXS_TUNNEL_STATUS_CAN_TALK) ;
-
-        it2->second.told_silent = false ;
         it2->second.status = RS_GXS_TUNNEL_STATUS_CAN_TALK ;
         it2->second.last_contact = time(NULL) ;
 
@@ -919,6 +915,20 @@ bool p3GxsTunnelService::handleEncryptedData(const uint8_t *data_bytes,uint32_t 
         }
 
         it2->second.total_received += decrypted_size ;
+
+        // The services were told that the tunnel is down, and the peer is back. The ACK item of a new handshake tells
+        // them so, but there is none when the peer comes back on the same tunnel, and it can be lost.
+
+        if(it2->second.told_down)
+        {
+            const RsGxsTunnelStatusItem *status_item = dynamic_cast<const RsGxsTunnelStatusItem*>(citem) ;
+
+            if(status_item == NULL || status_item->status != RS_GXS_TUNNEL_FLAG_ACK_DISTANT_CONNECTION)
+                for(uint32_t service_id: it2->second.client_services)
+                    locked_queueStatusNotification(it2->first,service_id,RS_GXS_TUNNEL_STATUS_CAN_TALK) ;
+
+            it2->second.told_down = false ;
+        }
         
         // DH key items are sent even before we know who we speak to, so the virtual peer id is used in this
         // case only.
