@@ -520,6 +520,7 @@ private:
     bool locked_CanReceiveUpdate(const RsNxsSyncGrpReqItem *item);
     bool locked_CanReceiveUpdate(RsNxsSyncMsgReqItem *item, bool &grp_is_known);
 	void locked_resetClientTS(const RsGxsGroupId& grpId);
+	void locked_askAgainForUnbannedAuthors();
 	bool locked_checkResendingOfUpdates(const RsPeerId& pid, const RsGxsGroupId &grpId, rstime_t incoming_ts, RsPeerUpdateTsRecord& rec);
 
     static RsGxsGroupId hashGrpId(const RsGxsGroupId& gid,const RsPeerId& pid) ;
@@ -765,6 +766,10 @@ private:
     RsServiceInfo mServiceInfo;
     
     std::map<RsGxsMessageId,rstime_t> mRejectedMessages;
+
+    // Authors we banned whose messages a friend's list offered: author -> groups. When the ban is lifted, the
+    // groups are asked again in full (locked_askAgainForUnbannedAuthors). Not saved.
+    std::map<RsGxsId, std::set<RsGxsGroupId> > mSkippedBannedAuthors;
 
     std::vector<RsNxsGrp*> mNewGroupsToNotify ;
     std::vector<RsNxsMsg*> mNewMessagesToNotify ;
