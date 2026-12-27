@@ -890,6 +890,16 @@ int pqissllistener::finaliseConnection(int fd, SSL *ssl, const RsPeerId& peerId,
 		return -1;
 	}
 
+	if (it->second->keepsOwnDialedLink())
+	{
+		RsInfo() << "pqissllistener: " << peerId << " dialed us from "
+		         << sockaddr_storage_tostring(remote_addr) << " while the link we "
+		         << "dialed to it has just come up: both sides dialed at once, "
+		         << "keeping the link dialed by the lower SSL id (ours), closing "
+		         << "this one" << std::endl;
+		return -1;
+	}
+
 	pqioutput(PQL_WARNING, pqissllistenzone,
 	          "pqissllistener::finaliseConnection() matched peer " + peerId.toStdString()
 	          + " from " + sockaddr_storage_tostring(remote_addr) + " => handing to pqissl");
