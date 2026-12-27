@@ -234,6 +234,10 @@ virtual uint32_t getConnectionType(const RsPeerId &sslId) = 0;
 virtual bool    setProxyServerAddress(const uint32_t type, const struct sockaddr_storage &proxy_addr) = 0;
 virtual bool    getProxyServerAddress(const uint32_t type, struct sockaddr_storage &proxy_addr) = 0;
 virtual bool    getProxyServerStatus(const uint32_t type, uint32_t& status) = 0;
+
+	/// A hidden Tor node also dials its normal friends, through Tor exit relays.
+	virtual bool    normalFriendsThroughTor() = 0;
+	virtual void    setNormalFriendsThroughTor(bool enabled) = 0;
 virtual bool    isHidden() = 0;
 virtual bool    isHidden(const uint32_t type) = 0;
 virtual bool    isHiddenPeer(const RsPeerId &ssl_id) = 0;
@@ -367,6 +371,8 @@ public:
     virtual bool    setProxyServerAddress(const uint32_t type, const struct sockaddr_storage &proxy_addr);
     virtual bool    getProxyServerAddress(const uint32_t type, struct sockaddr_storage &proxy_addr);
     virtual bool    getProxyServerStatus(const uint32_t type, uint32_t &proxy_status);
+    virtual bool    normalFriendsThroughTor() override;
+    virtual void    setNormalFriendsThroughTor(bool enabled) override;
     virtual bool    isHidden();
     virtual bool    isHidden(const uint32_t type);
     virtual bool    isHiddenPeer(const RsPeerId &ssl_id);
@@ -471,6 +477,7 @@ private:
     std::set<RsPeerId> mNoDialList;
 
     struct sockaddr_storage mProxyServerAddressTor;
+    bool mNormalFriendsThroughTor = false;
     struct sockaddr_storage mProxyServerAddressI2P;
     uint32_t mProxyServerStatusTor ;
     uint32_t mProxyServerStatusI2P ;
