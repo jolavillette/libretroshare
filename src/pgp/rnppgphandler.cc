@@ -1531,7 +1531,7 @@ bool RNPPGPHandler::importGPGKeyPair(const std::string& filename,RsPgpId& import
                 throw std::runtime_error("Cannot create input structure.") ;
 
             if(!testKeyPairInput(keyfile,imported_key_id))
-                return false;
+                throw std::runtime_error("This file is not a profile: no key pair with a secret key could be read from it.");
         }
 
         // Then input the file in actual keyring
@@ -1575,7 +1575,7 @@ bool RNPPGPHandler::importGPGKeyPairFromString(const std::string &data, RsPgpId 
                 throw std::runtime_error("Cannot create input structure.") ;
 
             if(!testKeyPairInput(keyfile,imported_key_id))
-                return false;
+                throw std::runtime_error("This text is not a profile: no key pair with a secret key could be read from it.");
         }
 
         // Then input the file in actual keyring
