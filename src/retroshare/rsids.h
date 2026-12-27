@@ -56,7 +56,8 @@ enum class RsGenericIdType
 	DISTANT_CHAT,
 	NODE_GROUP,
 	SHA256,
-	BIAS_20_BYTES
+	BIAS_20_BYTES,
+	DISTANT_ROOM
 };
 
 /**
