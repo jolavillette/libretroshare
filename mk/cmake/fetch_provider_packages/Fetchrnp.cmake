@@ -35,7 +35,7 @@ if(NOT FETCH_rnp_GIT_TAG)
 	# not go back to the network once they are there.
 	# RetroShare's librnp submodule.
 	set(FETCH_rnp_GIT_TAG
-		ec78117269461b2cdce15a085033a8c6bff6d7e3
+		62f0f4ed46849f76f1e9220221c51fc7f9d4da18
 	)
 endif()
 
@@ -55,6 +55,13 @@ set(BUILD_TESTING OFF)
 # here first, and shadowed by a variable in case an older value is in the cache.
 set(ENABLE_DOC Off CACHE STRING "rnp: build its documentation")
 set(ENABLE_DOC Off)
+## RFC 9580 (v6 keys) is not used by RetroShare. rnp turns it on by default
+## (rnp bec6f958) with OpenSSL 3 or Botan 3.6 and newer, and off with an older
+## Botan; keep it off so every platform builds the same rnp.
+set(ENABLE_CRYPTO_REFRESH OFF CACHE BOOL "Disable librnp RFC 9580 support" FORCE)
+## Post-quantum algorithms are not used either. rnp turns them on by default
+## (rnp bfccc49b) with Botan 3.10 and newer or OpenSSL 3.5 and newer; same reason.
+set(ENABLE_PQC Off CACHE STRING "Disable librnp post-quantum support" FORCE)
 FetchContent_MakeAvailable(rnp)
 unset(ENABLE_DOC)
 set(BUILD_TESTING ${fetch_rnp_build_testing})
