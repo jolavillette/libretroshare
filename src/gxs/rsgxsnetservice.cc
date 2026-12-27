@@ -751,6 +751,28 @@ RsGxsGroupId RsGxsNetService::hashGrpId(const RsGxsGroupId& gid,const RsPeerId& 
     return RsGxsGroupId( RsDirUtil::sha1sum(tmpmem,SIZE).toByteArray() );
 }
 
+std::error_condition RsGxsNetService::resetSyncWithFriends()
+{
+	{
+		RS_STACK_MUTEX(mNxsMutex);
+		mClientGrpUpdateMap.clear();
+		mClientMsgUpdateMap.clear();
+	}
+	IndicateConfigChanged();
+	return checkUpdatesNow();
+}
+
+std::error_condition RsGxsNetService::checkUpdatesNow()
+{
+	// The friends given by name: the round asks them all, the homes of this
+	// phone included, without the filters of the periodic round.
+	std::set<RsPeerId> peers;
+	mNetMgr->getOnlineList(mServiceInfo.mServiceType, peers);
+	removeQuietPhones(peers);
+	if(peers.empty()) return std::errc::network_down;
+	return checkUpdatesFromPeers(peers);
+}
+
 std::error_condition RsGxsNetService::checkUpdatesFromPeers(
         std::set<RsPeerId> peers )
 {
