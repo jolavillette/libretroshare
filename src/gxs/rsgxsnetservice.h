@@ -24,6 +24,7 @@
 
 #include <list>
 #include <queue>
+#include <set>
 
 #include "rsnxs.h"
 #include "rsgds.h"
@@ -761,6 +762,17 @@ private:
     ServerMsgMap mServerMsgUpdateMap;
     ClientGrpMap mClientGrpUpdateMap;
     GrpConfigMap mServerGrpConfigMap;
+
+    /// For each peer and group, the time stamps of the message lists from
+    /// that peer whose messages were asked for and have not arrived yet, one
+    /// per request: several requests for the same group can be on their way
+    /// at once. The messages come with the peer's time stamp of the moment it
+    /// sends them, which can already cover messages written after the list.
+    std::map<RsPeerId, std::map<RsGxsGroupId, std::multiset<uint32_t> > > mPendingMsgListTS;
+
+    /// The same for the groups: for each peer, the time stamp of the oldest
+    /// group list whose groups were asked for and have not arrived yet.
+    std::map<RsPeerId, uint32_t> mPendingGrpListTS;
 
     RsGxsServerGrpUpdate mGrpServerUpdate;
 
