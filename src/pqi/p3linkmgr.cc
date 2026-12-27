@@ -994,8 +994,15 @@ bool p3LinkMgrIMPL::connectResult(const RsPeerId &id, bool success, bool isIncom
 
 			// THIS TEST IS A Bit BAD XXX, we should update their address anyway...
 			// This means we only update connections that we've made.. so maybe not too bad?
-			
-			if ((it->second.inConnAttempt) &&
+
+			/* Only a TCP link proves an address the TCP connection attempts
+			 * can use again (the address history feeds them only). A UDP link
+			 * runs on a NAT mapping or on an address given by the DHT proxy,
+			 * and a proxy that rewrites the source of what it receives gives
+			 * its own public IP with a new port: stored here, that foreign
+			 * address would then be announced by discovery to every friend. */
+			if ((flags & RS_NET_CONN_TCP_ALL) &&
+			        (it->second.inConnAttempt) &&
 					(sockaddr_storage_same(it->second.currentConnAddrAttempt.addr, remote_peer_address)))
 			{				
 				updatePeerAddr = true;
@@ -1071,7 +1078,7 @@ bool p3LinkMgrIMPL::connectResult(const RsPeerId &id, bool success, bool isIncom
 		pqiIpAddress raddr;
 		raddr.mAddr = remote_peer_address;
 		raddr.mSeenTime = time(NULL);
-		raddr.mSrc = 0;
+		raddr.mSrc = RS_ADDR_SRC_CONNECTED;
 
 #ifdef LINKMGR_DEBUG
 		std::cerr << "p3LinkMgrIMPL::connectResult() Success and we initiated connection... Updating Address";
