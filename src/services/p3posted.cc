@@ -26,6 +26,7 @@
 
 #include <math.h>
 #include <typeinfo>
+#include <chrono>
 
 
 /****
@@ -366,20 +367,40 @@ bool p3Posted::getBoardsInfo(
 	RsTokReqOptions opts;
 	opts.mReqType = GXS_REQUEST_TYPE_GROUP_DATA;
 
-    if(boardsIds.empty())
-    {
-		if( !requestGroupInfo(token, opts) || waitToken(token) != RsTokenService::COMPLETE )
-            return false;
-    }
-    else
-    {
-		// One board: high priority, so that another request for group data (the
-		// same board asked from another thread after a post) does not cancel it.
-		if( !requestGroupInfo(token, opts, boardsIds, boardsIds.size()==1) || waitToken(token) != RsTokenService::COMPLETE )
-            return false;
-    }
+	// Debug probe (bugs.md #165): a request for one board fails for a moment right
+	// after a post on it. Say which step failed and how long it took.
+	const auto probe_t0 = std::chrono::steady_clock::now();
+	auto probe_ms = [&probe_t0]() {
+		return std::chrono::duration_cast<std::chrono::milliseconds>(
+		            std::chrono::steady_clock::now() - probe_t0 ).count(); };
 
-	return getGroupData(token, groupsInfo) && !groupsInfo.empty();
+	// One board: high priority, so that another request for group data (the
+	// same board asked from another thread after a post) does not cancel it.
+	bool requested = boardsIds.empty() ? requestGroupInfo(token, opts)
+	                                   : requestGroupInfo(token, opts, boardsIds, boardsIds.size()==1);
+	if(!requested)
+	{
+		RsWarn() << "BOARD-INFO-PROBE request refused for " << boardsIds.size() << " boards" << std::endl;
+		return false;
+	}
+
+	RsTokenService::GxsRequestStatus st = waitToken(token);
+
+	if(st != RsTokenService::COMPLETE)
+	{
+		RsWarn() << "BOARD-INFO-PROBE request for " << boardsIds.size() << " boards ended with status "
+		         << static_cast<int>(st) << " after " << probe_ms() << " ms" << std::endl;
+		return false;
+	}
+
+	bool ok = getGroupData(token, groupsInfo);
+
+	if(!ok || groupsInfo.empty())
+		RsWarn() << "BOARD-INFO-PROBE request for " << boardsIds.size() << " boards complete after " << probe_ms()
+		         << " ms, getGroupData " << ok << ", " << groupsInfo.size() << " boards returned"
+		         << (boardsIds.size() == 1 ? " (" + boardsIds.front().toStdString() + ")" : std::string()) << std::endl;
+
+	return ok && !groupsInfo.empty();
 }
 
 bool p3Posted::getBoardAllContent( const RsGxsGroupId& groupId,
