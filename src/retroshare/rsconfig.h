@@ -516,6 +516,23 @@ public:
     virtual int getMaxDataRates( int& inKb, int& outKb, int& inKbWhenIdle, int& outKbWhenIdle) = 0;
 
 	/**
+	 * @brief Set rate limits that replace the ones of setMaxDataRates()
+	 * until they are cleared or the node stops. They are never saved.
+	 * @jsonapi{development}
+	 * @param[in] inKb temporary download limit in kB/s, 0 for none
+	 * @param[in] outKb temporary upload limit in kB/s, 0 for none
+	 */
+	virtual void setTemporaryMaxDataRates(int inKb, int outKb) = 0;
+
+	/**
+	 * @brief Get the temporary rate limits
+	 * @jsonapi{development}
+	 * @param[out] inKb temporary download limit in kB/s, 0 when there is none
+	 * @param[out] outKb temporary upload limit in kB/s, 0 when there is none
+	 */
+	virtual void getTemporaryMaxDataRates(int& inKb, int& outKb) = 0;
+
+	/**
 	 * @brief GetCurrentDataRates get current upload and download rates
 	 * @jsonapi{development}
 	 * @param[out] inKb download rate in kB
