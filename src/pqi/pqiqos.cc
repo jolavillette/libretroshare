@@ -60,6 +60,55 @@ void pqiQoS::clear()
 	_nb_items = 0 ;
 }
 
+uint32_t pqiQoS::removeOldItems(rstime_t now,rstime_t max_age,ItemFilter filter,uint32_t& removed_bytes,rstime_t& max_age_seen)
+{
+	uint32_t removed = 0 ;
+	removed_bytes = 0 ;
+	max_age_seen = 0 ;
+
+	for(uint32_t i=0;i<_item_queues.size();++i)
+		for(std::list<ItemRecord>::iterator it(_item_queues[i]._items.begin());it!=_item_queues[i]._items.end();)
+			if(it->current_offset == 0 && now > it->queued_at + max_age && filter(it->data,it->size))
+			{
+				if(now - it->queued_at > max_age_seen)
+					max_age_seen = now - it->queued_at ;
+
+				removed_bytes += it->size ;
+				++removed ;
+				--_nb_items ;
+				free(it->data) ;
+				it = _item_queues[i]._items.erase(it) ;
+			}
+			else
+				++it ;
+
+	return removed ;
+}
+
+uint32_t pqiQoS::removeLowPriorityItems(uint32_t min_priority,ItemFilter keep,std::vector<uint32_t>& removed_per_priority,uint32_t& removed_bytes)
+{
+	uint32_t removed = 0 ;
+	removed_bytes = 0 ;
+
+	for(uint32_t i=0;i<_item_queues.size() && i<min_priority;++i)
+		for(std::list<ItemRecord>::iterator it(_item_queues[i]._items.begin());it!=_item_queues[i]._items.end();)
+			if(it->current_offset == 0 && !it->kept_when_congested && !(keep && keep(it->data,it->size)))
+			{
+				if(i < removed_per_priority.size())
+					++removed_per_priority[i] ;
+
+				removed_bytes += it->size ;
+				++removed ;
+				--_nb_items ;
+				free(it->data) ;
+				it = _item_queues[i]._items.erase(it) ;
+			}
+			else
+				++it ;
+
+	return removed ;
+}
+
 void pqiQoS::print() const
 {
 	std::cerr << "pqiQoS: " << _item_queues.size() << " levels, alpha=" << _alpha ;
@@ -70,7 +119,7 @@ void pqiQoS::print() const
 	std::cerr << std::endl;
 }
 
-void pqiQoS::in_rsItem(void *ptr,int size,int priority)
+void pqiQoS::in_rsItem(void *ptr,int size,int priority,bool kept_when_congested)
 {
 	if(uint32_t(priority) >= _item_queues.size())
 	{
@@ -78,7 +127,7 @@ void pqiQoS::in_rsItem(void *ptr,int size,int priority)
 		priority = _item_queues.size()-1 ;
 	}
 
-	_item_queues[priority].push(ptr,size,_id_counter++) ;
+	_item_queues[priority].push(ptr,size,_id_counter++,kept_when_congested) ;
 	++_nb_items ;
     
     	if(_id_counter >= MAX_PACKET_COUNTER_VALUE)
