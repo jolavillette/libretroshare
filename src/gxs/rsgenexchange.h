@@ -629,6 +629,13 @@ public:
     void publishMsg(uint32_t& token, RsGxsMsgItem* msgItem);
 
     /*!
+     * Tells whether publishMsg() refused a message because of its size.
+     * @param token the token given by publishMsg()
+     * @param error the reason with the sizes, unchanged if the message was not refused
+     */
+    bool msgRefusedForSize(uint32_t token, std::string& error);
+
+    /*!
      * Deletes the messages \n
      * This will induce a related change message \n
      * @param token
@@ -977,6 +984,9 @@ private:
     std::map<uint32_t,RsGxsMsgMetaData> mPublishedMsgs ;		// keeps track of which message was created using which token
 
     std::map<uint32_t, RsGxsMsgItem*> mMsgsToPublish;
+
+    /// token and size of the last messages refused by publishMsg()
+    std::map<uint32_t, uint32_t> mMsgsTooBig;
 
     std::map<uint32_t, RsGxsGrpMsgIdPair > mMsgNotify;
     std::map<uint32_t, RsGxsGroupId> mGrpNotify;
