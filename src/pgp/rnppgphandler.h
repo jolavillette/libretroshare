@@ -77,6 +77,19 @@ public:
 
     private:
 
+        // RNP context in which getGPGDetailsFromBinaryBlock() reads a key: made once with the handler, emptied
+        // before and after each read, used under its own mutex, which is never waited for. Making a context
+        // sets up a random generator, whose code a node idle for a while reads back from disk.
+        struct ParseFfi
+        {
+            ParseFfi();
+            ~ParseFfi();
+
+            std::mutex mtx;
+            rnp_ffi_t ffi = nullptr;
+        };
+        mutable ParseFfi mParseFfi;
+
         bool LoadCertificate(const unsigned char *data,uint32_t data_len,bool armoured,RsPgpId& id,std::string& error_string) override;
 
         bool locked_writeKeyringToDisk(bool secret, const std::string& keyring_file) override;
