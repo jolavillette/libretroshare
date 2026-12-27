@@ -46,9 +46,70 @@ class uPnPConfigData
 #endif
 };
 
+#include <cstdlib>
 #include <iostream>
+#include <string>
 
+#ifndef WINDOWS_SYS
+#include <sys/select.h>
+#endif
+
+#include "pqi/pqinetwork.h"
 #include "util/rsnet.h"
+
+/* Whether the router behind controlURL ("http://192.168.1.1:5000/ctl")
+ * accepts a TCP connection within timeoutMs. A router that does not answer
+ * (it hung, or the phone left its network) makes each UPnP command wait for
+ * miniupnpc's own timeouts, several seconds. Only an IPv4 literal is checked:
+ * for any other host this returns true. */
+static bool igdAnswers(const char *controlURL, int timeoutMs)
+{
+	if (!controlURL) return true;
+
+	std::string hostPort(controlURL);
+	const std::string::size_type scheme = hostPort.find("://");
+	if (scheme != std::string::npos) hostPort.erase(0, scheme + 3);
+	hostPort = hostPort.substr(0, hostPort.find('/'));
+
+	std::string host = hostPort;
+	uint16_t port = 80;
+	const std::string::size_type colon = hostPort.find(':');
+	if (colon != std::string::npos)
+	{
+		host = hostPort.substr(0, colon);
+		port = static_cast<uint16_t>(atoi(hostPort.c_str() + colon + 1));
+	}
+
+	sockaddr_storage addr;
+	sockaddr_storage_clear(addr);
+	if (!sockaddr_storage_ipv4_aton(addr, host.c_str()) || !port) return true;
+	sockaddr_storage_ipv4_setport(addr, port);
+
+	const int fd = unix_socket(AF_INET, SOCK_STREAM, 0);
+	if (fd < 0) return true;
+	unix_fcntl_nonblock(fd);
+	/* The result shows in select() and SO_ERROR, whatever connect() returns. */
+	(void) connect(fd, reinterpret_cast<const sockaddr *>(&addr),
+	               sizeof(sockaddr_in));
+
+	fd_set writeSet, errorSet;
+	FD_ZERO(&writeSet);
+	FD_ZERO(&errorSet);
+	FD_SET(fd, &writeSet);
+	FD_SET(fd, &errorSet); /* Windows reports a failed connect here */
+	timeval timeout;
+	timeout.tv_sec = timeoutMs / 1000;
+	timeout.tv_usec = (timeoutMs % 1000) * 1000;
+
+	bool answered = false;
+	if (select(fd + 1, nullptr, &writeSet, &errorSet, &timeout) > 0)
+	{
+		int err = 1;
+		answered = unix_getsockopt_error(fd, &err) == 0 && err == 0;
+	}
+	unix_close(fd);
+	return answered;
+}
 
 bool upnphandler::initUPnPState()
 {
@@ -482,6 +543,18 @@ bool upnphandler::shutdown_upnp()
 	/* always attempt this (unless no port number) */
 	if (eport_curr > 0)
 	{
+		/* A router that does not answer cannot remove the mappings, and each
+		 * attempt would hold the shutdown for seconds. */
+		if (!igdAnswers(config->urls.controlURL, 1000))
+		{
+			std::cerr << "upnphandler::shutdown_upnp() the router at "
+			          << config->urls.controlURL << " does not answer:"
+			          << " its port mappings are left in place" << std::endl;
+			upnpState = RS_UPNP_S_READY;
+			toStop = false;
+			return true;
+		}
+
 
 		char eport1[256];
 		char eport2[256];
