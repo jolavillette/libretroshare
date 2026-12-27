@@ -365,6 +365,8 @@ void    p3LinkMgrIMPL::statusTick()
 	}
       }
 
+	retryIds.remove_if([this](const RsPeerId& id) { return mPeerMgr->isInNoDialList(id); });
+
 #ifndef P3CONNMGR_NO_AUTO_CONNECTION 
 	std::list<RsPeerId>::iterator it2;
 	for(it2 = retryIds.begin(); it2 != retryIds.end(); ++it2)
@@ -1025,6 +1027,11 @@ bool p3LinkMgrIMPL::connectResult(const RsPeerId &id, bool success, bool isIncom
 		/* always switch it off now */
 		mNetMgr->netAssistFriend(id,false);
 
+		/* A node we stopped calling has called us: it accepts us now. Not on
+		 * our own call: in TLS 1.3 it succeeds here before the node checks us. */
+		if (isIncomingConnection)
+			mPeerMgr->removeFromNoDialList(id);
+
 		/* inform NetMgr that we know this peers address: but only if external address */
 		if (sockaddr_storage_isExternalNet(remote_peer_address))
 		{
@@ -1391,6 +1398,8 @@ void p3LinkMgrIMPL::peerConnectRequest(
 			std::cerr << "p3LinkMgrIMPL::peerConnectRequest() DHT says Online ==> so try TCP";
 			std::cerr << std::endl;
 #endif
+			if (mPeerMgr->isInNoDialList(id)) return;
+
 			{
 				RsStackMutex stack(mLinkMtx); /****** STACK LOCK MUTEX *******/
 
