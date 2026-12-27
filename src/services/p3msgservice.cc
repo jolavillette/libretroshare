@@ -261,8 +261,20 @@ void p3MsgService::processIncomingMsg(RsMsgItem *mi,const MsgAddress& from,const
 
     // If the peer is allowed to push files, then auto-download the recommended files.
 
-    RsIdentityDetails id_details;
-    if(rsIdentity->getIdDetails(RsGxsId(mi->PeerId()),id_details) && !id_details.mPgpId.isNull() && (rsPeers->servicePermissionFlags(id_details.mPgpId) & RS_NODE_PERM_ALLOW_PUSH))
+    // The sender is a friend node for a direct mail, an identity for a distant one.
+
+    bool allow_push = false;
+
+    if(from.type() == MsgAddress::MSG_ADDRESS_TYPE_RSPEERID)
+        allow_push = bool(rsPeers->servicePermissionFlags(mi->PeerId()) & RS_NODE_PERM_ALLOW_PUSH);
+    else
+    {
+        RsIdentityDetails id_details;
+        allow_push = rsIdentity->getIdDetails(RsGxsId(mi->PeerId()),id_details) && !id_details.mPgpId.isNull()
+                && (rsPeers->servicePermissionFlags(id_details.mPgpId) & RS_NODE_PERM_ALLOW_PUSH);
+    }
+
+    if(allow_push)
     {
         std::list<RsPeerId> srcIds;
         srcIds.push_back(mi->PeerId());
