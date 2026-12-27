@@ -362,8 +362,12 @@ bool getLocalAddresses(std::vector<sockaddr_storage>& addrs)
 		print_stacktrace();
 		return false;
 	}
+	/* IFF_RUNNING as well as IFF_UP: an interface that is up without a carrier
+	 * (a docker0 bridge with no container, an unplugged NIC) carries no traffic,
+	 * and its addresses must not be announced to friends. */
 	for ( ifa = ifsaddrs; ifa; ifa = ifa->ifa_next )
-		if ( ifa->ifa_addr && (ifa->ifa_flags & IFF_UP) )
+		if ( ifa->ifa_addr && (ifa->ifa_flags & IFF_UP)
+		     && (ifa->ifa_flags & IFF_RUNNING) )
 		{
 			sockaddr_storage tmp;
 			sockaddr_storage_clear(tmp);
