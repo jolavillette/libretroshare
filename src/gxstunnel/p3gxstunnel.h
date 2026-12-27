@@ -156,6 +156,12 @@ private:
     void flush() ;
     virtual void handleIncomingItem(const RsGxsTunnelId &tunnel_id, RsGxsTunnelItem *) ;
     
+    struct ServiceClosing
+    {
+        rstime_t last_sent = 0 ;
+        uint32_t times_sent = 0 ;
+    };
+
     class GxsTunnelPeerInfo
     {
     public:
@@ -179,6 +185,7 @@ private:
         RsTurtleGenericTunnelItem::Direction direction ;      // specifiec wether we are client(managing the tunnel) or server.
         TurtleFileHash hash ;                                 // hash that is last used. This is necessary for handling tunnel establishment
         std::set<uint32_t> client_services ;                  // services that used this tunnel
+        std::map<uint32_t,ServiceClosing> closed_services ;   // services that left the tunnel, until the peer knows it
         std::map<uint64_t,rstime_t> received_data_prints ;    // list of recently received messages, to avoid duplicates. Kept for 20 mins at most.
         uint32_t total_sent ;                                 // total data sent to this peer
         uint32_t total_received ;                             // total data received by this peer
@@ -289,6 +296,8 @@ private:
     bool locked_sendEncryptedTunnelData(RsGxsTunnelItem *item) ;
     // Frees the data items of a tunnel that is being forgotten (no ACK can arrive any more).
     void locked_dropPendingData(const RsGxsTunnelId& tunnel_id) ;
+    void locked_addService(GxsTunnelPeerInfo& info,uint32_t service_id) ;	// the service uses the tunnel, possibly again
+    void locked_sendClosedServices(const RsGxsTunnelId& tunnel_id,GxsTunnelPeerInfo& info,rstime_t now) ;
     bool locked_sendClearTunnelData(RsGxsTunnelDHPublicKeyItem *item);	// this limits the usage to DH items. Others should be encrypted!
     
 #ifndef V07_NON_BACKWARD_COMPATIBLE_CHANGE_004
