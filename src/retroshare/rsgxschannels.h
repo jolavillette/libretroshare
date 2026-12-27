@@ -167,6 +167,10 @@ struct RsGxsChannelEvent: RsEvent
     RsGxsMessageId mChannelThreadId;		// for votes/comments, Id of the relevant message
     RsGxsMessageId mChannelParentId;		// for comments, Id of the parent comment
 
+	/** For new messages, comments and votes: true when they were published by this
+	 * node, false when they were received from a friend. */
+	bool mPublishedByUs = false;
+
 	///* @see RsEvent @see RsSerializable
 	void serial_process( RsGenericSerializer::SerializeJob j,RsGenericSerializer::SerializeContext& ctx) override
 	{
@@ -177,6 +181,7 @@ struct RsGxsChannelEvent: RsEvent
 		RS_SERIAL_PROCESS(mChannelMsgId);
         RS_SERIAL_PROCESS(mChannelThreadId);
         RS_SERIAL_PROCESS(mChannelParentId);
+		RS_SERIAL_PROCESS(mPublishedByUs);
     }
 };
 
