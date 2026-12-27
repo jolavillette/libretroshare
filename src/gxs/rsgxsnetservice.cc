@@ -760,8 +760,11 @@ std::error_condition RsGxsNetService::checkUpdatesFromPeers(
 
 	// A phone in background asks for no update, and is asked for none
 	// (MobileLink), also when a friend tells it that it has something new.
-	// It asks again at the first sync once it is back.
-	if(sMobileLink && sMobileLink->localQuiet())
+	// It asks again at the first sync once it is back. Unless the user wants
+	// to be woken up for new messages: it then asks the peers it is given,
+	// the homes that woke it up or that just agreed to.
+	if( sMobileLink && sMobileLink->localQuiet() &&
+	    (peers.empty() || !sMobileLink->getGxsPushInBackground()) )
 		return std::error_condition();
 
 	/* If specific peers are passed as paramether ask only to them */
@@ -770,9 +773,19 @@ std::error_condition RsGxsNetService::checkUpdatesFromPeers(
 	std::set<RsPeerId> phones, pushPhones;
 	std::map<RsPeerId, rstime_t> pushHomes;
 
+	std::set<RsPeerId> quietPushPhones;
+
 	if(periodicRound)
 	{
 		mNetMgr->getOnlineList(mServiceInfo.mServiceType, peers);
+
+		// The phones in background that this home still wakes up.
+		if(sMobileLink)
+			for(const RsPeerId& peer: peers)
+				if( sMobileLink->isQuietPhone(peer) &&
+				    sMobileLink->wantsGxsPush(peer) )
+					quietPushPhones.insert(peer);
+
 		removeQuietPhones(peers);
 
 		if(sMobileLink)
@@ -804,7 +817,10 @@ std::error_condition RsGxsNetService::checkUpdatesFromPeers(
 
 	if(periodicRound)
 	{
-		locked_forgetAbsentPushPhones(peers, roundStart);
+		// Their groups are kept: they ask again only when woken up.
+		std::set<RsPeerId> pushKept(peers);
+		pushKept.insert(quietPushPhones.begin(), quietPushPhones.end());
+		locked_forgetAbsentPushPhones(pushKept, roundStart);
 		locked_removePhonesAskedRecently(peers, phones, pushPhones);
 		locked_removeHomesNotDue(peers, pushHomes);
 
@@ -4652,8 +4668,10 @@ void RsGxsNetService::handleRecvSyncMessage(RsNxsSyncMsgReqItem *item,bool item_
     if (!item)
 	    return;
 
-    // No list of messages either for a phone in background (MobileLink).
-    if(sMobileLink && sMobileLink->isQuietPhone(item->PeerId()))
+    // No list of messages either for a phone in background (MobileLink),
+    // unless this home wakes it up for new messages: it then asks for them.
+    if( sMobileLink && sMobileLink->isQuietPhone(item->PeerId()) &&
+        !sMobileLink->wantsGxsPush(item->PeerId()) )
         return;
 
     const bool push_phone = sMobileLink && sMobileLink->wantsGxsPush(item->PeerId());
