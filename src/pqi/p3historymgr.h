@@ -65,10 +65,13 @@ public:
 
 	virtual RsSerialiser *setupSerialiser();
 	virtual bool saveList(bool& cleanup, std::list<RsItem*>& saveData);
-	virtual void saveDone();
 	virtual bool loadList(std::list<RsItem*>& load);
 
 	static bool chatIdToVirtualPeerId(const ChatId& chat_id, RsPeerId& peer_id);
+
+protected:
+	// the whole history, tens of MB on some nodes: not written by the core loop
+	virtual bool saveInBackground() const { return true; }
 
 private:
 	uint32_t nextMsgId;
@@ -91,8 +94,6 @@ private:
 
 	uint32_t mMaxStorageDurationSeconds ;
 	rstime_t mLastCleanTime ;
-
-	std::list<RsItem*> saveCleanupList; /* TEMPORARY LIST WHEN SAVING */
 
 	RsMutex mHistoryMtx;
 };
