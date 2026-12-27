@@ -1,0 +1,212 @@
+/*******************************************************************************
+ * libretroshare/src/services: p3distantrooms.h                                *
+ *                                                                             *
+ * libretroshare: retroshare core library                                      *
+ *                                                                             *
+ * Copyright 2026 by Retroshare Team <contact@retroshare.cc>                   *
+ *                                                                             *
+ * This program is free software: you can redistribute it and/or modify        *
+ * it under the terms of the GNU Lesser General Public License as              *
+ * published by the Free Software Foundation, either version 3 of the          *
+ * License, or (at your option) any later version.                             *
+ *                                                                             *
+ * This program is distributed in the hope that it will be useful,             *
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of              *
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the                *
+ * GNU Lesser General Public License for more details.                         *
+ *                                                                             *
+ * You should have received a copy of the GNU Lesser General Public License    *
+ * along with this program. If not, see <https://www.gnu.org/licenses/>.       *
+ *                                                                             *
+ *******************************************************************************/
+#pragma once
+
+#include <atomic>
+#include <list>
+#include <map>
+#include <memory>
+#include <vector>
+
+#include "pqi/p3cfgmgr.h"
+#include "retroshare/rsdistantrooms.h"
+#include "retroshare/rsgxstunnel.h"
+#include "services/distantroomrouter.h"
+#include "services/distantroomstate.h"
+#include "util/rsthreads.h"
+
+class p3IdService;
+class RsGixs;
+class RsIdentity;
+
+/**
+ * Distant rooms service: room logic, persistence (distantrooms.cfg) and the
+ * GXS tunnel client. The routing is in a DistantRoomRouter (v0: star).
+ *
+ * Protocol between a member and the conductor:
+ *  - a member hands over its own items only (JOIN, LEAVE, messages, and the
+ *    events its role allows); the conductor checks them, appends events to the
+ *    log, and passes everything on to the other members;
+ *  - a member applies events only as the conductor sends them back, so that
+ *    every log has the conductor's order;
+ *  - HELLO carries what the sender holds (log length, last event, highest
+ *    counter per author). The conductor answers a member's HELLO with what the
+ *    member lacks, then its own HELLO, which tells the member which of its
+ *    items arrived. A member sends HELLO when its link comes up and every
+ *    HELLO period, and sends again the items not confirmed for a whole period.
+ *  - the conductor keeps messages for the retention of the policy: an absent
+ *    member gets them when it comes back, through HELLO.
+ *
+ * Threads: the tunnel callbacks only queue; one thread of the service does
+ * the work. Calls to the tunnel service are made without the service mutex.
+ */
+class p3DistantRooms : public RsDistantRooms,
+                       public RsGxsTunnelService::RsGxsTunnelClientService,
+                       public p3Config, public RsTickingThread
+{
+public:
+	/// Client service id of the rooms in GXS tunnels (distant chat: 0xa0001, VOIP: 0xa0002).
+	static const uint32_t GXS_TUNNEL_SERVICE_ID = 0xa0003;
+
+	explicit p3DistantRooms(p3IdService* identities);
+	~p3DistantRooms() override;
+
+	/* RsDistantRooms */
+	bool createRoom( const std::string& name, const RsGxsId& ownerId,
+	                 const RsDistantRoomPolicy& policy, RsDistantRoomId& roomId ) override;
+	bool inviteToRoom( const RsDistantRoomId& roomId, const RsGxsId& inviteeId,
+	                   std::string& invitation ) override;
+	bool joinRoom(const std::string& invitation, RsDistantRoomId& roomId) override;
+	bool sendRoomMessage( const RsDistantRoomId& roomId, const std::string& text,
+	                      uint64_t& counter ) override;
+	bool getRoomMessages( const RsDistantRoomId& roomId, rstime_t sinceRecvTimeMs,
+	                      std::vector<RsDistantRoomMessage>& messages ) override;
+	bool getRooms(std::vector<RsDistantRoomId>& roomIds) override;
+	bool getRoomInfo(const RsDistantRoomId& roomId, RsDistantRoomInfo& info) override;
+	bool setRoomPolicy(const RsDistantRoomId& roomId, const RsDistantRoomPolicy& policy) override;
+	bool setMemberRole( const RsDistantRoomId& roomId, const RsGxsId& memberId,
+	                    RsDistantRoomRole role ) override;
+	bool expelMember(const RsDistantRoomId& roomId, const RsGxsId& memberId) override;
+	bool leaveRoom(const RsDistantRoomId& roomId) override;
+	bool eraseRoomHistory(const RsDistantRoomId& roomId) override;
+	bool getRoomStats(RsDistantRoomStats& stats) override;
+	bool getRoomsRevision(uint64_t& revision) override;
+	bool injectRoomItem( const RsDistantRoomId& roomId, const RsGxsId& fromId,
+	                     const std::string& itemBase64 ) override;
+	bool getLastRoomItem(const RsDistantRoomId& roomId, std::string& itemBase64) override;
+	bool setRoomTimeScale(uint32_t factor) override;
+
+	/* RsGxsTunnelClientService */
+	void notifyTunnelStatus(const RsGxsTunnelId& tunnelId, uint32_t status) override;
+	void receiveData(const RsGxsTunnelId& tunnelId, unsigned char* data, uint32_t size) override;
+	void connectToGxsTunnelService(RsGxsTunnelService* tunnels) override;
+	bool acceptDataFromPeer( const RsGxsId& gxsId, const RsGxsTunnelId& tunnelId,
+	                         bool amIClientSide ) override;
+
+	/* RsTickingThread */
+	void threadTick() override;
+
+protected:
+	/* p3Config */
+	RsSerialiser* setupSerialiser() override;
+	bool saveList(bool& cleanup, std::list<RsItem*>& items) override;
+	bool loadList(std::list<RsItem*>& items) override;
+
+private:
+	struct StoredMsg
+	{
+		RsDistantRoomBlob blob;		/// as received; mTime = reception, ms
+		RsDistantRoomMessage msg;
+	};
+
+	struct Pending
+	{
+		RsGxsId from;
+		std::vector<uint8_t> bytes;
+		uint64_t sinceMs = 0;
+	};
+
+	struct Room
+	{
+		explicit Room(const RsDistantRoomId& id) : state(id) {}
+
+		DistantRoomState state;
+		bool isConductor = false;
+		std::string name;			/// from the creation or the invitation
+		RsGxsId ownId;				/// identity this node uses in the room
+		RsGxsId conductorId;		/// from the creation or the invitation
+		RsTlvPublicRSAKey conductorKey;
+		uint64_t ownCounter = 0;	/// last counter of ownId, events and messages
+		uint64_t savedCounter = 0;	/// ownCounter as the configuration file holds it
+		std::vector<StoredMsg> messages;
+		/// member: own items not confirmed; mTime = last sent, 0 = never sent
+		std::vector<RsDistantRoomBlob> outbox;
+		/// member: items that wait for an event not arrived yet
+		std::vector<Pending> pending;
+		uint64_t lastHelloMs = 0;	/// member: last HELLO sent
+	};
+
+	struct Incoming
+	{
+		RsGxsTunnelId tunnel;
+		bool isStatus = false;
+		uint32_t status = 0;
+		std::vector<uint8_t> bytes;
+	};
+
+	using Verdict = DistantRoomState::Verdict;
+
+	/* Called without the mutex. */
+	bool ensureOwnKey(const RsGxsId& id);
+	bool ownIdOf(const RsDistantRoomId& roomId, RsGxsId& ownId);
+	void flushWork();
+
+	/* Called with the mutex. */
+	Room* findRoom(const RsDistantRoomId& roomId);
+	DistantRoomRoute routeOf(const Room& room) const;
+	bool sign(RsItem* item, RsTlvKeySignature& signature, const RsGxsId& id);
+	bool makeEvent(Room& room, RsDistantRoomEventItem& ev, std::vector<uint8_t>& bytes);
+	bool submitOwnEvent(Room& room, RsDistantRoomEventItem& ev, Sha1CheckSum* hash = nullptr);
+	void storeMessage(Room& room, const RsDistantRoomMsgItem& msg, const std::vector<uint8_t>& bytes, uint64_t nowMs);
+	std::vector<RsGxsId> recipients(const Room& room, const RsGxsId& except) const;
+	void forwardEvent(Room& room, const RsDistantRoomEventItem& ev, const std::vector<uint8_t>& bytes);
+	void forwardMessage(Room& room, const RsGxsId& author, const std::vector<uint8_t>& bytes);
+	void receiveForRoom(Room& room, const RsGxsId& from, const std::vector<uint8_t>& bytes);
+	/// false: the item waits for an earlier event (member side, mayDefer only)
+	bool handleItem(Room& room, const RsGxsId& from, const std::vector<uint8_t>& bytes, bool firstTry, bool mayDefer);
+	bool handleEvent(Room& room, const RsGxsId& from, const RsDistantRoomEventItem& ev, const std::vector<uint8_t>& bytes, bool mayDefer);
+	bool handleMessage(Room& room, const RsGxsId& from, const RsDistantRoomMsgItem& msg, const std::vector<uint8_t>& bytes, bool mayDefer);
+	void handleHello(Room& room, const RsGxsId& from, const RsDistantRoomHelloItem& hello);
+	void answerHello(Room& room, const RsGxsId& member, const RsDistantRoomHelloItem& hello);
+	void tellRemoved(Room& room, const RsGxsId& id, const RsDistantRoomHelloItem& hello);
+	/// Member side: our identity was expelled; the room keeps its history, without a link.
+	static bool removed(const Room& room);
+	void sendHello(Room& room, const RsGxsId& to, uint64_t nowMs);
+	void resendOutbox(Room& room, uint64_t nowMs);
+	void pruneOutbox(Room& room, uint64_t confirmedCounter);
+	void retryPending(Room& room);
+	void onLinkUp(const RsGxsTunnelId& tunnel, uint64_t nowMs);
+	void periodic(uint64_t nowMs);
+	void count(Verdict v);
+	/// nickname of a participant: signed in the room, else from the identity cache
+	std::string nameIn(const Room& room, const RsGxsId& id) const;
+	uint64_t helloPeriodMs() const;
+	/// What the API answers changed: moves the revision, and saves if priority says so.
+	void stateChanged(RsConfigMgr::CheckPriority priority);
+	void stateChanged() { ++mRevision; }
+
+	RsMutex mMtx;	/// rooms, router, statistics
+	std::map<RsDistantRoomId, std::unique_ptr<Room> > mRooms;
+	std::unique_ptr<DistantRoomRouter> mRouter;
+	RsDistantRoomStats mStats;
+	uint32_t mTimeScale;
+	uint64_t mLastPurgeMs;
+	uint64_t mLastLinkCheckMs;
+	std::atomic<uint64_t> mRevision;	/// read without mMtx, see getRoomsRevision()
+
+	RsMutex mQueueMtx;	/// what the tunnel callbacks hand over
+	std::vector<Incoming> mIncoming;
+
+	RsGxsTunnelService* mTunnels;
+	RsGixs* mGixs;
+	RsIdentity* mIdentity;
+};
