@@ -215,6 +215,12 @@ protected:
                              bool subscribe ) override;
 
     /// @see RsGxsChannels
+    std::error_condition requestSynchronization() override;
+
+    /// @see RsGxsChannels
+    std::error_condition resetSynchronization() override;
+
+    /// @see RsGxsChannels
     bool exportChannelLink(
                     std::string& link, const RsGxsGroupId& chanId,
                     bool includeGxsData = true,
