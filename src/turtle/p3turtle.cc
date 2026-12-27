@@ -1059,6 +1059,7 @@ void p3turtle::handleSearchRequest(RsTurtleSearchRequestItem *item)
         {
             (*it)->request_id = item->request_id ;
             (*it)->PeerId(item->PeerId()) ;
+            (*it)->setKeptWhenCongested(true) ;	// our own results
 
 #ifdef P3TURTLE_DEBUG
 			std::cerr << "  sending back search result for request " << item->request_id << " to back to peer " << item->PeerId() << std::endl ;
@@ -1139,6 +1140,9 @@ void p3turtle::handleSearchRequest(RsTurtleSearchRequestItem *item)
 					++(fwd_item->depth) ;
 
 				fwd_item->PeerId(*it) ;
+
+				if(item->PeerId() == _own_id)
+					fwd_item->setKeptWhenCongested(true) ;	// our own search
 
 				sendItem(fwd_item) ;
 			}
@@ -1649,6 +1653,7 @@ void p3turtle::sendTurtleData(const RsPeerId& virtual_peer_id,RsTurtleGenericTun
 	TurtleTunnel& tunnel(it2->second) ;
 
 	item->tunnel_id = tunnel_id ;	// we should randomly select a tunnel, or something more clever.
+	item->setKeptWhenCongested(true) ;	// we are an end of this tunnel
 
 	uint32_t ss = RsTurtleSerialiser().size(item);
 
@@ -1898,6 +1903,7 @@ void p3turtle::handleTunnelRequest(RsTurtleOpenTunnelItem *item)
 			// Send back tunnel ok to the same guy
 			//
 			RsTurtleTunnelOkItem *res_item = new RsTurtleTunnelOkItem ;
+			res_item->setPriorityLevel(QOS_PRIORITY_RS_TURTLE_OWN_TUNNEL_ITEM) ;	// we are the end of this tunnel
             TurtleVirtualPeerId vpid ;
 
 			res_item->request_id = item->request_id ;
@@ -2062,6 +2068,9 @@ void p3turtle::handleTunnelRequest(RsTurtleOpenTunnelItem *item)
 #endif
 				// Copy current item and modify it.
 				RsTurtleOpenTunnelItem *fwd_item = new RsTurtleOpenTunnelItem(*item) ;
+
+				if(item->PeerId() == _own_id)	// our own request: still sent to a congested friend
+					fwd_item->setPriorityLevel(QOS_PRIORITY_RS_TURTLE_OWN_TUNNEL_ITEM) ;
 
 				// increase search depth, except in some rare cases, to prevent correlation between
 				// TR sniffing and friend names. The strategy is to not increase depth if the depth
