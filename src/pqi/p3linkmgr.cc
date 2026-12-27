@@ -1074,6 +1074,9 @@ bool p3LinkMgrIMPL::connectResult(const RsPeerId &id, bool success, bool isIncom
 		}
 	}
 	
+	// The address of a normal friend dialed through Tor is not that of the proxy.
+	if (updatePeerAddr && mPeerMgr->isHidden() && !mPeerMgr->isHiddenPeer(id)) updatePeerAddr = false;
+
 	if (updatePeerAddr)
 	{
 		pqiIpAddress raddr;
@@ -1773,7 +1776,7 @@ bool p3LinkMgrIMPL::retryConnectTCP(const RsPeerId &id)
 		return false;
 	}
 
-	if (mPeerMgr->isHidden()) return false;
+	if (mPeerMgr->isHidden()) return retryConnectThroughTor(id);
 
 	struct sockaddr_storage lAddr;
 	struct sockaddr_storage eAddr;
@@ -1833,6 +1836,52 @@ bool p3LinkMgrIMPL::retryConnectTCP(const RsPeerId &id)
 		std::cerr << "p3LinkMgrIMPL::retryConnectTCP() ERROR failed to get addresses from PeerMgr for: " << id << std::endl;
 
 	return false;
+}
+
+/* We are a hidden node and the friend is a normal one: its public addresses are
+ * dialed by Tor, through an exit relay, never by this machine. */
+bool p3LinkMgrIMPL::retryConnectThroughTor(const RsPeerId& id)
+{
+	if (!mPeerMgr->normalFriendsThroughTor() || !mPeerMgr->isHidden(RS_HIDDEN_TYPE_TOR)) return false;
+
+	sockaddr_storage proxyAddr;
+	if (!mPeerMgr->getProxyServerAddress(RS_HIDDEN_TYPE_TOR, proxyAddr)) return false;
+
+	sockaddr_storage lAddr, eAddr;
+	pqiIpAddrSet histAddrs;
+	std::string dyndns;
+	if (!mPeerMgr->getConnectAddresses(id, lAddr, eAddr, histAddrs, dyndns)) return false;
+
+	RS_STACK_MUTEX(mLinkMtx);
+
+	auto it = mFriendList.find(id);
+	if (it == mFriendList.end()) return false;
+	peerConnectState* peer = &it->second;
+
+	auto addAttempt = [&](sockaddr_storage addr)
+	{
+		sockaddr_storage_ipv6_to_ipv4(addr);
+		// A private address means nothing to an exit relay, and Tor refuses it.
+		if (!locked_CheckPotentialAddr(addr) || !sockaddr_storage_port(addr)
+		        || sockaddr_storage_isLoopbackNet(addr) || sockaddr_storage_isPrivateNet(addr)
+		        || sockaddr_storage_isLinkLocalNet(addr)) return;
+		locked_ConnectAttempt_ProxyAddress(peer, RS_HIDDEN_TYPE_TOR, proxyAddr,
+		                                   sockaddr_storage_iptostring(addr), sockaddr_storage_port(addr), false);
+	};
+
+	addAttempt(eAddr);
+
+	// Tor resolves the name: asking our own DNS would tell it who our friend is.
+	uint16_t dynPort = sockaddr_storage_isnull(eAddr) ? 0 : sockaddr_storage_port(eAddr);
+	if (!dynPort && !sockaddr_storage_isnull(lAddr)) dynPort = sockaddr_storage_port(lAddr);
+	if (dynPort && !dyndns.empty() && dyndns.size() < 256)	// SOCKS5: one byte for the length
+		locked_ConnectAttempt_ProxyAddress(peer, RS_HIDDEN_TYPE_TOR, proxyAddr, dyndns, dynPort, false);
+
+	for (const pqiIpAddress& a : histAddrs.mExt.mAddrs) addAttempt(a.mAddr);
+	// An address that came with an invite is among the local ones, public or not.
+	for (const pqiIpAddress& a : histAddrs.mLocal.mAddrs) addAttempt(a.mAddr);
+
+	return locked_ConnectAttempt_Complete(peer);
 }
 
 bool p3LinkMgrIMPL::locked_CheckPotentialAddr(const sockaddr_storage& addr)
@@ -2089,7 +2138,7 @@ void  p3LinkMgrIMPL::locked_ConnectAttempt_AddDynDNS(peerConnectState *peer, std
 }
 
 
-void  p3LinkMgrIMPL::locked_ConnectAttempt_ProxyAddress(peerConnectState *peer, const uint32_t type, const struct sockaddr_storage &proxy_addr, const std::string &domain_addr, uint16_t domain_port)
+void  p3LinkMgrIMPL::locked_ConnectAttempt_ProxyAddress(peerConnectState *peer, const uint32_t type, const struct sockaddr_storage &proxy_addr, const std::string &domain_addr, uint16_t domain_port, bool pushFront)
 {
 #ifdef LINKMGR_DEBUG
 	std::cerr << "p3LinkMgrIMPL::locked_ConnectAttempt_ProxyAddress() trying address: " << domain_addr << ":" << domain_port << std::endl;
@@ -2129,7 +2178,7 @@ void  p3LinkMgrIMPL::locked_ConnectAttempt_ProxyAddress(peerConnectState *peer, 
 	/* check address validity */
 	if (locked_CheckPotentialAddr(pca.addr))
 	{
-		addAddressIfUnique(peer->connAddrs, pca, true);
+		addAddressIfUnique(peer->connAddrs, pca, pushFront);
 	}
 }
 
@@ -2148,7 +2197,9 @@ bool  p3LinkMgrIMPL::addAddressIfUnique(std::list<peerConnectAddress> &addrList,
 	for(it = addrList.begin(); it != addrList.end(); ++it)
 	{
 		if (sockaddr_storage_same(pca.addr, it->addr) &&
-			(pca.type == it->type))
+			(pca.type == it->type) &&
+			// All the attempts through a proxy have the address of the proxy.
+			pca.domain_addr == it->domain_addr && pca.domain_port == it->domain_port)
 		{
 #ifdef LINKMGR_DEBUG
 			std::cerr << "p3LinkMgrIMPL::addAddressIfUnique() Discarding Duplicate Address";
