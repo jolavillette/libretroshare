@@ -72,7 +72,12 @@ p3GxsTunnelService::p3GxsTunnelService(RsGixs *pids)
             : mGixs(pids), mGxsTunnelMtx("GXS tunnel")
 {
 	mTurtle = NULL ;
-	mCurrentPacketCounter = 0 ;
+
+	// The receiver drops a data item whose number it saw in the last 10 minutes (received_data_prints), and keeps
+	// those numbers across a reconnection. A counter starting at 0 in every process would make the first items sent
+	// after a restart look like replays: dropped, but acknowledged. A random start avoids reusing the numbers of the
+	// previous run. The top bit stays clear so that the counter, which also orders the pending items, cannot wrap.
+	mCurrentPacketCounter = RSRandom::random_u64() >> 1 ;
 }
 
 void p3GxsTunnelService::connectToTurtleRouter(p3turtle *tr)
