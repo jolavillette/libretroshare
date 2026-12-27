@@ -43,6 +43,7 @@
 //#define DEBUG_GXS_TUNNEL
 
 static const uint32_t GXS_TUNNEL_KEEP_ALIVE_TIMEOUT = 6 ; // send keep alive packet so as to avoid tunnel breaks.
+static const rstime_t RS_GXS_TUNNEL_DH_ANSWER_MAX_DELAY = 8 ; // a DH key received within that delay after ours was sent is the answer to it
 
 static const uint32_t RS_GXS_TUNNEL_DH_STATUS_UNINITIALIZED = 0x0000 ;
 static const uint32_t RS_GXS_TUNNEL_DH_STATUS_HALF_KEY_DONE = 0x0001 ;
@@ -1017,8 +1018,11 @@ void p3GxsTunnelService::handleRecvDHPublicKey(RsGxsTunnelDHPublicKeyItem *item)
         std::cerr << "  (EE) no DH information for that peer. This is an error." << std::endl;
         return ;
     }
-    if(it->second.status == RS_GXS_TUNNEL_DH_STATUS_KEY_AVAILABLE)
+    if(it->second.status == RS_GXS_TUNNEL_DH_STATUS_KEY_AVAILABLE && time(NULL) >= it->second.last_dh_restart + RS_GXS_TUNNEL_DH_ANSWER_MAX_DELAY)
     {
+        // The peer started a new session, it needs a new key. A key that comes sooner answers ours: it is combined with
+        // the key we sent, and nothing more is sent. Answering it with a new key would make the peer do the same, and
+        // both sides would change their key for ever without ever sharing one.
 #ifdef DEBUG_GXS_TUNNEL
         std::cerr << "  DH Session already set for this tunnel. Re-initing a new session!" << std::endl;
 #endif
