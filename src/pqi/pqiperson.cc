@@ -376,6 +376,10 @@ int pqiperson::handleNotifyEvent_locked(NetInterface *ni, int newState,
 			activepqi = pqi;
 			inConnectAttempt = false;
 
+			pqissl *dialed = dynamic_cast<pqissl*>(ni);
+			mDialedLinkUpTS = (type != PQI_CONNECT_UDP && dialed
+			                   && !dialed->actAsServer()) ? time(NULL) : 0;
+
 			// STARTUP THREAD
 			// On a reconnection over the same interface, activepqi's streamer
 			// thread is still running: only start it when it isn't, otherwise
@@ -409,6 +413,7 @@ int pqiperson::handleNotifyEvent_locked(NetInterface *ni, int newState,
 			activepqi->askForStop(); // STOP THREAD.
 			active = false;
 			activepqi = nullptr;
+			mDialedLinkUpTS = 0;
 		}
 #ifdef PERSON_DEBUG
 		else
@@ -426,6 +431,26 @@ int pqiperson::handleNotifyEvent_locked(NetInterface *ni, int newState,
 	default:
 		return -1;
 	}
+}
+
+/* A link we receive replaces the active one, in case the active one is dead.
+ * When both friends dial each other at once, each side would then close the
+ * link it dialed, which is the link the friend received, and both links would
+ * die. So, for PQI_DIAL_RACE_WINDOW after a link we dialed came up, the side
+ * with the lower SSL id refuses the friend's link and keeps its own, while the
+ * side with the higher id takes the friend's link as usual: both keep the link
+ * dialed by the lower id. With a peer that lacks this rule, the race is solved
+ * when we have the lower id and nothing changes when we have the higher one.
+ * The window covers the time between the two links coming up, about one
+ * transit each way; a link received later replaces ours as usual. */
+static const rstime_t PQI_DIAL_RACE_WINDOW = 10;
+
+bool pqiperson::keepsOwnDialedLink()
+{
+	const rstime_t upTS = mDialedLinkUpTS;
+	if (!upTS || time(NULL) - upTS > PQI_DIAL_RACE_WINDOW) return false;
+
+	return rsPeers && rsPeers->getOwnId() < PeerId();
 }
 
 /***************** Not PQInterface Fns ***********************/
@@ -452,6 +477,7 @@ int pqiperson::reset_locked()
 
 	activepqi = NULL;
 	active = false;
+	mDialedLinkUpTS = 0;
 	lastHeartbeatReceived = 0;
 
 	return 1;
@@ -485,6 +511,7 @@ int pqiperson::fullstopthreads()
 	RS_STACK_MUTEX(mPersonMtx);
 	activepqi = NULL;
 	active = false;
+	mDialedLinkUpTS = 0;
 	lastHeartbeatReceived = 0;
 
 	return 1;
