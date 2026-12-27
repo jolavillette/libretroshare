@@ -336,6 +336,7 @@ void pqistreamer::updateRates()
 		{
 			RsStackMutex stack(mStreamerMtx); /**** LOCKED MUTEX ****/
 			mAvgSentCount = 0;
+			locked_tickOutQueue(avgSentpSec);
 		}
 	}
 }
@@ -440,6 +441,7 @@ void pqistreamer::locked_storeInOutputQueue(void *ptr,int,int)
 int	pqistreamer::queue_outpqi_locked(RsItem *pqi,uint32_t& pktsize)
 {
 	pktsize = 0 ;
+	mOutItemKeptWhenCongested = pqi->keptWhenCongested() ;
 #ifdef DEBUG_PQISTREAMER
         std::cerr << "pqistreamer::queue_outpqi() called." << std::endl;
 #endif
