@@ -906,6 +906,41 @@ bool p3Peers::resetOwnExternalAddressList()
 	// to update this addresslist.
 	return mPeerMgr->resetOwnExternalAddressList();
 }
+
+int p3Peers::cleanAddressHistory(const RsPeerId& sslId)
+{
+	return mPeerMgr->cleanAddressHistory(sslId);
+}
+
+int p3Peers::cleanAllAddressHistories()
+{
+	return mPeerMgr->cleanAllAddressHistories();
+}
+
+bool p3Peers::removeAddressFromHistory( const RsPeerId& sslId,
+                                        const std::string& address )
+{
+	/* The entries of RsPeerDetails::ipAddressList are "<address>    <age>
+	 * sec loc|ext": take the first word. */
+	std::string a = address.substr(0, address.find_first_of(" \t"));
+
+	sockaddr_storage addr;
+	sockaddr_storage_clear(addr);
+	if(!sockaddr_storage_fromString(a, addr) ||
+	        !sockaddr_storage_isValidNet(addr)) return false;
+
+	return mPeerMgr->removeAddressFromHistory(sslId, addr);
+}
+
+void p3Peers::getAddressMaxAges(uint32_t& ownDays, uint32_t& friendDays)
+{
+	mPeerMgr->getAddressMaxAges(ownDays, friendDays);
+}
+
+bool p3Peers::setAddressMaxAges(uint32_t ownDays, uint32_t friendDays)
+{
+	return mPeerMgr->setAddressMaxAges(ownDays, friendDays);
+}
 void p3Peers::allowServerIPDetermination(bool b)
 {
 	mNetMgr->setIPServersEnabled(b) ;
