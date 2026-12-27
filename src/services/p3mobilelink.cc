@@ -33,9 +33,12 @@
 #include "grouter/groutertypes.h"
 #include "grouter/p3grouter.h"
 #include "gxstunnel/p3gxstunnel.h"
+#include "pqi/p3cfgmgr.h"
 #include "pqi/p3servicecontrol.h"
 #include "retroshare/rschats.h"
 #include "retroshare/rsidentity.h"
+#include "retroshare/rspeers.h"
+#include "retroshare/rsiface.h"
 #include "rsitems/rsconfigitems.h"
 #include "util/rsdebug.h"
 
@@ -83,6 +86,13 @@ static const rstime_t QUIET_TRAFFIC_LOG_PERIOD = 600;
 /// Seconds a link keeps its long silence allowance after the phone left
 /// the background.
 static const rstime_t BACK_FROM_QUIET_GRACE = 120;
+
+/// A phone dials a home it lost after this many seconds, then doubles the
+/// delay at each failure up to the maximum. The link manager alone tries
+/// every 140 s at best, which leaves a phone with a single home cut off for
+/// minutes after each change of network or restart of the home.
+static const rstime_t HOME_DIAL_FIRST_DELAY = 5;
+static const rstime_t HOME_DIAL_MAX_DELAY = 120;
 
 static rstime_t silenceToleranceFor(uint32_t keepAliveInterval)
 {
@@ -163,6 +173,13 @@ void p3MobileLink::setQuiet(bool quiet)
 		{
 			mStockUntil = 0;
 			mQuietEndedAt = time(nullptr);
+
+			// The user is back: a missing home is dialed at the next tick.
+			for(auto& dial: mHomeDials)
+			{
+				dial.second.mDelay = HOME_DIAL_FIRST_DELAY;
+				dial.second.mNext = 1;
+			}
 		}
 		for(const auto& home: mHomes) homes.push_back(home.first);
 	}
@@ -175,6 +192,14 @@ void p3MobileLink::setQuiet(bool quiet)
 	// keeps a lobby it is not in for a minute only: ask at once, so the list
 	// is there when the user opens it.
 	if(!quiet && mChat) mChat->requestLobbyListNow();
+
+	// The system may end a phone's process in background without notice,
+	// and most of the configuration is saved only at shutdown or once an
+	// hour: a lobby joined meanwhile would be gone at the next start, while
+	// the home goes on keeping its lines. Save now what changed.
+	if(quiet)
+		if(auto manager = dynamic_cast<p3ConfigMgr*>(RsControl::instance()->configManager()))
+			manager->saveConfiguration();
 }
 
 bool p3MobileLink::getQuiet()
@@ -434,6 +459,7 @@ int p3MobileLink::tick()
 	}
 	if(keepAliveDue) sendPings();
 
+	dialMissingHomes();
 	refillKeepAliveStock();
 	releaseDueKeepAlives();
 	updateQuietPeers();
@@ -456,9 +482,56 @@ int p3MobileLink::tick()
 	{
 		sendHello(home);
 		sendState(home);
+
+		// This phone acknowledges the lobby lines its home keeps for it.
+		auto ack = new RsMobileLinkHeldAckItem();
+		ack->PeerId(home);
+		sendItem(ack);
 	}
 
 	return 0;
+}
+
+void p3MobileLink::dialMissingHomes()
+{
+	std::vector<RsPeerId> dial;
+	{
+		std::lock_guard<std::mutex> lock(mMtx);
+		if(!mPhoneMode)
+		{
+			mHomeDials.clear();
+			return;
+		}
+
+		// A phone asleep does not tick: there the next dial happens at its
+		// next wake, whatever the delay says.
+		rstime_t now = time(nullptr);
+		for(const RsPeerId& home: mKnownHomes)
+		{
+			if(mHomes.count(home))
+			{
+				mHomeDials.erase(home);
+				continue;
+			}
+
+			HomeDial& state = mHomeDials[home];
+			if(state.mNext == 0)
+			{
+				state.mDelay = HOME_DIAL_FIRST_DELAY;
+				state.mNext = now + state.mDelay;
+				continue;
+			}
+			if(now < state.mNext) continue;
+
+			dial.push_back(home);
+			state.mDelay = std::min(2 * state.mDelay, HOME_DIAL_MAX_DELAY);
+			state.mNext = now + state.mDelay;
+		}
+	}
+
+	// Outside the lock: the link manager calls this service back.
+	if(rsPeers)
+		for(const RsPeerId& home: dial) rsPeers->connectAttempt(home);
 }
 
 void p3MobileLink::setPlatformHooks( std::function<void(bool)> sleepAllowedChanged,
@@ -691,6 +764,14 @@ bool p3MobileLink::recvItem(RsItem* item)
 		if(auto stock = dynamic_cast<RsMobileLinkKeepAliveStockItem*>(item))
 			handleKeepAliveStock(*stock);
 		break;
+	case RS_PKT_SUBTYPE_MOBILE_LINK_HELD_END:
+		if(auto end = dynamic_cast<RsMobileLinkHeldEndItem*>(item))
+			handleHeldEnd(*end);
+		break;
+	case RS_PKT_SUBTYPE_MOBILE_LINK_HELD_ACK:
+		if(auto ack = dynamic_cast<RsMobileLinkHeldAckItem*>(item))
+			handleHeldAck(*ack);
+		break;
 	default:
 		break;
 	}
@@ -722,6 +803,7 @@ void p3MobileLink::handleHello(const RsMobileLinkHelloItem& item)
 			phone.mLobbyIds = item.mLobbyIds;
 			phone.mGRouterHashes = grouterHashes;
 			phone.mLastHello = time(nullptr);
+			phone.mAcksHeld = false;	// said again after each HELLO
 		}
 	}
 
@@ -772,6 +854,52 @@ void p3MobileLink::handleState(const RsMobileLinkStateItem& item)
 
 	// Back to active, the phone sends its keep-alives itself again.
 	if(!item.mQuiet) it->second.mKeepAliveStock.clear();
+}
+
+bool p3MobileLink::acknowledgesHeld(const RsPeerId& phone)
+{
+	std::lock_guard<std::mutex> lock(mMtx);
+
+	auto it = mPhones.find(phone);
+	return it != mPhones.end() && it->second.mAcksHeld;
+}
+
+void p3MobileLink::sendHeldEnd(const RsPeerId& phone, uint32_t batch)
+{
+	auto end = new RsMobileLinkHeldEndItem();
+	end->PeerId(phone);
+	end->mBatch = batch;
+	sendItem(end);
+}
+
+void p3MobileLink::handleHeldEnd(const RsMobileLinkHeldEndItem& item)
+{
+	// The item travels behind the lines of its batch, at their priority:
+	// they are all here.
+	{
+		std::lock_guard<std::mutex> lock(mMtx);
+		if(!mPhoneMode || !mHomes.count(item.PeerId())) return;
+	}
+
+	auto ack = new RsMobileLinkHeldAckItem();
+	ack->PeerId(item.PeerId());
+	ack->mBatch = item.mBatch;
+	sendItem(ack);
+}
+
+void p3MobileLink::handleHeldAck(const RsMobileLinkHeldAckItem& item)
+{
+	if(item.mBatch == 0)
+	{
+		std::lock_guard<std::mutex> lock(mMtx);
+
+		auto it = mPhones.find(item.PeerId());
+		if(it != mPhones.end()) it->second.mAcksHeld = true;
+		return;
+	}
+
+	// Outside the lock: the chat service calls this service back.
+	if(mChat) mChat->heldLinesAcknowledged(item.PeerId(), item.mBatch);
 }
 
 void p3MobileLink::handlePing(const RsMobileLinkPingItem& item)
