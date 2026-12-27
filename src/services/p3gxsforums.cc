@@ -235,6 +235,7 @@ void p3GxsForums::notifyChanges(std::vector<RsGxsNotify*>& changes)
 					auto ev = std::make_shared<RsGxsForumEvent>();
 					ev->mForumMsgId = msgChange->mMsgId;
 					ev->mForumGroupId = msgChange->mGroupId;
+					ev->mPublishedByUs = (msgChange->getType() == RsGxsNotify::TYPE_PUBLISHED);
 					ev->mForumEventCode = RsForumEventCode::NEW_MESSAGE;
 					rsEvents->postEvent(ev);
 					break;
