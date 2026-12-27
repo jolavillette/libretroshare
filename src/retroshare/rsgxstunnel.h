@@ -61,6 +61,11 @@ public:
         // Gives feedback about type of data that is allowed in. For security reasons, this always needs to be re-derived (Clients can return true on default)
         
         virtual bool acceptDataFromPeer(const RsGxsId& gxs_id,const RsGxsTunnelId& tunnel_id,bool am_I_client_side) = 0 ;
+
+        // The distant end acknowledged a data item this service gave to sendData(): it reached the distant node. data
+        // and data_size are the bytes given to sendData(), valid during the call only. Nothing to do by default.
+
+        virtual void notifyDataDelivered(const RsGxsTunnelId& /*tunnel_id*/,const uint8_t * /*data*/,uint32_t /*data_size*/) {}
     };
     
     class GxsTunnelInfo
