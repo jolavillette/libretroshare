@@ -82,13 +82,20 @@ bool DistantRoomState::canSeeMembers(RsDistantRoomRole role) const
 bool DistantRoomState::mayPost(const RsGxsId& id) const
 {
 	Role r = roleOf(id);
-	return r != Role::NONE && r >= mPolicy.mPostRole;
+	return !mClosed && r != Role::NONE && r >= mPolicy.mPostRole;
 }
 
 int DistantRoomState::eventIndex(const Sha1CheckSum& h) const
 {
 	auto it = mEventIndex.find(h);
 	return it == mEventIndex.end() ? -1 : it->second;
+}
+
+std::vector<RsGxsId> DistantRoomState::invitees() const
+{
+	std::vector<RsGxsId> out;
+	for(const auto& i : mInvites) out.push_back(i.first);
+	return out;
 }
 
 int DistantRoomState::removedAt(const RsGxsId& id) const
@@ -101,6 +108,7 @@ DistantRoomState::Verdict DistantRoomState::checkRights(const RsDistantRoomEvent
 {
 	const Role author = roleOf(ev.mAuthor);
 	const Role target = roleOf(ev.mTarget);
+	if(mClosed) return Verdict::NOT_ALLOWED;
 
 	switch(ev.mKind)
 	{
@@ -140,6 +148,9 @@ DistantRoomState::Verdict DistantRoomState::checkRights(const RsDistantRoomEvent
 
 	case Kind::SETTINGS:
 		return author >= Role::ADMIN ? Verdict::OK : Verdict::NOT_ALLOWED;
+
+	case Kind::CLOSE:
+		return author == Role::OWNER ? Verdict::OK : Verdict::NOT_ALLOWED;
 	}
 	return Verdict::MALFORMED;
 }
@@ -232,7 +243,18 @@ DistantRoomState::Verdict DistantRoomState::applyEvent(
 			mRemovedAt[ev.mTarget] = static_cast<int>(mLog.size());	// the index this event takes
 			break;
 		case Kind::SETTINGS:
+		{
+			// The routing is the one the room was created with.
+			const RsDistantRoomRouting routing = mPolicy.mRouting;
+			const uint8_t chords = mPolicy.mMeshChords;
 			mPolicy = ev.mPolicy;
+			mPolicy.mRouting = routing;
+			mPolicy.mMeshChords = chords;
+			break;
+		}
+		case Kind::CLOSE:
+			mClosed = true;
+			mClosedAt = ev.mSendTime;
 			break;
 		case Kind::CREATE:
 			break;
@@ -250,8 +272,34 @@ DistantRoomState::Verdict DistantRoomState::applyEvent(
 	blob.mTime = nowMs;
 	mEventIndex[hash] = static_cast<int>(mLog.size());
 	mLog.push_back(blob);
+	mPrevOf.push_back(ev.mPrev);
 	mLastHash = hash;
+	for(const Sha1CheckSum& p : ev.mPrev) mHeads.erase(p);
+	mHeads.insert(hash);
 	return Verdict::OK;
+}
+
+std::vector<size_t> DistantRoomState::eventsAfter(const std::vector<Sha1CheckSum>& heads) const
+{
+	// Mark the given heads and everything before them; the log order puts an
+	// event after the ones it follows, so one pass from the end is enough.
+	std::vector<bool> held(mLog.size(), false);
+	for(const Sha1CheckSum& h : heads)
+	{
+		int i = eventIndex(h);
+		if(i >= 0) held[static_cast<size_t>(i)] = true;
+	}
+	for(size_t i = mLog.size(); i-- > 0; )
+		if(held[i])
+			for(const Sha1CheckSum& p : mPrevOf[i])
+			{
+				int k = eventIndex(p);
+				if(k >= 0) held[static_cast<size_t>(k)] = true;
+			}
+
+	std::vector<size_t> after;
+	for(size_t i = 0; i < mLog.size(); ++i) if(!held[i]) after.push_back(i);
+	return after;
 }
 
 DistantRoomState::Verdict DistantRoomState::checkMessage(const RsDistantRoomMsgItem& msg, bool checkPostRight) const
@@ -290,6 +338,19 @@ void DistantRoomState::forgetUpTo(const RsGxsId& author, uint64_t counter)
 	auto s = mSeen.find(author);
 	if(s == mSeen.end()) return;
 	s->second.erase(s->second.begin(), s->second.upper_bound(floor));
+}
+
+std::map<RsGxsId, uint64_t> DistantRoomState::recentSeen(const std::map<RsGxsId, uint64_t>& hw) const
+{
+	std::map<RsGxsId, uint64_t> bits;
+	for(const auto& h : hw)
+	{
+		uint64_t b = 0;
+		for(uint64_t k = 0; k < 64 && k < h.second; ++k)
+			if(seen(h.first, h.second - k)) b |= uint64_t(1) << k;
+		bits[h.first] = b;
+	}
+	return bits;
 }
 
 std::map<RsGxsId, uint64_t> DistantRoomState::highWater() const
