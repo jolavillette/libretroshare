@@ -25,6 +25,10 @@
 #include <chat/rschatitems.h>
 #include <retroshare/rschats.h>
 #include <retroshare/rsgxstunnel.h>
+#include <util/rstime.h>
+
+#include <map>
+#include <set>
 
 class RsGixs ;
 
@@ -80,6 +84,17 @@ public:
     bool handleRecvItem(RsChatItem *) ;
     void handleRecvChatStatusItem(RsChatStatusItem *cs) ;
 
+    // Receipts (RsChatReceiptItem). Delivered comes from the tunnel acknowledgement of every slice of a message, read
+    // from the peer's READ item, which it sends only when its user allows it.
+
+    void handleRecvChatReceiptItem(RsChatReceiptItem *item) ;
+    void sendDistantChatReadReceipts(const DistantChatPeerId& dcpid,const std::vector<RsChatMsgRef>& msgs) ;
+    bool getDistantChatReadReceipts() ;
+    void setDistantChatReadReceipts(bool enabled) ;
+
+    /// The id part of the RsChatMsgRef of a distant chat message, the same at both ends.
+    static uint64_t makeMessageReceiptId(uint32_t send_time,const std::string& message) ;
+
 private:
     struct DistantChatContact
     {
@@ -120,6 +135,32 @@ private:
     // Utility functions.
     
     void markDistantChatAsClosed(const DistantChatPeerId& dcpid) ;
+
+    // Receipts
+
+    virtual void notifyDataDelivered(const RsGxsTunnelId& tunnel_id,const uint8_t *data,uint32_t data_size) override;
+    void expectDelivery(const DistantChatPeerId& dcpid,const RsChatMsgRef& ref,const uint8_t *data,uint32_t data_size) ;
+    void sendReceiptItem(const DistantChatPeerId& dcpid,uint8_t kind,uint32_t flags,const std::vector<RsChatMsgRef>& msgs) ;
+
+    struct ReceiptPeer
+    {
+        bool knows_receipts = false ;	// the peer sent a HELLO
+        bool sends_read = false ;		// and said it sends read receipts
+        std::set<RsChatMsgRef> read_sent ;	// read receipts already sent to it
+    };
+    std::map<DistantChatPeerId,ReceiptPeer> mReceiptPeers ;
+
+    struct PendingSlice
+    {
+        DistantChatPeerId dcpid ;
+        RsChatMsgRef ref ;
+        rstime_t sent ;
+    };
+    std::multimap<Sha1CheckSum,PendingSlice> mPendingSlices ;	// SHA1 of the bytes given to the tunnel -> their message
+    std::map<std::pair<DistantChatPeerId,RsChatMsgRef>,uint32_t> mPendingSliceCounts ;	// slices not acknowledged yet
+    rstime_t mLastPendingSlicesCleanup = 0 ;
+
+    bool mSendReadReceipts = false ;
 
     RsGxsTunnelService *mGxsTunnels ;
     RsMutex mDistantChatMtx ;
