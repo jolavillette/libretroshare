@@ -2512,6 +2512,28 @@ bool RsInit::startAutoTor()
     return true;
 }
 
+/*static*/ void RsLoginHelper::setOwnTorAddresses()
+{
+	std::string service_id, onion_address, service_target_address, proxy_server_address;
+	uint16_t service_port = 0, service_target_port = 0, proxy_server_port = 0;
+
+	if(!RsTor::getHiddenServiceInfo(service_id,onion_address,service_port,service_target_address,service_target_port)
+	        || onion_address.empty())
+	{
+		RsErr() << "Tor node: the hidden service is not ready, own onion address not set.";
+		return;
+	}
+	RsTor::getProxyServerInfo(proxy_server_address,proxy_server_port);
+
+	RsInfo() << "Tor node: onion address " << onion_address << ":" << service_port
+	         << ", target " << service_target_address << ":" << service_target_port
+	         << ", Tor proxy " << proxy_server_address << ":" << proxy_server_port;
+
+	rsPeers->setLocalAddress(rsPeers->getOwnId(), service_target_address, service_target_port);
+	rsPeers->setHiddenNode(rsPeers->getOwnId(), onion_address, service_port);
+	rsPeers->setProxyServer(RS_HIDDEN_TYPE_TOR, proxy_server_address, proxy_server_port);
+}
+
 RsInit::LoadCertificateStatus RsLoginHelper::attemptLogin(const RsPeerId& account, const std::string& password)
 {
 	if(isLoggedIn()) return RsInit::ERR_ALREADY_RUNNING;
@@ -2542,7 +2564,16 @@ RsInit::LoadCertificateStatus RsLoginHelper::attemptLogin(const RsPeerId& accoun
                 return RsInit::ERR_CANNOT_CONFIGURE_TOR;
 
         if(ret == RsInit::OK && RsControl::instance()->StartupRetroShare() == 1)
+        {
+            // The GUI and the terminal login of retroshare-service do this themselves after their own
+            // login. A login through this call (JSON API: web UI, phone app) left an automatic Tor node
+            // without its onion address and with the default Tor proxy: its invites carried no address
+            // and it could not dial its hidden friends.
+            if(is_auto_tor)
+                setOwnTorAddresses();
+
             return RsInit::OK;
+        }
 
         return ret;
     }
