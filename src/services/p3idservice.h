@@ -503,6 +503,7 @@ private:
 
 	std::map<RsPgpId, RsPgpFingerprint> mPgpFingerprintMap;
     std::map<RsGxsGroupId,RsGxsIdGroup> mGroupsToProcess;
+	std::set<RsGxsId> mIdsVerifiedToNotify;	// profile signature just verified: an event once the result is written
 
 	/************************************************************************
  * recogn processing.
