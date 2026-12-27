@@ -1917,6 +1917,7 @@ bool p3GxsTunnelService::requestSecuredTunnel(const RsGxsId& to_gxs_id, const Rs
     // The tunnel may already be up, for another service. Its status does not change then, so this service would never
     // be told that it can talk. It is told from tick(): the caller may hold its own mutex, and does not know the tunnel
     // id yet.
+    TurtleFileHash hash_to_dig ;
     {
         RS_STACK_MUTEX(mGxsTunnelMtx); /********** STACK LOCKED MTX ******/
 
@@ -1929,7 +1930,24 @@ bool p3GxsTunnelService::requestSecuredTunnel(const RsGxsId& to_gxs_id, const Rs
             locked_addService(it->second,service_id) ;
             locked_queueStatusNotification(existing_id,service_id,RS_GXS_TUNNEL_STATUS_CAN_TALK) ;
         }
+
+        // Without a hash, turtle is not digging for this contact: the peer dug the tunnel, or the contact was made by a
+        // late tunnel of a request that was closed since. This side now wants the tunnel, so it digs: otherwise nobody
+        // does once the peer is gone or restarted, and the tunnel stays down.
+
+        if(it != _gxs_tunnel_contacts.end() && it->second.hash.isNull()
+                && it->second.status != RS_GXS_TUNNEL_STATUS_REMOTELY_CLOSED)
+        {
+            hash_to_dig = randomHashFromDestinationGxsId(to_gxs_id) ;
+
+            it->second.hash = hash_to_dig ;
+            it->second.direction = RsTurtleGenericTunnelItem::DIRECTION_SERVER ;
+            locked_addService(it->second,service_id) ;
+        }
     }
+
+    if(!hash_to_dig.isNull())
+        mTurtle->monitorTunnels(hash_to_dig,this,false) ;
 
     startClientGxsTunnelConnection(to_gxs_id,own_gxs_id,service_id,tunnel_id) ;
 
