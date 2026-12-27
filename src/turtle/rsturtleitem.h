@@ -150,6 +150,10 @@ class RsTurtleRegExpSearchRequestItem: public RsTurtleFileSearchRequestItem
 		std::string GetKeywords()
 		{
 			RsRegularExpression::Expression *ex = RsRegularExpression::LinearizedExpression::toExpr(expr);
+
+			if(!ex)
+				return std::string();
+
 			std::string exs = ex->toStdString();
 			delete ex;
 			return exs;
