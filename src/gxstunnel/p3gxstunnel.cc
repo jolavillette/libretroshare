@@ -1214,7 +1214,10 @@ void p3GxsTunnelService::handleRecvDHPublicKey(RsGxsTunnelDHPublicKeyItem *item)
     int size = DH_size(it->second.dh) ;
     RsTemporaryMemory key_buff(size) ;
 
-    if(size != DH_compute_key(key_buff,item->public_key,it->second.dh))
+    // The padded version always gives DH_size() bytes. DH_compute_key() strips the leading zero bytes of the secret, so
+    // about one handshake in 180 gives a shorter one, which would be taken for a failure on both sides.
+
+    if(size != DH_compute_key_padded(key_buff,item->public_key,it->second.dh))
     {
         std::cerr << "  (EE) DH computation failed. Probably a bug. Error code=" << ERR_get_error() << std::endl;
         return ;
