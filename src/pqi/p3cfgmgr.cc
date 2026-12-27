@@ -33,10 +33,77 @@
 
 #include "rsitems/rsconfigitems.h"
 
+#include <algorithm>
+#include <atomic>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <system_error>
+#include <thread>
+#include <vector>
+
 /*
 #define CONFIG_DEBUG 1
 */
 #define BACKEDUP_SAVE
+
+/* Each config file is sealed with the node key: one RSA decryption per file,
+ * around 10 ms on a phone. p3ConfigMgr::loadConfiguration() reads and decrypts
+ * all the files in parallel first, and p3Config::loadAttempt() takes its file
+ * from here instead of reading it again. */
+static std::mutex sDecryptedFilesMtx;
+static std::map<std::string, std::unique_ptr<BinEncryptedFileInterface>>
+        sDecryptedFiles;
+
+static void decryptFilesAhead(const std::vector<std::string>& files)
+{
+	std::vector<std::unique_ptr<BinEncryptedFileInterface>> bios(files.size());
+	std::atomic<size_t> next(0);
+
+	auto worker = [&]()
+	{
+		for(size_t i = next++; i < files.size(); i = next++)
+		{
+			std::unique_ptr<BinEncryptedFileInterface> bio(
+			            new BinEncryptedFileInterface(
+			                files[i].c_str(),
+			                BIN_FLAGS_HASH_DATA | BIN_FLAGS_READABLE ));
+			if(bio->decryptAll())
+				bios[i] = std::move(bio);
+		}
+	};
+
+	const size_t nThreads = std::min<size_t>(
+	            std::max(1u, std::thread::hardware_concurrency()),
+	            files.size() );
+	std::vector<std::thread> threads;
+	for(size_t t = 1; t < nThreads; ++t)
+	{
+		try { threads.emplace_back(worker); }
+		catch(const std::system_error&) { break; } // this thread does the rest
+	}
+	worker();
+	for(std::thread& t : threads)
+		t.join();
+
+	std::lock_guard<std::mutex> lock(sDecryptedFilesMtx);
+	for(size_t i = 0; i < files.size(); ++i)
+		if(bios[i])
+			sDecryptedFiles[files[i]] = std::move(bios[i]);
+}
+
+static BinEncryptedFileInterface* takeDecryptedFile(const std::string& fname)
+{
+	std::lock_guard<std::mutex> lock(sDecryptedFilesMtx);
+	auto it = sDecryptedFiles.find(fname);
+	if(it == sDecryptedFiles.end())
+		return nullptr;
+
+	BinEncryptedFileInterface* bio = it->second.release();
+	sDecryptedFiles.erase(it);
+	return bio;
+}
+
 
 
 p3ConfigMgr::p3ConfigMgr(std::string dir)
@@ -92,9 +159,16 @@ void p3ConfigMgr::saveConfig(CheckPriority t)
 
 void p3ConfigMgr::loadConfiguration()
 {
+	std::vector<std::string> files;
+	for(pqiConfig* conf : mConfigs)
+		files.push_back(conf->Filename());
+	decryptFilesAhead(files);
+
 	loadConfig();
 
-	return;
+	/* the files that no p3Config took */
+	std::lock_guard<std::mutex> lock(sDecryptedFilesMtx);
+	sDecryptedFiles.clear();
 }
 
 void p3ConfigMgr::loadConfig()
@@ -260,7 +334,9 @@ bool p3Config::loadAttempt(const std::string& cfgFname,const std::string& signFn
 	uint32_t bioflags = BIN_FLAGS_HASH_DATA | BIN_FLAGS_READABLE;
 	uint32_t stream_flags = BIN_FLAGS_READABLE;
 
-	BinEncryptedFileInterface *bio = new BinEncryptedFileInterface(cfgFname.c_str(), bioflags);
+	BinEncryptedFileInterface *bio = takeDecryptedFile(cfgFname);
+	if(!bio)
+		bio = new BinEncryptedFileInterface(cfgFname.c_str(), bioflags);
 	pqiSSLstore stream(setupSerialiser(), RsPeerId(), bio, stream_flags);
 
 	if(!stream.getEncryptedItems(load))
