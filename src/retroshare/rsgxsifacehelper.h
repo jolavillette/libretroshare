@@ -261,6 +261,18 @@ public:
 	{ mGxs.setSyncPeriod(groupId, syncAge); }
 
 	/*!
+	 * @brief Get the friend nodes that supply the given group: those that told
+	 *	this node they have it (subscribed to it). The count is the group's
+	 *	popularity (mPop of its metadata).
+	 * @jsonapi{development}
+	 * @param[in] groupId Id of the group
+	 * @param[out] suppliers their node (location) ids
+	 * @return false when the group is not known to the network service
+	 */
+	bool getGroupSuppliers(const RsGxsGroupId& groupId, std::set<RsPeerId>& suppliers)
+	{ return mGxs.getGroupSuppliers(groupId, suppliers); }
+
+	/*!
 	 * This determines the reputation threshold messages need to surpass in order
 	 * for it to be accepted by local user from remote source
 	 * NOTE: threshold only enforced if service require author signature
