@@ -24,6 +24,10 @@
 
 #include "util/rsdir.h"
 #include "util/rsprint.h"
+#ifdef __APPLE__
+#	include <sys/stat.h>
+#	include "util/rsstring.h"
+#endif
 #include "util/rstime.h"
 #include "rsserver/p3face.h"
 #include "pqi/authssl.h"
@@ -390,6 +394,11 @@ bool HashStorage::requestHash(const std::string& full_path,uint64_t size,rstime_
     rstime_t now = time(NULL) ;
     std::map<std::string,HashStorageInfo>::iterator it = mFiles.find(real_path) ;
 
+#ifdef __APPLE__
+    if(it == mFiles.end())
+        it = locked_findOtherNormalization(real_path) ;
+#endif
+
     // On windows we compare the time up to +/- 3600 seconds. This avoids re-hashing files in case of daylight saving change.
     //
     // See:
@@ -563,8 +572,57 @@ bool HashStorage::locked_load()
 #ifdef HASHSTORAGE_DEBUG
     std::cerr << n << " entries loaded." << std::endl ;
 #endif
+
+#ifdef __APPLE__
+    for(std::map<std::string,HashStorageInfo>::const_iterator it(mFiles.begin());it!=mFiles.end();++it)
+    {
+        std::string nfc ;
+
+        if(librs::util::ConvertUtf8ToNfc(it->first,nfc) && nfc != it->first && mFiles.find(nfc) == mFiles.end())
+            mNfcPaths[nfc] = it->first ;
+    }
+#endif
     return true ;
 }
+
+#ifdef __APPLE__
+std::map<std::string,HashStorage::HashStorageInfo>::iterator HashStorage::locked_findOtherNormalization(const std::string& path)
+{
+    std::string nfc ;
+
+    if(mNfcPaths.empty() || !librs::util::ConvertUtf8ToNfc(path,nfc))
+        return mFiles.end() ;
+
+    std::map<std::string,std::string>::iterator nit = mNfcPaths.find(nfc) ;
+
+    if(nit == mNfcPaths.end())
+        return mFiles.end() ;
+
+    const std::string old_path = nit->second ;
+    mNfcPaths.erase(nit) ;
+
+    std::map<std::string,HashStorageInfo>::iterator old = mFiles.find(old_path) ;
+
+    // Both paths must reach the same file: not two files whose names differ only by their normalization.
+
+    struct stat old_st, new_st ;
+
+    if( old == mFiles.end()
+            || stat(old_path.c_str(),&old_st) != 0
+            || stat(path.c_str(),&new_st) != 0
+            || old_st.st_dev != new_st.st_dev
+            || old_st.st_ino != new_st.st_ino )
+        return mFiles.end() ;
+
+    HashStorageInfo info = old->second ;
+    info.filename = path ;
+
+    mFiles.erase(old) ;
+    mChanged = true ;
+
+    return mFiles.insert(std::make_pair(path,info)).first ;
+}
+#endif
 
 void HashStorage::locked_save()
 {
