@@ -388,6 +388,12 @@ bool p3MobileLink::getServePhones()
 	return mServePhones;
 }
 
+void p3MobileLink::getKnownPhones(std::set<RsPeerId>& phones)
+{
+	std::lock_guard<std::mutex> lock(mMtx);
+	phones = mKnownPhones;
+}
+
 void p3MobileLink::getPhones(std::vector<RsMobileLinkPhoneInfo>& phones)
 {
 	phones.clear();
@@ -1028,9 +1034,10 @@ void p3MobileLink::handleHello(const RsMobileLinkHelloItem& item)
 		grouterHashes.insert(
 		            p3GRouter::makeTunnelHash(id, GROUTER_CLIENT_ID_MESSAGES) );
 
-	bool serving;
+	bool serving, knownPhonesChanged;
 	{
 		std::lock_guard<std::mutex> lock(mMtx);
+		knownPhonesChanged = mKnownPhones.insert(peer).second;
 		serving = mServePhones;
 		if(serving)
 		{
@@ -1046,6 +1053,8 @@ void p3MobileLink::handleHello(const RsMobileLinkHelloItem& item)
 			phone.mLobbyLinesQuiet = false;	// idem
 		}
 	}
+
+	if(knownPhonesChanged) IndicateConfigChanged();
 
 	if(serving)
 		RsInfo() << "MobileLink: friend " << peer << " is a phone with "
@@ -1144,6 +1153,15 @@ void p3MobileLink::handleGxsPush(const RsMobileLinkGxsPushItem& item)
 
 void p3MobileLink::handleState(const RsMobileLinkStateItem& item)
 {
+	bool knownPhonesChanged;
+	{
+		std::lock_guard<std::mutex> lock(mMtx);
+		knownPhonesChanged = item.mPhone ?
+		            mKnownPhones.insert(item.PeerId()).second :
+		            mKnownPhones.erase(item.PeerId()) > 0;
+	}
+	if(knownPhonesChanged) IndicateConfigChanged();
+
 	std::lock_guard<std::mutex> lock(mMtx);
 
 	if(!item.mPhone)
@@ -1394,6 +1412,7 @@ void p3MobileLink::statusChangeLocked(const std::list<pqiServicePeer>& plist)
 		{
 			mPhones.erase(peer.id);
 			mKnownHomes.erase(peer.id);
+			mKnownPhones.erase(peer.id);
 		}
 	}
 }
@@ -1436,6 +1455,13 @@ bool p3MobileLink::saveList(bool& cleanup, std::list<RsItem*>& lst)
 			kv.value = home.toStdString();
 			set->tlvkvs.pairs.push_back(kv);
 		}
+
+		for(const RsPeerId& phone: mKnownPhones)
+		{
+			kv.key = "PHONE";
+			kv.value = phone.toStdString();
+			set->tlvkvs.pairs.push_back(kv);
+		}
 	}
 	lst.push_back(set);
 
@@ -1466,6 +1492,11 @@ bool p3MobileLink::loadList(std::list<RsItem*>& load)
 				{
 					RsPeerId home(kv.value);
 					if(!home.isNull()) mKnownHomes.insert(home);
+				}
+				else if(kv.key == "PHONE")
+				{
+					RsPeerId phone(kv.value);
+					if(!phone.isNull()) mKnownPhones.insert(phone);
 				}
 			}
 		}
