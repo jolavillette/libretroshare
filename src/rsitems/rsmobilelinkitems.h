@@ -47,6 +47,7 @@ const uint8_t RS_PKT_SUBTYPE_MOBILE_LINK_HELD_ACK = 0x08;
 const uint8_t RS_PKT_SUBTYPE_MOBILE_LINK_FILES = 0x09;
 const uint8_t RS_PKT_SUBTYPE_MOBILE_LINK_GXS_PUSH = 0x0A;
 const uint8_t RS_PKT_SUBTYPE_MOBILE_LINK_GXS_PUSH_QUIET = 0x0B;
+const uint8_t RS_PKT_SUBTYPE_MOBILE_LINK_LOBBY_LINES_QUIET = 0x0C;
 
 class RsMobileLinkItem: public RsItem
 {
@@ -257,6 +258,24 @@ class RsMobileLinkGxsPushQuietItem: public RsMobileLinkItem
 public:
 	RsMobileLinkGxsPushQuietItem():
 	    RsMobileLinkItem(RS_PKT_SUBTYPE_MOBILE_LINK_GXS_PUSH_QUIET) {}
+
+	void serial_process( RsGenericSerializer::SerializeJob j,
+	                     RsGenericSerializer::SerializeContext& ctx ) override
+	{ RS_SERIAL_PROCESS(mOn); }
+
+	bool mOn = false;
+};
+
+/// Phone to home, sent with each STATE and when the setting changes: whether
+/// every line of the phone's lobbies goes to it at once while it is in
+/// background, instead of only the lines that wake it up (the first after a
+/// silence, those that mention it). A home that does not know this item
+/// drops it and goes on keeping the other lines.
+class RsMobileLinkLobbyLinesQuietItem: public RsMobileLinkItem
+{
+public:
+	RsMobileLinkLobbyLinesQuietItem():
+	    RsMobileLinkItem(RS_PKT_SUBTYPE_MOBILE_LINK_LOBBY_LINES_QUIET) {}
 
 	void serial_process( RsGenericSerializer::SerializeJob j,
 	                     RsGenericSerializer::SerializeContext& ctx ) override
