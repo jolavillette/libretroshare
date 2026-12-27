@@ -33,24 +33,116 @@
 
 #include "fsclient.h"
 #include "pqi/authgpg.h"
+#include "pqi/authssl.h"
 #include "pqi/pqifdbin.h"
 #include "pqi/pqiproxy.h"
-#include "rsserver/rsloginhandler.h"
+#include "pqi/pqinetwork.h"
+
+#include <chrono>
+#include <memory>
 
 #define DEBUG_FSCLIENT
+
+// A Tor circuit to a hidden service usually takes a few seconds, sometimes more than 30 s; past this, give up.
+static const uint32_t FS_PROXY_CONNECT_TIMEOUT_MS = 60000;
+static const uint32_t FS_RESPONSE_TIMEOUT_MS      = 15000;
+
+namespace {
+
+// Closes the socket when it goes out of scope, on every path.
+struct SocketCloser
+{
+    explicit SocketCloser(int fd) : mFd(fd) {}
+    ~SocketCloser() { if(mFd >= 0) unix_close(mFd); }
+    int release() { int fd = mFd; mFd = -1; return fd; }
+
+    int mFd;
+};
+
+// Connects to the Tor SOCKS proxy and asks it for a connection to the onion address. Returns the
+// socket, non blocking, or -1. Gives up after timeout_ms: the proxy may never answer.
+int connectThroughProxy(const std::string& onion_address, uint16_t port,
+                        const std::string& proxy_address, uint16_t proxy_port, uint32_t timeout_ms,
+                        const std::function<bool()>& should_stop = nullptr)
+{
+    int fd = unix_socket(PF_INET, SOCK_STREAM, 0);
+
+    if(fd < 0)
+    {
+        RsErr() << "FriendServer client: cannot create a socket.";
+        return -1;
+    }
+    SocketCloser closer(fd);
+
+    int flags = 1;
+    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, (char*)&flags, sizeof(flags));
+
+    struct sockaddr_in proxy_addr;
+    memset(&proxy_addr, 0, sizeof(proxy_addr));
+    proxy_addr.sin_family = AF_INET;
+    proxy_addr.sin_port = htons(proxy_port);
+    proxy_addr.sin_addr.s_addr = inet_addr(proxy_address.c_str());
+
+    if(connect(fd, (struct sockaddr *)&proxy_addr, sizeof(proxy_addr)) < 0)
+    {
+        RsErr() << "FriendServer client: cannot connect to the Tor proxy at " << proxy_address << ":" << proxy_port;
+        return -1;
+    }
+
+    // The SOCKS negotiation returns 0 while it waits for the proxy, which needs a non blocking socket.
+    unix_fcntl_nonblock(fd);
+
+    pqiproxyconnection proxy;
+    proxy.setRemoteAddress(onion_address);
+    proxy.setRemotePort(port);
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+
+    for(;;)
+    {
+        int ret = proxy.proxy_negociate_connection(fd);
+
+        if(ret == 1)
+            return closer.release();
+
+        if(ret < 0)
+        {
+            RsErr() << "FriendServer client: the Tor proxy could not reach " << onion_address << ":" << port;
+            return -1;
+        }
+        if(std::chrono::steady_clock::now() >= deadline)
+        {
+            RsErr() << "FriendServer client: no connection to " << onion_address << ":" << port << " after " << timeout_ms << " ms.";
+            return -1;
+        }
+        if(should_stop && should_stop())
+            return -1;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+}
+
+} // namespace
+
+FsClient::~FsClient()
+{
+    for(RsItem *item: mIncomingItems)
+        delete item;
+}
+
 
 bool FsClient::requestFriends(const std::string& address, uint16_t port,
                               const std::string& proxy_address, uint16_t proxy_port,
                               uint32_t reqs,
-                              const std::string& pgp_passphrase,
                               const std::map<RsPeerId,RsFriendServer::PeerFriendshipLevel>& already_received_peers,
                               std::map<RsPeerId,std::pair<std::string, RsFriendServer::PeerFriendshipLevel> >& friend_certificates,
                               FsClientErrorCode& error_code)
 {
-    // Send our own certificate to publish and expects response from the server, decrypts it and returns friend list
+    // Send our own certificate to publish and expects response from the server, decrypts it and returns friend list.
+    // The request carries our TLS certificate: the answer comes encrypted to its key, which the node has unlocked
+    // while it runs. No PGP decryption, so no profile passphrase, and never a passphrase prompt from this thread.
 
     error_code = FsClientErrorCode::FS_CLIENT_NO_ERROR;
-    RsFriendServerClientPublishItem *pitem = new RsFriendServerClientPublishItem();
+    RsFriendServerClientPublishTlsItem *pitem = new RsFriendServerClientPublishTlsItem();
 
     pitem->n_requested_friends = reqs;
     pitem->already_received_peers = already_received_peers;
@@ -67,70 +159,70 @@ bool FsClient::requestFriends(const std::string& address, uint16_t port,
 
     pitem->pgp_public_key_b64 = pgp_base64_string;
     pitem->short_invite = short_invite;
+    pitem->ssl_certificate = AuthSSL::instance().SaveOwnCertificateToString();
+
+    if(pitem->ssl_certificate.empty())
+    {
+        RsErr() << "Cannot read own TLS certificate.";
+        delete pitem;
+        error_code = FsClientErrorCode::UNKNOWN_ERROR;
+        return false;
+    }
 
     std::list<RsItem*> response;
 
-    if(!sendItem(address,port,proxy_address,proxy_port,pitem,response))
-    {
-        error_code = FsClientErrorCode::NO_CONNECTION;
+    if(!sendItem(address,port,proxy_address,proxy_port,pitem,response,error_code))
         return false;
-    }
 
     // now decode the response
 
     friend_certificates.clear();
 
-    for(auto item:response)
+    for(RsItem *raw_item:response)
     {
-        auto *encrypted_response_item = dynamic_cast<RsFriendServerEncryptedServerResponseItem*>(item);
+        std::unique_ptr<RsItem> item(raw_item);
+        auto *encrypted_response_item = dynamic_cast<RsFriendServerEncryptedServerResponseItem*>(item.get());
 
         if(!encrypted_response_item)
         {
             RsErr() << "Received a response from the server that is not encrypted. Dropping that data." ;
-            delete item;
             continue;
         }
 
-        uint32_t decrypted_data_size = encrypted_response_item->bin_len;
-        RsTemporaryMemory decrypted_data(decrypted_data_size);
+        void *decrypted_raw = nullptr;
+        int decrypted_len = 0;
 
-        RsLoginHandler::cachePgpPassphrase(pgp_passphrase) ;
+        bool decrypted = AuthSSL::instance().decrypt(decrypted_raw,decrypted_len,encrypted_response_item->bin_data,encrypted_response_item->bin_len);
 
-        bool decrypted = AuthPGP::decryptDataBin(encrypted_response_item->bin_data,encrypted_response_item->bin_len,  decrypted_data,&decrypted_data_size);
-
-        RsLoginHandler::clearPgpPassphrase();
+        std::unique_ptr<void,void(*)(void*)> decrypted_data(decrypted_raw,free);
+        uint32_t decrypted_data_size = decrypted && decrypted_len > 0 ? decrypted_len : 0;
 
         if(!decrypted)
         {
             RsErr() << "Cannot decrypt incoming server response item. This is rather unexpected. Droping the data.";
-            delete item;
             continue;
         }
         if(decrypted_data_size == 0)
         {
             RsErr() << "Decrypted incoming data is of length 0. This is rather unexpected. Droping the data.";
-            delete item;
             continue;
         }
 
-        auto decrypted_item = FsSerializer().deserialise(decrypted_data,&decrypted_data_size);
+        std::unique_ptr<RsItem> decrypted_item(FsSerializer().deserialise(decrypted_data.get(),&decrypted_data_size));
 
         // Check that the item has the correct type.
 
-        auto *response_item = dynamic_cast<RsFriendServerServerResponseItem*>(decrypted_item);
+        auto *response_item = dynamic_cast<RsFriendServerServerResponseItem*>(decrypted_item.get());
 
         if(!response_item)
         {
             RsErr() << "Decrypted server response item is not a RsFriendServerResponse item. Somethings's wrong is going on.";
-            delete item;
             continue;
         }
 
         RsDbg() << "Response item contains:" << *response_item;
 
         handleServerResponse(response_item,friend_certificates);
-
-        delete item;
     }
     return true;
 }
@@ -156,62 +248,31 @@ void FsClient::handleServerResponse(RsFriendServerServerResponseItem *item,std::
 
 bool FsClient::sendItem(const std::string& server_address,uint16_t server_port,
                         const std::string& proxy_address,uint16_t proxy_port,
-                        RsFriendServerItem *item,std::list<RsItem*>& response)
+                        RsFriendServerItem *item,std::list<RsItem*>& response,FsClientErrorCode& error_code)
 {
-    // open a connection
-
     RsDbg() << "Sending item to friend server at \"" << server_address << ":" << server_port << " through proxy " << proxy_address << ":" << proxy_port;
 
-    int CreateSocket = 0;
-    char dataReceived[1024];
-    struct sockaddr_in ipOfServer;
+    int fd = connectThroughProxy(server_address,server_port,proxy_address,proxy_port,FS_PROXY_CONNECT_TIMEOUT_MS,mShouldStop);
 
-    memset(dataReceived, '0' ,sizeof(dataReceived));
-
-    if((CreateSocket = socket(AF_INET, SOCK_STREAM, 0))< 0)
+    if(fd < 0)
     {
-        printf("Socket not created \n");
+        delete item;
+        error_code = FsClientErrorCode::NO_CONNECTION;
         return false;
     }
 
-    int flags=1;
-    setsockopt(CreateSocket,SOL_SOCKET,TCP_NODELAY,(char*)&flags,sizeof(flags));
+    // Destroyed in reverse order: the streamer first, then the interface it uses, then the socket.
+    // With BIN_FLAGS_NO_CLOSE the streamer neither deletes the interface nor closes the socket.
 
-    ipOfServer.sin_family = AF_INET;
-    ipOfServer.sin_port = htons(proxy_port);
-    ipOfServer.sin_addr.s_addr = inet_addr(proxy_address.c_str());
-
-    if(connect(CreateSocket, (struct sockaddr *)&ipOfServer, sizeof(ipOfServer))<0)
-    {
-        printf("Connection to proxy failed due to port and ip problems, or proxy is not available\n");
-        return false;
-    }
-
-    // Now connect to the proxy
-
-    int ret=0;
-    pqiproxyconnection proxy;
-    proxy.setRemoteAddress(server_address);
-    proxy.setRemotePort(server_port);
-
-    while(1 != (ret = proxy.proxy_negociate_connection(CreateSocket)))
-        if(ret < 0)
-        {
-            RsErr() << "FriendServer client: Connection problem to the proxy!" ;
-            return false;
-        }
-        else
-            std::this_thread::sleep_for(std::chrono::milliseconds(200));
-
-    // Serialise the item and send it.
+    SocketCloser closer(fd);
 
     FsSerializer *fss = new FsSerializer;
     RsSerialiser *rss = new RsSerialiser();	// deleted by ~pqistreamer()
     rss->addSerialType(fss);
 
-    RsFdBinInterface *bio = new RsFdBinInterface(CreateSocket,true);	// deleted by ~pqistreamer()
+    std::unique_ptr<RsFdBinInterface> bio(new RsFdBinInterface(fd,true));
 
-    pqithreadstreamer p(this,rss,RsPeerId(),bio,BIN_FLAGS_READABLE | BIN_FLAGS_WRITEABLE | BIN_FLAGS_NO_CLOSE);
+    pqithreadstreamer p(this,rss,RsPeerId(),bio.get(),BIN_FLAGS_READABLE | BIN_FLAGS_WRITEABLE | BIN_FLAGS_NO_CLOSE);
     p.start();
 
     RsDbg() << "Sending item. size=" << fss->size(item) << ". Waiting for response..." ;
@@ -220,13 +281,11 @@ bool FsClient::sendItem(const std::string& server_address,uint16_t server_port,
 
     uint32_t ss;
     p.SendItem(item,ss);
-    time_t now = time(nullptr);
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(FS_RESPONSE_TIMEOUT_MS);
     bool got_response = false;
 
-#ifdef DEBUG_FSCLIENT
-    RsDbg() << "Ticking for response...";
-#endif
-    while(now + 15 > time(nullptr)) // wait 15 secs for a response.
+    while(std::chrono::steady_clock::now() < deadline && !stopRequested())
     {
         p.tick(); // ticks bio
 
@@ -235,10 +294,9 @@ bool FsClient::sendItem(const std::string& server_address,uint16_t server_port,
         if(ritem)
         {
             response.push_back(ritem);
-            std::cerr << "Got a response item: " << std::endl;
-            std::cerr << *ritem << std::endl;
-
-            RsDbg() << "End of transmission. " ;
+#ifdef DEBUG_FSCLIENT
+            RsDbg() << "Got a response item: " << *ritem;
+#endif
             got_response = true;
             break;
         }
@@ -246,26 +304,19 @@ bool FsClient::sendItem(const std::string& server_address,uint16_t server_port,
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
     }
 
-    if(!got_response)
-        std::cerr << "Sending timed out. Connection is dead?" << std::endl;
-
-    RsDbg() << "  Stopping/killing pqistreamer" ;
     p.fullstop();
 
-    RsDbg() << "  Closing socket." ;
-    close(CreateSocket);
-    CreateSocket=0;
-
-    RsDbg() << "  Exiting loop." ;
-
+    if(!got_response)
+    {
+        RsErr() << "FriendServer client: no answer from " << server_address << ":" << server_port << " within " << FS_RESPONSE_TIMEOUT_MS/1000 << " s.";
+        error_code = FsClientErrorCode::NO_RESPONSE;
+        return false;
+    }
     return true;
 }
 
 bool FsClient::checkProxyConnection(const std::string& onion_address,uint16_t port,const std::string& proxy_address,uint16_t proxy_port,uint32_t timeout_ms)
 {
-    int CreateSocket = 0;
-    struct sockaddr_in ipOfServer;
-
     // Early check for server port and address syntax
 
     if(onion_address.length() != 62 || strcmp(onion_address.substr(56).c_str(),".onion"))
@@ -279,53 +330,28 @@ bool FsClient::checkProxyConnection(const std::string& onion_address,uint16_t po
         return false;
     }
 
-    if((CreateSocket = socket(AF_INET, SOCK_STREAM, 0))< 0)
-    {
-        RsErr() << "Socket not created";
+    int fd = connectThroughProxy(onion_address,port,proxy_address,proxy_port,timeout_ms);
+
+    if(fd < 0)
         return false;
-    }
-    int flags=1;
-    setsockopt(CreateSocket,SOL_SOCKET,TCP_NODELAY,(char*)&flags,sizeof(flags));
 
-    ipOfServer.sin_family = AF_INET;
-    ipOfServer.sin_port = htons(proxy_port);
-    ipOfServer.sin_addr.s_addr = inet_addr(proxy_address.c_str());
-
-    if(connect(CreateSocket, (struct sockaddr *)&ipOfServer, sizeof(ipOfServer))<0)
-    {
-        RsErr() << "Connection to proxy failed due to port and ip problems, or proxy is not available\n";
-        return false;
-    }
-
-    int ret=0;
-    pqiproxyconnection proxy;
-    proxy.setRemoteAddress(onion_address);
-    proxy.setRemotePort(port);
-
-    // now try for 5 secs
-
-    for(uint32_t i=0;i<timeout_ms/100;++i)
-        if(1 == (ret = proxy.proxy_negociate_connection(CreateSocket)))
-            return true;
-        else if(ret < 0)
-        {
-            RsErr() << "FriendServer client: Connection problem to the proxy!" ;
-            return false;
-        }
-        else
-            std::this_thread::sleep_for(std::chrono::milliseconds(100));
-
-    return false;
+    unix_close(fd);
+    return true;
 }
+
+// Called by the streamer thread, while the caller of sendItem() reads with GetItem().
 
 bool FsClient::RecvItem(RsItem *item)
 {
+    RS_STACK_MUTEX(mIncomingMtx);
     mIncomingItems.push_back(item);
     return true;
 }
 
 RsItem *FsClient::GetItem()
 {
+    RS_STACK_MUTEX(mIncomingMtx);
+
     if(mIncomingItems.empty())
         return nullptr;
 
