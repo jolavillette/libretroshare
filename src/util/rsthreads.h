@@ -75,6 +75,14 @@ private:
 
 #ifdef RS_MUTEX_DEBUG
 	std::string _name;
+
+	/* Site of the RS_STACK_MUTEX that holds the lock, named in the message of a thread that waits too long for it.
+	 * Written by the holder and read by the waiter without the lock, like _thread_id: a hint that can be stale. */
+	const char* _holder_function = nullptr;
+	const char* _holder_file = nullptr;
+	int _holder_line = 0;
+
+	friend class RsStackMutex;
 #endif
 };
 
@@ -104,47 +112,33 @@ class RsStackMutex
 {
 public:
 
-	explicit RsStackMutex(RsMutex& mtx): mMtx(mtx)
+#ifdef RS_MUTEX_DEBUG
+	/* RS_STACK_MUTEX passes its own site. A lock taken without it (RsStackMutex stack(mtx), about half of the
+	 * library's locks) gets its caller's site from the compiler, so its waits and holds are timed and named too. */
+	explicit RsStackMutex(RsMutex& mtx, const char* function_name = __builtin_FUNCTION(),
+	                      const char* file_name = __builtin_FILE(), int lineno = __builtin_LINE())
+	  : mMtx(mtx), _function_name(function_name), _file_name(file_name), _lineno(lineno)
 	{
-		mMtx.lock();
-#ifdef RS_MUTEX_DEBUG
-		double ts = getCurrentTS();
-		_time_stamp = ts;
-		_lineno = 0;
-		_function_name = "[no info]";
-		_file_name = "";
-#endif
-	}
-
-	RsStackMutex(RsMutex &mtx, const char *function_name, const char *file_name,
-	             int lineno) : mMtx(mtx)
-#ifdef RS_MUTEX_DEBUG
-	  , _function_name(function_name), _file_name(file_name), _lineno(lineno)
-#endif
-	{
-#ifdef RS_MUTEX_DEBUG
-		double ts = getCurrentTS();
-		_time_stamp = ts;
+		_time_stamp = getCurrentTS();
 		pthread_t owner = mMtx.owner();
-#else
-		// remove unused parameter warnings
-		(void) function_name; (void) file_name; (void) lineno;
-#endif
+		const char* holderFunction = mMtx._holder_function;
+		const char* holderFile = mMtx._holder_file;
+		int holderLine = mMtx._holder_line;
 
 		mMtx.lock();
 
-#ifdef RS_MUTEX_DEBUG
-		ts = getCurrentTS();
-
+		double ts = getCurrentTS();
 		if(ts - _time_stamp > 1.0)
-			std::cerr << "Mutex " << (void*)&mMtx << " \"" << mtx.name() << "\""
-			          << " waited for " << ts - _time_stamp
-			          << " seconds in thread " << pthread_self()
-			          << " for locked thread " << owner << ". in " << _function_name
-			          << " in file " << _file_name << ":" << _lineno << std::endl;
-		_time_stamp = ts ;	// This is to re-init the locking time without accounting for how much we waited.
-#endif
+			logWait(ts - _time_stamp, owner, holderFunction, holderFile, holderLine);
+		_time_stamp = ts; // the hold is timed from here, without the wait
+		setHolder();
 	}
+#else
+	explicit RsStackMutex(RsMutex& mtx): mMtx(mtx) { mMtx.lock(); }
+
+	RsStackMutex(RsMutex& mtx, const char* /*function_name*/, const char* /*file_name*/, int /*lineno*/)
+	  : mMtx(mtx) { mMtx.lock(); }
+#endif
 
 	~RsStackMutex()
 	{
@@ -153,12 +147,8 @@ public:
 #ifdef RS_MUTEX_DEBUG
 		double ts = getCurrentTS();
 
-		    if(ts - _time_stamp > 1.0)
-				std::cerr << "Mutex " << (void*)&mMtx << " \"" << mMtx.name()
-				          << "\"" << " locked for " << ts - _time_stamp
-				          << " seconds in thread " << pthread_self()
-				          << ". in " << _function_name << " in file " << _file_name
-				          << ":" << _lineno << std::endl;
+		if(ts - _time_stamp > 1.0)
+			logHold(ts - _time_stamp);
 #endif
 	}
 
@@ -167,6 +157,19 @@ private:
 
 #ifdef RS_MUTEX_DEBUG
 	static double getCurrentTS();
+
+	void setHolder()
+	{
+		mMtx._holder_function = _function_name;
+		mMtx._holder_file = _file_name;
+		mMtx._holder_line = _lineno;
+	}
+
+	// Time-stamped lines (RsWarn), built out of line: only past a second of wait or hold.
+	void logWait(double waited, pthread_t owner, const char* holderFunction, const char* holderFile,
+	             int holderLine) const;
+	void logHold(double held) const;
+
 	double _time_stamp;
 	const char* _function_name; // string literals from the RS_STACK_MUTEX macro: kept as pointers, the
 	const char* _file_name;     // message is only built when a lock waits or is held for over a second
