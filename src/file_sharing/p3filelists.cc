@@ -90,12 +90,31 @@ p3FileDatabase::p3FileDatabase(p3ServiceControl *mpeers)
     // This is for the transmission of data
 
     addSerialType(new RsFileListsSerialiser()) ;
+
+    // The default ignore lists, as in loadList(): loadList() is not called when there is no configuration file yet (a
+    // new profile), and the first save stored empty lists, so dot files and partial files were shared.
+    {
+        std::list<std::string> ignored_prefixes,ignored_suffixes ;
+#ifdef WINDOWS_SYS
+        ignored_suffixes.push_back( ".bak" );
+#else
+        ignored_prefixes.push_back( "." );
+        ignored_suffixes.push_back( "~" );
+        ignored_suffixes.push_back( ".part" );
+#endif
+        mLocalDirWatcher->setIgnoreLists(ignored_prefixes,ignored_suffixes,RS_FILE_SHARE_FLAGS_IGNORE_PREFIXES | RS_FILE_SHARE_FLAGS_IGNORE_SUFFIXES) ;
+    }
 }
 
 void p3FileDatabase::setIgnoreLists(const std::list<std::string>& ignored_prefixes,const std::list<std::string>& ignored_suffixes, uint32_t ignore_flags)
 {
+    // An empty entry (";;", a ";" at the end) would match every file and folder name: none of the shares would be seen.
+    std::list<std::string> prefixes,suffixes ;
+    for(const std::string& s: ignored_prefixes) if(!s.empty()) prefixes.push_back(s) ;
+    for(const std::string& s: ignored_suffixes) if(!s.empty()) suffixes.push_back(s) ;
+
     RS_STACK_MUTEX(mFLSMtx) ;
-    mLocalDirWatcher->setIgnoreLists(ignored_prefixes,ignored_suffixes,ignore_flags) ;
+    mLocalDirWatcher->setIgnoreLists(prefixes,suffixes,ignore_flags) ;
 
     IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_OFTEN);
 }
