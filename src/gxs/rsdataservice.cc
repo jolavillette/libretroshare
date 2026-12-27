@@ -39,6 +39,17 @@
 #include "retroshare/rsgxsflags.h"
 #include "util/rsstring.h"
 
+#include <chrono>
+#include <filesystem>
+#include <vector>
+
+#ifdef WINDOWS_SYS
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 #define MSG_TABLE_NAME std::string("MESSAGES")
 #define GRP_TABLE_NAME std::string("GROUPS")
 #define DATABASE_RELEASE_TABLE_NAME std::string("DATABASE_RELEASE")
@@ -137,9 +148,12 @@ static int addColumn(std::list<std::string> &list, const std::string &attribute)
 
 RsDataService::RsDataService(const std::string &serviceDir, const std::string &dbName, uint16_t serviceType,
                              RsGxsSearchModule * /* mod */, const std::string& key)
-    : RsGeneralDataService(), mDbMutex("RsDataService"), mServiceDir(serviceDir), mDbName(dbName), mDbPath(mServiceDir + "/" + dbName), mServType(serviceType), mDb(NULL)
+    : RsGeneralDataService(), mDbMutex("RsDataService"), mServiceDir(serviceDir), mDbName(dbName), mDbPath(mServiceDir + "/" + dbName), mServType(serviceType), mDb(NULL), mPreReadStop(false)
 {
     bool isNewDatabase = !RsDirUtil::fileExists(mDbPath);
+
+    if(!isNewDatabase)
+        mPreReadThread = std::thread(&RsDataService::preReadDatabaseFile, this);
 
     mDb = new RetroDb(mDbPath, RetroDb::OPEN_READWRITE_CREATE, key);
     mUseCache = true;
@@ -228,6 +242,10 @@ RsDataService::RsDataService(const std::string &serviceDir, const std::string &d
 
 RsDataService::~RsDataService(){
 
+    mPreReadStop = true;
+    if(mPreReadThread.joinable())
+        mPreReadThread.join();
+
 #ifdef RS_DATA_SERVICE_DEBUG
     std::cerr << "RsDataService::~RsDataService()";
     std::cerr << std::endl;
@@ -247,6 +265,99 @@ RsDataService::~RsDataService(){
      * this line is the destruction of the members, the meta caches above all. */
     RsInfo() << "shutdown: " << mDbName << " closed after " << RsShutdownStepStart::current().elapsed()
              << ", now freeing its caches";
+}
+
+void RsDataService::preReadDatabaseFile()
+{
+    // At startup every service reads the metadata of its groups and messages.
+    // Even served by the covering index, these reads land on pages scattered
+    // all over the file, one disk seek each: on rotating disks, with a cold page
+    // cache, they were measured at 20-50 s per database (2026-11-07: 9659 forum
+    // metas in 21 s, the boards 40 s), while reading the same files sequentially
+    // takes 3-4 s (~85 MB/s). Read the file once, front to back, so that the
+    // random reads that follow are served from the page cache. On an SSD or a
+    // warm cache this costs little. Skipped when the file is large compared to
+    // the available memory, where it would only evict other useful pages.
+    //
+    // Each database runs its own pre-read and they all start together. This is
+    // on purpose: measured on 2026-11-13 on a RAID1 of two rotating disks, the
+    // forums, boards and channels files (1.27 GB) took 8-9 s read in parallel
+    // and 14-19 s one after the other, because md serves concurrent streams
+    // from both disks. An SSD loses nothing either. On a single rotating disk
+    // the heads move between files, once per 4 MB chunk at most.
+
+    static const size_t CHUNK_SIZE = 4 * 1024 * 1024;
+
+    // mDbPath is UTF-8. On Windows a narrow path is read in the ANSI code page,
+    // so a profile under a non-ASCII user name would not open: go through a
+    // filesystem::path, which libstdc++ opens with the wide API there.
+    std::ifstream f(std::filesystem::u8path(mDbPath), std::ios::binary | std::ios::ate);
+
+    if(!f)
+        return;
+
+    const uint64_t file_size = (uint64_t)f.tellg();
+    f.seekg(0);
+
+    uint64_t limit = 1024ull * 1024 * 1024;
+#ifdef __linux__
+    {
+        // MemAvailable is in kB. A quarter of it, at most, for one database.
+        std::ifstream mi("/proc/meminfo");
+        std::string key;
+        uint64_t value;
+
+        while(mi >> key >> value)
+        {
+            if(key == "MemAvailable:")
+            {
+                limit = value * 1024 / 4;
+                break;
+            }
+            mi.ignore(1024, '\n');
+        }
+    }
+#elif defined(WINDOWS_SYS)
+    {
+        // Same rule as on Linux: a quarter of the memory that can be given to
+        // the file cache (free + standby). The fixed 1 GB above left a 1358 MB
+        // boards database un-read on a machine with plenty of memory: its first
+        // group took 95 s to load (3249 metas, 29 ms each), where reading the
+        // whole file front to back takes about 10 s on the same disk.
+        MEMORYSTATUSEX ms;
+        ms.dwLength = sizeof(ms);
+
+        if(GlobalMemoryStatusEx(&ms))
+            limit = ms.ullAvailPhys / 4;
+    }
+#endif
+
+    if(file_size > limit)
+    {
+        RsInfo() << mDbName << ": not pre-reading the database file (" << file_size / (1024 * 1024)
+                 << " MB, over the " << limit / (1024 * 1024) << " MB limit)";
+        return;
+    }
+
+    auto t0 = std::chrono::steady_clock::now();
+    std::vector<char> buffer(CHUNK_SIZE);
+    uint64_t total = 0;
+
+    while(!mPreReadStop)
+    {
+        f.read(buffer.data(), buffer.size());
+        std::streamsize n = f.gcount();
+
+        if(n <= 0)
+            break;
+
+        total += n;
+    }
+
+    auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+
+    RsInfo() << mDbName << ": pre-read " << total / (1024 * 1024) << " MB of the database file in "
+             << ms << " ms" << (mPreReadStop? " (interrupted)" : "");
 }
 
 static bool moveDataFromFileToDatabase(RetroDb *db, const std::string serviceDir, const std::string &tableName, const std::string &keyId, std::list<std::string> &files)
