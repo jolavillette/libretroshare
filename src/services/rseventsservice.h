@@ -30,6 +30,7 @@
 #include <mutex>
 #include <atomic>
 #include <condition_variable>
+#include <typeinfo>
 
 #include "retroshare/rsevents.h"
 #include "util/rsthreads.h"
@@ -86,6 +87,14 @@ protected:
 	{
 		std::function<void(std::shared_ptr<const RsEvent>)> callback;
 		std::atomic<unsigned> inFlight {0};
+
+		/* For the timing lines: the id, the callback's type (a lambda's
+		 * name includes the function that registered it) and the event type
+		 * being run, -1 when idle (last writer wins when several threads run
+		 * it). */
+		RsEventsHandlerId_t id = 0;
+		const std::type_info* callbackType = nullptr;
+		std::atomic<int> runningEventType {-1};
 	};
 
 	/// Block until h is not running on any other thread
