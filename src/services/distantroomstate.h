@@ -49,6 +49,11 @@
  * same admin, say); such a pair may leave members in different states, until
  * a deterministic order of concurrent events is added.
  *
+ * Public room (mPublic): the log has the creation, then JOIN and LEAVE events
+ * only. Anybody joins, without an INVITE. A JOIN or a LEAVE is always accepted,
+ * and the one of highest counter says whether its author is a member, so that
+ * the members agree whatever the order of arrival.
+ *
  * CLOSE, by the owner, ends the room: no event and no new message is accepted
  * after it.
  */
@@ -71,6 +76,7 @@ public:
 		RsTlvPublicRSAKey key;
 		bool hasKey = false;
 		uint64_t joinedAtMs = 0;	/// when its JOIN (or CREATE) was accepted here
+		uint64_t changedBy = 0;		/// counter of its last JOIN or LEAVE
 		std::string name;			/// nickname signed in its last event but CREATE
 	};
 
@@ -98,6 +104,7 @@ public:
 
 	bool initialised() const { return !mLog.empty(); }
 	bool mesh() const { return mPolicy.mRouting == RsDistantRoomRouting::MESH; }
+	bool isPublic() const { return mPolicy.mPublic; }
 	const RsDistantRoomId& roomId() const { return mRoomId; }
 	const std::string& name() const { return mName; }
 	const RsDistantRoomPolicy& policy() const { return mPolicy; }

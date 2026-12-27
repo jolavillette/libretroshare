@@ -201,8 +201,8 @@ public:
 	std::string mName;
 	RsGxsId mConductorId;
 	RsTlvPublicRSAKey mConductorKey;
-	RsGxsId mInvitee;
-	Sha1CheckSum mInviteEvent;	/// hash of the INVITE event in the log
+	RsGxsId mInvitee;			/// null: public room, for anybody
+	Sha1CheckSum mInviteEvent;	/// hash of the INVITE event in the log; public room: of the CREATE event
 
 	/* Appended, mesh rooms. */
 	RsDistantRoomRouting mRouting = RsDistantRoomRouting::HOSTED;
