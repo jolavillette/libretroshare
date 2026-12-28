@@ -103,6 +103,11 @@ class DistributedChatService
 		ChatLobbyId createChatLobby(const std::string& lobby_name,const RsGxsId& lobby_identity,const std::string& lobby_topic, const std::set<RsPeerId>& invited_friends,ChatLobbyFlags flags) ;
 
 		void getListOfNearbyChatLobbies(std::vector<VisibleChatLobbyRecord>& public_lobbies) ;
+
+		/// Asks the friends for their lobbies now, whatever the last request:
+		/// a phone back from the background has forgotten the lobbies it is
+		/// not in (MobileLink).
+		void requestLobbyListNow() ;
 		bool joinVisibleChatLobby(const ChatLobbyId& id, const RsGxsId &gxs_id) ;
 
 		// Lobby history retrieval protocol
@@ -243,6 +248,13 @@ class DistributedChatService
 		/// Keeps item for phone, unless it is a line that mentions the phone,
 		/// which goes at once. True when kept.
 		bool locked_holdForQuietPhone(const RsPeerId& phone, RsChatLobbyBouncingObject *item) ;
+
+		/// Whether this node, a phone in background, leaves the lobby list
+		/// alone (MobileLink). It does not when a lobby it subscribed to is
+		/// still to be joined again, as after a start in background: then it
+		/// asks, at most every ten minutes.
+		bool skipLobbyListAsQuietPhone() ;
+		rstime_t mLastQuietLobbyListRequest = 0 ;
 
 		/// Whether line mentions phone's nickname in its lobby.
 		bool locked_mentionsPhone(const RsPeerId& phone, const RsChatLobbyMsgItem& line) ;
