@@ -94,6 +94,29 @@ struct DistantChatPeerInfo : RsSerializable
     }
 };
 
+/// A single message entry transmitted as part of lobby history.
+/// The lines are not signed: author_id is only what the relaying friend
+/// claims. It is used to drop lines of banned identities and is never stored.
+/// Whether the relaying friend wrote or received a line is deliberately not
+/// transmitted: it would tell which lobby identity belongs to that friend.
+struct LobbyHistoryMsgEntry : RsSerializable
+{
+	LobbyHistoryMsgEntry() : send_time(0) {}
+
+	RsGxsId  author_id;     // GXS identity of the message author, as claimed by the relaying friend
+	std::string nick;       // nickname of the author at time of sending
+	uint32_t send_time;     // original send timestamp
+	std::string message;    // message text content
+
+	void serial_process(RsGenericSerializer::SerializeJob j, RsGenericSerializer::SerializeContext& ctx) override
+	{
+		RS_SERIAL_PROCESS(author_id);
+		RS_SERIAL_PROCESS(nick);
+		RS_SERIAL_PROCESS(send_time);
+		RS_SERIAL_PROCESS(message);
+	}
+};
+
 enum class RsChatHistoryChangeFlags: uint8_t
 {
     SAME   = 0x00,
@@ -240,6 +263,8 @@ enum class RsChatLobbyEventCode: uint8_t
     CHAT_LOBBY_EVENT_PEER_JOINED          = 0x07,	 // RS_CHAT_LOBBY_EVENT_PEER_JOINED
     CHAT_LOBBY_EVENT_PEER_CHANGE_NICKNAME = 0x08,	 // RS_CHAT_LOBBY_EVENT_PEER_CHANGE_NICKNAME
     CHAT_LOBBY_EVENT_KEEP_ALIVE           = 0x09,	 // RS_CHAT_LOBBY_EVENT_KEEP_ALIVE
+    CHAT_LOBBY_EVENT_HISTORY_PROBE_RESPONSE = 0x0a,
+    CHAT_LOBBY_EVENT_HISTORY_DATA         = 0x0b,
 };
 
 enum class RsDistantChatEventCode: uint8_t
@@ -254,16 +279,21 @@ enum class RsDistantChatEventCode: uint8_t
 
 struct RsChatLobbyEvent : RsEvent // This event handles events internal to the distributed chat system
 {
-    RsChatLobbyEvent() : RsEvent(RsEventType::CHAT_SERVICE),mEventCode(RsChatLobbyEventCode::UNKNOWN),mLobbyId(0),mTimeShift(0) {}
+    RsChatLobbyEvent() : RsEvent(RsEventType::CHAT_SERVICE),mEventCode(RsChatLobbyEventCode::UNKNOWN),mLobbyId(0),mTimeShift(0),mGenericCount(0),mHistoryComplete(false) {}
     virtual ~RsChatLobbyEvent() override = default;
 
     RsChatLobbyEventCode mEventCode;
 
     uint64_t mLobbyId;
     RsGxsId mGxsId;
+    RsPeerId mPeerId;
     std::string mStr;
     ChatMessage mMsg;
     int mTimeShift;
+    uint32_t mGenericCount; // Used for returning probe counts/timestamps
+
+    std::vector<LobbyHistoryMsgEntry> mHistoryMsgs; // Passing history messages
+    bool mHistoryComplete; // CHAT_LOBBY_EVENT_HISTORY_DATA: nothing more will come from mPeerId for this request
 
     void serial_process(RsGenericSerializer::SerializeJob j, RsGenericSerializer::SerializeContext &ctx) override {
 
@@ -272,9 +302,13 @@ struct RsChatLobbyEvent : RsEvent // This event handles events internal to the d
         RS_SERIAL_PROCESS(mEventCode);
         RS_SERIAL_PROCESS(mLobbyId);
         RS_SERIAL_PROCESS(mGxsId);
+        RS_SERIAL_PROCESS(mPeerId);
         RS_SERIAL_PROCESS(mStr);
         RS_SERIAL_PROCESS(mMsg);
         RS_SERIAL_PROCESS(mTimeShift);
+        RS_SERIAL_PROCESS(mGenericCount);
+        RS_SERIAL_PROCESS(mHistoryMsgs);
+        RS_SERIAL_PROCESS(mHistoryComplete);
     }
 };
 
@@ -594,6 +628,41 @@ public:
      * @return wether lobby has auto subscribe enabled or disabled
      */
     virtual bool getLobbyAutoSubscribe(const ChatLobbyId &lobby_id) = 0 ;
+
+    /**
+     * @brief requestLobbyHistory send a probe to the given friends of a lobby to check available chat history
+     * @jsonapi{development}
+     * @param[in] lobby_id lobby to check
+     * @param[in] peer_ids friends to probe; only those currently participating in the lobby are probed
+     * @return true if at least one probe was sent
+     */
+    virtual bool requestLobbyHistory(const ChatLobbyId& lobby_id, const std::set<RsPeerId>& peer_ids) = 0 ;
+
+    /**
+     * @brief requestLobbyHistoryFromPeer request chat history from a specific peer in a lobby
+     * @jsonapi{development}
+     * @param[in] lobby_id lobby for which to request history
+     * @param[in] peer_id peer to request history from
+     * @param[in] max_count maximum number of messages to fetch
+     * @param[in] oldest_ts maximum age (timestamp) of the oldest message
+     * @return true if request was sent
+     */
+    virtual bool requestLobbyHistoryFromPeer(const ChatLobbyId& lobby_id, const RsPeerId& peer_id, uint32_t max_count, uint32_t oldest_ts) = 0 ;
+
+    /**
+     * @brief allowHistorySharing enable or disable sharing of chat history with friends
+     * @jsonapi{development}
+     * @param[in] allow set to true to allow sharing, false to disallow
+     * @return true on success
+     */
+    virtual bool allowHistorySharing(bool allow) = 0 ;
+
+    /**
+     * @brief isHistorySharingAllowed check if history sharing is allowed
+     * @jsonapi{development}
+     * @return true if sharing is allowed, false otherwise
+     */
+    virtual bool isHistorySharingAllowed() const = 0 ;
 
     /**
      * @brief createChatLobby create a new chat lobby
