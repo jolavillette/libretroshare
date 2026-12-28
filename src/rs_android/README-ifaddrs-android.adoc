@@ -6,7 +6,6 @@ have tested multiple ways to overcome this issue.
 
 == Non Weorking alternative implementations
 
-https://github.com/kmackay/android-ifaddrs
 https://github.com/morristech/android-ifaddrs
 
 Compiles but then segfault at runtime.
