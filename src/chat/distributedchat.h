@@ -98,6 +98,8 @@ class DistributedChatService
         bool denyLobbyInvite(const ChatLobbyId& id) ;
 		void getPendingChatLobbyInvites(std::list<ChatLobbyInvite>& invites) ;
 		void invitePeerToLobby(const ChatLobbyId&, const RsPeerId& peer_id,bool connexion_challenge = false) ;
+		/// Sends the invitations made while this friend was offline (called when he connects).
+		void sendPendingLobbyInvites(const RsPeerId& peer_id) ;
 		void unsubscribeChatLobby(const ChatLobbyId& lobby_id) ;
 		bool setIdentityForChatLobby(const ChatLobbyId& lobby_id,const RsGxsId& nick) ;
 		bool getIdentityForChatLobby(const ChatLobbyId& lobby_id,RsGxsId& nick) ;
@@ -165,6 +167,7 @@ class DistributedChatService
 		bool bounceLobbyObject(RsChatLobbyBouncingObject *obj, const RsPeerId& peer_id) ;
 
 		void sendLobbyStatusItem(const ChatLobbyId&, int type, const std::string& status_string) ;
+		void sendLobbyInviteItems(const ChatLobbyId&, const RsPeerId& peer_id,bool connexion_challenge) ;
 		void sendLobbyStatusPeerChangedNickname(const ChatLobbyId& lobby_id, const std::string& newnick) ;
 
 		void sendLobbyStatusNewPeer(const ChatLobbyId& lobby_id) ;
@@ -197,6 +200,7 @@ class DistributedChatService
 
 		std::map<ChatLobbyId,ChatLobbyEntry> _chat_lobbys ;
 		std::map<ChatLobbyId,ChatLobbyInvite> _lobby_invites_queue ;
+		std::map<RsPeerId,std::set<ChatLobbyId> > _pending_lobby_invites ;	// made while the friend was offline; not kept over a restart
 		std::map<ChatLobbyId,VisibleChatLobbyRecord> _visible_lobbies ;
 		std::map<ChatLobbyId,ChatLobbyFlags> _known_lobbies_flags ;	// flags for all lobbies, including the ones that are not known. So we can't
 		std::map<ChatLobbyId,std::vector<RsChatLobbyMsgItem*> > _pendingPartialLobbyMessages ;	// store them in _chat_lobbies (subscribed lobbies) nor _visible_lobbies.
