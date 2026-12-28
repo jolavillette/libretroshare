@@ -29,6 +29,8 @@
 #include "file_sharing/directory_storage.h"
 #include "util/rstime.h"
 
+#include <atomic>
+
 class LocalDirectoryUpdater: public HashStorageClient, public RsTickingThread
 {
 public:
@@ -78,16 +80,16 @@ private:
 
     RsFileHash mHashSalt ;
 
-    rstime_t mLastSweepTime;
+    std::atomic<rstime_t> mLastSweepTime;
     rstime_t mLastTSUpdateTime;
 
     uint32_t mDelayBetweenDirectoryUpdates;
-    bool mIsEnabled ;
+    std::atomic<bool> mIsEnabled ;
     bool mFollowSymLinks;
     bool mIgnoreDuplicates;
-    bool mNeedsFullRecheck ;
-    bool mIsChecking ;
-    bool mForceUpdate ;
+    std::atomic<bool> mNeedsFullRecheck ;
+    std::atomic<bool> mIsChecking ;
+    std::atomic<bool> mForceUpdate ;
 
 	uint32_t mIgnoreFlags ;
 	uint32_t mMaxShareDepth ;
