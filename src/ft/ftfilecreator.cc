@@ -193,7 +193,7 @@ rstime_t ftFileCreator::lastRecvTimeStamp()
 
 void ftFileCreator::closeFile()
 {
-	RsStackMutex stack(ftcMutex); /********** STACK LOCKED MTX ******/
+	RS_STACK_MUTEX(mFileMtx);
 
 	if(fd != NULL)
 	{
@@ -228,23 +228,24 @@ bool ftFileCreator::addFileData(uint64_t offset, uint32_t chunk_size, void *data
 	if(!RsDiscSpace::checkForDiscSpace(RS_PARTIALS_DIRECTORY))
 		return false ;
 
-	bool complete = false ;
+	/* 
+	 * check its at the correct location 
+	 */
+	if (offset + chunk_size > mSize)
 	{
-		RsStackMutex stack(ftcMutex); /********** STACK LOCKED MTX ******/
+		chunk_size = mSize - offset;
+		std::cerr <<"Chunk Size greater than total file size, adjusting chunk size " << chunk_size << std::endl;
+
+	}
+
+	/* The data is written under mFileMtx only: on a busy disk the write can take seconds, and the chunk map is
+	 * queried meanwhile under the transfer and controller locks. The chunks are updated under ftcMutex after it. */
+	{
+		RS_STACK_MUTEX(mFileMtx);
 
 		if (fd == NULL)
 			if (!locked_initializeFileAttrs())
 				return false;
-
-		/* 
-		 * check its at the correct location 
-		 */
-		if (offset + chunk_size > mSize)
-		{
-			chunk_size = mSize - offset;
-			std::cerr <<"Chunk Size greater than total file size, adjusting chunk size " << chunk_size << std::endl;
-
-		}
 
 		/* 
 		 * go to the offset of the file 
@@ -269,6 +270,12 @@ bool ftFileCreator::addFileData(uint64_t offset, uint32_t chunk_size, void *data
 		std::cerr << " pos: " << offset;
 		std::cerr << std::endl;
 #endif
+	}
+
+	bool complete = false ;
+	{
+		RsStackMutex stack(ftcMutex); /********** STACK LOCKED MTX ******/
+
 		/* 
 		 * Notify ftFileChunker about chunks received 
 		 */
@@ -770,40 +777,45 @@ void ftFileCreator::getChunksToCheck(std::vector<uint32_t>& chunks_to_ask)
 
 bool ftFileCreator::verifyChunk(uint32_t chunk_number,const Sha1CheckSum& sum)
 {
-	RsStackMutex stack(ftcMutex); /********** STACK LOCKED MTX ******/
-
-	if(!locked_initializeFileAttrs() )
-		return false ;
-
 	static const uint32_t chunk_size = ChunkMap::CHUNKMAP_FIXED_CHUNK_SIZE ;
-	unsigned char *buff = new unsigned char[chunk_size] ;
-	uint32_t len ;
+	std::vector<unsigned char> buff(chunk_size) ;
+	uint32_t len = 0 ;
+	bool read_ok ;
 
-	if(fseeko64(fd,(uint64_t)chunk_number * (uint64_t)chunk_size,SEEK_SET)==0 && (len = fread(buff,1,chunk_size,fd)) > 0)
+	// The chunk is read under mFileMtx only, and hashed with no lock: see addFileData()
 	{
-		Sha1CheckSum comp = RsDirUtil::sha1sum(buff,len) ;
+		RS_STACK_MUTEX(mFileMtx);
 
-		if(sum == comp)
-		{
-			chunkMap.setChunkCheckingResult(chunk_number,true) ;
-			checkForMp4Index() ;	// a chunk is done: the walk of the MP4 boxes may move on
-		}
-		else
+		if(!locked_initializeFileAttrs() )
+			return false ;
+
+		read_ok = fseeko64(fd,(uint64_t)chunk_number * (uint64_t)chunk_size,SEEK_SET)==0 && (len = fread(buff.data(),1,chunk_size,fd)) > 0 ;
+	}
+
+	bool good = false ;
+
+	if(read_ok)
+	{
+		Sha1CheckSum comp = RsDirUtil::sha1sum(buff.data(),len) ;
+		good = (sum == comp) ;
+
+		if(!good)
 		{
 			std::cerr << "Sum mismatch for chunk " << chunk_number << std::endl;
 			std::cerr << "    Computed  hash = " << comp.toStdString() << std::endl;
 			std::cerr << "    Reference hash = " << sum.toStdString() << std::endl;
-
-			chunkMap.setChunkCheckingResult(chunk_number,false) ;
 		}
 	}
 	else
-	{
 		printf("Chunk verification: cannot fseek!\n") ;
-		chunkMap.setChunkCheckingResult(chunk_number,false) ;
-	}
 
-	delete[] buff ;
+	RsStackMutex stack(ftcMutex); /********** STACK LOCKED MTX ******/
+
+	chunkMap.setChunkCheckingResult(chunk_number,good) ;
+
+	if(good)
+		checkForMp4Index() ;	// a chunk is done: the walk of the MP4 boxes may move on
+
 	return true ;
 }
 
@@ -813,12 +825,24 @@ void ftFileCreator::checkForMp4Index()
     if (chunkMap.getStrategy() != FileChunksInfo::CHUNK_STRATEGY_STREAMING)
         return;
 
-    if (_mp4_index_found || _mp4_scan_abandoned || fd == NULL)	// fd: nothing was written yet
+    if (_mp4_index_found || _mp4_scan_abandoned)
+        return;
+
+    // The headers are read through the creator's own handle, under mFileMtx. ftcMutex is held by
+    // the caller, so never wait for mFileMtx: a write or an upload read can hold it for seconds on
+    // a busy disk. When it is taken, the walk goes on at the next received block or checked chunk.
+
+    if (!mFileMtx.trylock())
+        return;
+
+    struct FileMtxUnlocker { RsMutex& m; ~FileMtxUnlocker() { m.unlock(); } } unlocker{mFileMtx};
+
+    if (fd == NULL)	// nothing was written yet
         return;
 
     // Walk the top-level boxes from where the previous call stopped. The partial file is read
-    // through the handle of the creator itself (ftcMutex is held by the caller): no second
-    // open, and the same 64 bits seek as the rest of this class.
+    // through the handle of the creator itself: no second open, and the same 64 bits seek as the
+    // rest of this class.
 
     while (true)
     {
