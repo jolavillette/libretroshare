@@ -254,11 +254,14 @@ int p3FileDatabase::tick()
         checkSendBannedFilesInfo();
     }
 
-    if(mUpdateFlags)
+    // Taken and cleared in one operation: other threads set flags too.
+    const uint32_t updateFlags = mUpdateFlags.exchange(P3FILELISTS_UPDATE_FLAG_NOTHING_CHANGED) ;
+
+    if(updateFlags)
     {
         IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_OFTEN);
 
-        if(mUpdateFlags & P3FILELISTS_UPDATE_FLAG_LOCAL_DIRS_CHANGED)
+        if(updateFlags & P3FILELISTS_UPDATE_FLAG_LOCAL_DIRS_CHANGED)
         {
             if(rsEvents)
             {
@@ -267,7 +270,7 @@ int p3FileDatabase::tick()
                 rsEvents->postEvent(ev);
             }
         }
-        if(mUpdateFlags & P3FILELISTS_UPDATE_FLAG_REMOTE_DIRS_CHANGED)
+        if(updateFlags & P3FILELISTS_UPDATE_FLAG_REMOTE_DIRS_CHANGED)
         {
             if(rsEvents)
             {
@@ -276,7 +279,6 @@ int p3FileDatabase::tick()
                 rsEvents->postEvent(ev);
             }
         }
-        mUpdateFlags = P3FILELISTS_UPDATE_FLAG_NOTHING_CHANGED ;
     }
 
     if(mLastRemoteDirSweepTS + 5 < now)
