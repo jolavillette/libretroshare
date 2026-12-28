@@ -8,7 +8,6 @@ have tested multiple ways to overcome this issue.
 
 https://github.com/kmackay/android-ifaddrs
 https://github.com/morristech/android-ifaddrs
-https://www.openhub.net/p/android-ifaddrs/
 
 Compiles but then segfault at runtime.
 

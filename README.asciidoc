@@ -11,58 +11,38 @@ RetroShare functionalities (file sharing, chat, messages, forums, channels...)
 are implemented under the hood by libretroshare which offers a documented C++ and
 JSON API.
 
-While RetroShare is an application on its own, libretroshare is meant to be
-used as part of other programs, some of them are
-https://retroshare.cc[RetroShare-gui],
-https://retroshare.cc[RetroShare-service],
-https://gitlab.com/elRepo.io/elRepo.io-android[elRepo.io]
-(let us know if there are more).
+libretroshare is the library of the RetroShare desktop application, of its service
+without interface and of its mobile app. It can also be used by other programs.
 
 
 === Bleeding Edge
 
-This branch, `bleeding-edge`, is libretroshare as published by its developers, plus our own fixes and features. It is
-the library of the Bleeding Edge builds of RetroShare. It is never rewritten: each change is added on top, and the
-changes made to the official version are merged in regularly.
+This branch, `bleeding-edge`, is the official https://github.com/RetroShare/libretroshare[libretroshare] plus our own
+fixes and features. It is the library of the Bleeding Edge builds of RetroShare. It is never rewritten: each change is
+added on top, and the changes made to the official version are merged in regularly.
 
 https://github.com/jolavillette/libretroshare/commits/bleeding-edge[The list of the commits] shows each change with its
 branch, its date and its description.
 
-=== Continuous integration
+=== Build
 
-image:https://gitlab.com/RetroShare/libretroshare/badges/master/pipeline.svg[link="https://gitlab.com/RetroShare/libretroshare/-/commits/master",title="pipeline status"]
+The library is built with the application that uses it:
 
-=== Developer Documentation
+* desktop application and service, on Linux, macOS and Windows:
+https://github.com/jolavillette/RetroShare/blob/bleeding-edge/BUILD-cmake.md[BUILD-cmake.md] of the main repository;
+* Android and iOS app: https://github.com/jolavillette/retroshare-mobile/tree/combo#build[the page of retroshare-mobile],
+which starts by building this library.
 
-All public API methods are documented with Doxygen comments, so the most updated
-way to read documentation is reading those comments in `src/retroshare/`.
+=== Developer documentation
 
-To use libretroshare as part of your Android application we suggest to add our
-maven repository, and then specify the variant and version that fits your needs
-as dependency. RetroShare is then exposed as an Android Service as you can see
-at https://gitlab.com/RetroShare/libretroshare/-/blob/master/src/rs_android/org/retroshare/service/RetroShareServiceAndroid.java?ref_type=heads[RetroShareServiceAndroid.java] start it and then interact with it
-via RetroShare JSON API.
+The public API is in `src/retroshare/`. Each method is documented there, in Doxygen comments.
 
-.Example of adding libretroshare as dependency in Gradle
---------------------------------------------------------------------------------
-repositories {
-	maven {
-		url "https://gitlab.com/api/v4/projects/32730908/packages/maven"
-	}
-}
+The same API is available over HTTP, in JSON: see link:src/jsonapi/README.adoc[the JSON API].
 
-dependencies {
-	// Look at https://gitlab.com/RetroShare/libretroshare/-/packages for
-	// available options.
-	//                 Minimum Android platform supported goes here ⬇
-	//                                            Build variant goes here ⬇
-	//                                                          Version goes here ⬇
-	implementation "org.retroshare.service:libretroshare-MinApiLevel21-release:72f8b7e8"
-}
---------------------------------------------------------------------------------
+On Android the library is an AAR package that contains RetroShare as an Android service:
+see link:misc/Android/README.asciidoc[the Android page].
 
+=== Licence
 
-{empty} +
-
-image:https://deepwiki.com/badge.svg[link="https://deepwiki.com/RetroShare/libretroshare",title="Ask DeepWiki"]
-
+The library is mostly under the LGPL-3.0-or-later, a few files under the AGPL-3.0. Each file names its licence in its
+header, and the licence texts are in link:LICENSES[LICENSES].

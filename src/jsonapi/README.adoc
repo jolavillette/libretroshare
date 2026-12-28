@@ -442,6 +442,6 @@ specifying which params are input and/or output (doxygen sysntax for this is
 
 2. At compile time use doxygen to generate XML description of the headers and use
 the XML to generate the JSON api server stub.
-http://www.stack.nl/~dimitri/doxygen/manual/customize.html#xmlgenerator
+https://www.doxygen.nl/manual/customize.html#xmlgenerator
 
 3. Enjoy
