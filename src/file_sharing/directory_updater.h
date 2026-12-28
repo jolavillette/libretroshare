@@ -93,7 +93,7 @@ private:
 
     RsFileHash mHashSalt ;
 
-    rstime_t mLastSweepTime;
+    std::atomic<rstime_t> mLastSweepTime;
     rstime_t mLastTSUpdateTime;
 
     // Progress of the sweep, sent as SCANNING_FILE events. Only used by the sweep itself.
@@ -104,12 +104,12 @@ private:
     double mLastSweepEventTime ;
 
     uint32_t mDelayBetweenDirectoryUpdates;
-    bool mIsEnabled ;
+    std::atomic<bool> mIsEnabled ;
     bool mFollowSymLinks;
     bool mIgnoreDuplicates;
-    bool mNeedsFullRecheck ;
+    std::atomic<bool> mNeedsFullRecheck ;
     std::atomic<bool> mIsChecking ;	// also read by the hashing thread
-    bool mForceUpdate ;
+    std::atomic<bool> mForceUpdate ;
 
 	std::atomic<uint32_t> mSweepsStarted ;
 	std::atomic<uint32_t> mLastCompleteSweep ;

@@ -105,10 +105,13 @@ void LocalDirectoryUpdater::threadTick()
         if(now > mDelayBetweenDirectoryUpdates + mLastSweepTime)
         {
             bool some_files_not_ready = false ;
+            const bool forced = mForceUpdate.exchange(false) ;
 
             if(sweepSharedDirectories(some_files_not_ready))
             {
-                if(some_files_not_ready)
+                if(mForceUpdate)
+                    ; // asked again during this check: forceUpdate() has set what the next one needs
+                else if(some_files_not_ready)
                 {
 					mNeedsFullRecheck = true ;
 					mLastSweepTime = now - mDelayBetweenDirectoryUpdates + 60 ; // retry 20 secs from now
@@ -122,10 +125,14 @@ void LocalDirectoryUpdater::threadTick()
                 }
 
                 mSharedDirectories->notifyTSChanged();
-                mForceUpdate = false ;
             }
             else
+            {
+                if(forced)
+                    mForceUpdate = true ;
+
                 std::cerr << "(WW) sweepSharedDirectories() failed. Will do it again in a short time." << std::endl;
+            }
         }
     }
 
