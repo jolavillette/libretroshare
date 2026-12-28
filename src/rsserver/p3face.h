@@ -21,6 +21,7 @@
  *******************************************************************************/
 #pragma once
 
+#include <atomic>
 #include <functional>
 
 //#include "server/filedexserver.h"
@@ -225,7 +226,7 @@ public:
 	/** Keep track of the core being fully ready, true only after
 	 *  StartupRetroShare() finish and before rsGlobalShutDown() begin
 	 */
-	bool coreReady;
+	std::atomic<bool> coreReady;	// read by the threads of the JSON API
 };
 
 /* Helper function to convert windows paths
