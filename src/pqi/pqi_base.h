@@ -27,6 +27,7 @@
 #include <iostream>
 #include <functional>
 #include <algorithm>
+#include <atomic>
 #include <inttypes.h>
 
 #include "pqi/pqinetwork.h"
@@ -230,19 +231,11 @@ public:
 
 		virtual uint64_t getTraffic(bool in)
 		{
-			uint64_t ret = 0;
-			if (in)
-			{
-				ret = traf_in;
-				traf_in = 0;
-				return ret;
-			}
-			ret = traf_out;
-			traf_out = 0;
-			return ret;
+			return (in ? traf_in : traf_out).exchange(0);
 		}
-		uint64_t traf_in;
-		uint64_t traf_out;
+		// Counted by the thread of the link, read and reset by the main thread.
+		std::atomic<uint64_t> traf_in;
+		std::atomic<uint64_t> traf_out;
 
 		virtual float getQueueSize_seconds() { return 0.0f; }
 
