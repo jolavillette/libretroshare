@@ -56,6 +56,7 @@ static const rstime_t RS_GXS_TUNNEL_DH_RESTART_MIN_DELAY     = 10 ; // min delay
 static const rstime_t RS_GXS_TUNNEL_OWN_KEY_LOAD_MAX_DELAY   = 10 ; // max wait for our own private key to be loaded, before giving up sending the DH public key
 static const rstime_t RS_GXS_TUNNEL_PEER_KEY_LOAD_MAX_DELAY  =  3 ; // max wait for a peer's key to be loaded, before using the one supplied in its DH item
 static const uint32_t RS_GXS_TUNNEL_DATA_PRINT_STORAGE_DELAY = 600 ; // store old message ids for 10 minutes.
+static const uint32_t RS_GXS_TUNNEL_SERVICE_CLOSED_MAX_SENDS = 6 ;  // the peer may not know this status, and never answer it.
 
 static const uint32_t GXS_TUNNEL_ENCRYPTION_HMAC_SIZE    = SHA_DIGEST_LENGTH ;
 static const uint32_t GXS_TUNNEL_ENCRYPTION_IV_SIZE      = 8 ;
@@ -152,6 +153,56 @@ RsServiceInfo p3GxsTunnelService::getServiceInfo()
 		GXS_TUNNEL_APP_MINOR_VERSION, 
 		GXS_TUNNEL_MIN_MAJOR_VERSION, 
 		GXS_TUNNEL_MIN_MINOR_VERSION);
+}
+
+void p3GxsTunnelService::locked_addService(GxsTunnelPeerInfo& info,uint32_t service_id)
+{
+    info.client_services.insert(service_id) ;
+    info.closed_services.erase(service_id) ;
+}
+
+void p3GxsTunnelService::locked_sendClosedServices(const RsGxsTunnelId& tunnel_id,GxsTunnelPeerInfo& info,rstime_t now)
+{
+    if(info.status != RS_GXS_TUNNEL_STATUS_CAN_TALK)
+        return ;
+
+    for(auto it(info.closed_services.begin());it!=info.closed_services.end();)
+    {
+        // A node that does not know this status never acknowledges it.
+
+        if(it->second.times_sent >= RS_GXS_TUNNEL_SERVICE_CLOSED_MAX_SENDS)
+        {
+            it = info.closed_services.erase(it) ;
+            continue ;
+        }
+
+        // The last data of the service goes first: received after the status, it would open the service again.
+
+        bool data_pending = false ;
+
+        for(const auto& p: pendingGxsTunnelDataItems)
+            if(p.second.data_item->service_id == it->first && p.second.data_item->PeerId() == RsPeerId(tunnel_id))
+            {
+                data_pending = true ;
+                break ;
+            }
+
+        if(!data_pending && it->second.last_sent + RS_GXS_TUNNEL_DELAY_BETWEEN_RESEND <= now)
+        {
+            RsGxsTunnelStatusItem cs ;
+
+            cs.status = RS_GXS_TUNNEL_FLAG_SERVICE_CLOSED ;
+            cs.service_id = it->first ;
+            cs.PeerId(RsPeerId(tunnel_id)) ;
+
+            if(locked_sendEncryptedTunnelData(&cs))
+            {
+                it->second.last_sent = now ;
+                ++it->second.times_sent ;
+            }
+        }
+        ++it ;
+    }
 }
 
 void p3GxsTunnelService::flush()
@@ -306,6 +357,20 @@ void p3GxsTunnelService::flush()
 		continue ;
 	}
         
+        //     Same thing for a tunnel this side digs, once it is down and the peer closed all the services this side had
+        //     on it.
+
+        if(it->second.status == RS_GXS_TUNNEL_STATUS_TUNNEL_DN && it->second.client_services.empty()
+                && it->second.direction == RsTurtleGenericTunnelItem::DIRECTION_SERVER)
+        {
+            mTurtle->stopMonitoringTunnels(it->second.hash) ;
+            locked_dropPendingData(it->first) ;
+            it = _gxs_tunnel_contacts.erase(it) ;
+            continue ;
+        }
+
+        locked_sendClosedServices(it->first,it->second,now) ;
+
         // 2 - re-digg tunnels that have died out of inaction
         
         if(it->second.last_contact+20+GXS_TUNNEL_KEEP_ALIVE_TIMEOUT < now && it->second.status == RS_GXS_TUNNEL_STATUS_CAN_TALK)
@@ -508,8 +573,9 @@ void p3GxsTunnelService::handleRecvTunnelDataItem(const RsGxsTunnelId& tunnel_id
 				// went to the services listed then, none on a new tunnel: tell it
 				// that the tunnel can talk, or a chat window left open after the
 				// peer closed the conversation stays blocked once it comes back.
-				joined = it2->second.client_services.insert(item->service_id).second
+				joined = !it2->second.client_services.count(item->service_id)
 				         && it2->second.status == RS_GXS_TUNNEL_STATUS_CAN_TALK ;
+				locked_addService(it2->second,item->service_id) ;
 				peer_from = it2->second.to_gxs_id ;
 				is_client_side = (it2->second.direction == RsTurtleGenericDataItem::DIRECTION_SERVER);
 			}
@@ -589,6 +655,56 @@ void p3GxsTunnelService::handleRecvStatusItem(const RsGxsTunnelId& tunnel_id, Rs
 	    notifications.push_back(RS_GXS_TUNNEL_STATUS_REMOTELY_CLOSED) ;
     } // nothing more to do, because the decryption routing will update the last_contact time when decrypting.
 	    break ;
+
+    case RS_GXS_TUNNEL_FLAG_SERVICE_CLOSED:
+    {
+	    // The peer's service left a tunnel that other services still use: only that service is told, the tunnel stays.
+
+	    RsGxsTunnelClientService *service = nullptr ;
+	    {
+		    RS_STACK_MUTEX(mGxsTunnelMtx); /********** STACK LOCKED MTX ******/
+
+		    auto it = _gxs_tunnel_contacts.find(tunnel_id) ;
+
+		    if(it == _gxs_tunnel_contacts.end())
+			    return ;
+
+		    RsGxsTunnelStatusItem *ack = new RsGxsTunnelStatusItem ;
+
+		    ack->status = RS_GXS_TUNNEL_FLAG_SERVICE_CLOSED_ACK ;
+		    ack->service_id = cs->service_id ;
+		    ack->PeerId(RsPeerId(tunnel_id)) ;
+
+		    pendingGxsTunnelItems.push_back(ack) ;
+
+		    // Removed here, so that the service closing the tunnel in turn sends nothing back. It is not there when the
+		    // status is received twice, or when both sides closed.
+
+		    if(it->second.client_services.erase(cs->service_id))
+		    {
+			    auto sit = mRegisteredServices.find(cs->service_id) ;
+
+			    if(sit != mRegisteredServices.end())
+				    service = sit->second ;
+		    }
+		    it->second.closed_services.erase(cs->service_id) ;
+	    }
+
+	    if(service)	// off the mutex, like the other client notifications
+		    service->notifyTunnelStatus(tunnel_id,RS_GXS_TUNNEL_STATUS_REMOTELY_CLOSED) ;
+    }
+	    return ;
+
+    case RS_GXS_TUNNEL_FLAG_SERVICE_CLOSED_ACK:
+    {
+	    RS_STACK_MUTEX(mGxsTunnelMtx); /********** STACK LOCKED MTX ******/
+
+	    auto it = _gxs_tunnel_contacts.find(tunnel_id) ;
+
+	    if(it != _gxs_tunnel_contacts.end())
+		    it->second.closed_services.erase(cs->service_id) ;
+    }
+	    return ;
 
     case RS_GXS_TUNNEL_FLAG_KEEP_ALIVE:
 #ifdef DEBUG_GXS_TUNNEL    
@@ -1809,8 +1925,11 @@ bool p3GxsTunnelService::requestSecuredTunnel(const RsGxsId& to_gxs_id, const Rs
         auto it = _gxs_tunnel_contacts.find(existing_id) ;
 
         if(it != _gxs_tunnel_contacts.end() && it->second.status == RS_GXS_TUNNEL_STATUS_CAN_TALK
-                && it->second.client_services.insert(service_id).second)
+                && !it->second.client_services.count(service_id))
+        {
+            locked_addService(it->second,service_id) ;
             locked_queueStatusNotification(existing_id,service_id,RS_GXS_TUNNEL_STATUS_CAN_TALK) ;
+        }
 
         // Without a hash, turtle is not digging for this contact: the peer dug the tunnel, or the contact was made by a
         // late tunnel of a request that was closed since. This side now wants the tunnel, so it digs: otherwise nobody
@@ -1823,7 +1942,7 @@ bool p3GxsTunnelService::requestSecuredTunnel(const RsGxsId& to_gxs_id, const Rs
 
             it->second.hash = hash_to_dig ;
             it->second.direction = RsTurtleGenericTunnelItem::DIRECTION_SERVER ;
-            it->second.client_services.insert(service_id) ;
+            locked_addService(it->second,service_id) ;
         }
     }
 
@@ -1941,7 +2060,7 @@ void p3GxsTunnelService::startClientGxsTunnelConnection(const RsGxsId& to_gxs_id
             // the same two identities share this tunnel. Register this service as a user of it, otherwise
             // closeExistingTunnel() closes the tunnel as soon as the service that opened it is done with it.
 
-            it->second.client_services.insert(service_id) ;
+            locked_addService(it->second,service_id) ;
 #ifdef DEBUG_GXS_TUNNEL
             std::cerr << "GxsTunnelService:: asking GXS tunnel for a configuration that already exits. Adding service " << std::hex << service_id << std::dec << " to its users." << std::endl;
 #endif
@@ -2111,6 +2230,14 @@ bool p3GxsTunnelService::closeExistingTunnel(const RsGxsTunnelId& tunnel_id, uin
 
 	    if(it->second.client_services.empty())
 		    close_tunnel = true ;
+	    else
+	    {
+		    // The tunnel stays for the other services: the peer has to be told that this one left. Sent again by
+		    // flush() until the peer acknowledges it.
+
+		    it->second.closed_services[service_id] = ServiceClosing() ;
+		    locked_sendClosedServices(tunnel_id,it->second,time(NULL)) ;
+	    }
     }
 
     if(close_tunnel)
