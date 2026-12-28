@@ -385,6 +385,9 @@ public:
 	            const std::vector<RsPeerId>& peers = std::vector<RsPeerId>()
 	        ) override;
 
+	/// @see RsIdentity
+	std::error_condition resetSynchronization() override;
+
 	/**************** RsGixsReputation Implementation ****************/
 
 	// get Reputation.
