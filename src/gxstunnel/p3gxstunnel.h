@@ -108,7 +108,10 @@
 //                +---------------- notify client service that Peer(destination_id, tunnel_hash) is ready to talk to             |
 //                                                                                                                               -
 
+#include <atomic>
+
 #include <turtle/turtleclientservice.h>
+#include <pqi/pqiservicemonitor.h>
 #include <retroshare/rsgxstunnel.h>
 #include <services/p3service.h>
 #include <gxstunnel/rsgxstunnelitems.h>
@@ -117,7 +120,7 @@ class RsGixs ;
 
 static const uint32_t GXS_TUNNEL_AES_KEY_SIZE = 16 ;
 
-class p3GxsTunnelService: public RsGxsTunnelService, public RsTurtleClientService, public p3Service
+class p3GxsTunnelService: public RsGxsTunnelService, public RsTurtleClientService, public p3Service, public pqiServiceMonitor
 {
 public:
     explicit p3GxsTunnelService(RsGixs *pids) ;
@@ -144,6 +147,10 @@ public:
     
     virtual int tick() override;
     virtual RsServiceInfo getServiceInfo() override;
+
+    // derived from pqiServiceMonitor, called when the turtle service of a friend connects or disconnects
+
+    virtual void statusChange(const std::list<pqiServicePeer>& plist) override;
     
 private:
     void flush() ;
@@ -153,7 +160,7 @@ private:
     {
     public:
         GxsTunnelPeerInfo()
-            : last_contact(0), last_keep_alive_sent(0), status(0), direction(0)
+            : last_contact(0), last_keep_alive_sent(0), last_forced_dig(0), status(0), direction(0)
             , total_sent(0), total_received(0)
   #ifndef V07_NON_BACKWARD_COMPATIBLE_CHANGE_004
             , accepts_fast_turtle_items(false)
@@ -163,6 +170,7 @@ private:
 
         rstime_t last_contact ; 		// used to keep track of working connexion
         rstime_t last_keep_alive_sent ;	// last time we sent a keep alive packet.
+        rstime_t last_forced_dig ;	// last time turtle was asked to dig without waiting for its own period.
 
         uint32_t status ;                                     // info: do we have a tunnel ?
         RsPeerId virtual_peer_id;                             // the tunnel we send on, chosen by locked_selectVirtualPeer(). Keys live in GxsTunnelDHInfo.
@@ -242,6 +250,7 @@ private:
     void handleRecvDHPublicKey(RsGxsTunnelDHPublicKeyItem *item) ;
     bool locked_sendDHPublicKey(const DH *dh, const RsGxsId& own_gxs_id, const RsPeerId& virtual_peer_id) ;
     bool locked_initDHSessionKey(DH *&dh);
+    bool locked_handshakeInProgress(const TurtleFileHash& hash) const ;
 	uint64_t locked_getPacketCounter();
 
     TurtleVirtualPeerId virtualPeerIdFromHash(const TurtleFileHash& hash) ;	// ... and to a hash for p3turtle
@@ -272,6 +281,8 @@ private:
     RsMutex  	 mGxsTunnelMtx ;
     
 	uint64_t mCurrentPacketCounter ;
+
+    std::atomic<rstime_t> mLastFriendConnection ;	// a friend that connects may bring a path to the peers we lost
 
     std::map<uint32_t,RsGxsTunnelClientService*> mRegisteredServices ;
     
