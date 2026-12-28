@@ -51,8 +51,8 @@
 #include "retroshare/rsmail.h"
 #include "retroshare/rstor.h"
 #include "retroshare/rsiface.h"
-#include "plugins/pluginmanager.h"
 #include "retroshare/rsversion.h"
+#include "plugins/pluginmanager.h"
 #include "rsserver/rsloginhandler.h"
 #ifdef RS_WEBUI
 #include "jsonapi/p3webui.h"
@@ -141,7 +141,7 @@ RsAccounts* rsAccounts = nullptr;
 const RsInitErrorCategory RsInitErrorCategory::instance;
 
 RsConfigOptions::RsConfigOptions()
-        :
+	:
           autoLogin(false),
           udpListenerOnly(false),
           forcedInetAddress("127.0.0.1"), 	 /* inet address to use.*/
@@ -219,7 +219,7 @@ static const int SSLPWD_LEN = 64;
 
 void RsInit::InitRsConfig()
 {
-    //RsDbg() << "libretroshare version: " << rsHumanReadableVersion();
+    //RsDbg() << "libretroshare version: " << RS_VERSION_FULL;
 
 	rsInitConfig = new RsInitConfig;
 
@@ -310,45 +310,13 @@ bool doPortRestrictions = false;
 #endif
 #endif
 
-/* With CMake the version strings that change at every commit are generated at
- * build time in rsversion_build.h, which must be included only here. Other
- * build systems pass them as compile definitions. */
-#ifdef RS_VERSION_BUILD_HEADER
-#	include "rsversion_build.h"
-#endif
-
-#ifndef RS_BUILD_EXTRA_VERSION
-#	define RS_BUILD_EXTRA_VERSION RS_EXTRA_VERSION
-#endif
-
-#ifndef RS_BUILD_LIB_VERSION_HASH
-#	ifdef RS_LIB_VERSION_HASH
-#		define RS_BUILD_LIB_VERSION_HASH RS_LIB_VERSION_HASH
-#	else
-#		define RS_BUILD_LIB_VERSION_HASH "[version not available]"
-#	endif
-#endif
-
 /**
  * @brief Returns the specific version of the libretroshare engine.
  * This version is retrieved from the git submodule hash during compilation.
  */
-const char* RsInit::libRetroShareVersion()
-{
-	return RS_BUILD_LIB_VERSION_HASH;
-}
-
-const char* rsExtraVersion()
-{
-	return RS_BUILD_EXTRA_VERSION;
-}
-
-const char* rsHumanReadableVersion()
-{
-	return
-	    RS_PRIVATE_STRINGIFY(RS_MAJOR_VERSION) "."
-	    RS_PRIVATE_STRINGIFY(RS_MINOR_VERSION) "."
-	    RS_PRIVATE_STRINGIFY(RS_MINI_VERSION) RS_BUILD_EXTRA_VERSION;
+const char*
+RsInit::libRetroShareVersion() {
+  return RS_VERSION_FULL;
 }
 
 /********
@@ -706,8 +674,8 @@ bool RsInit::LoadCertificates(bool autoLoginNT,LoadCertificateStatus& error_code
         error_code = ERR_NO_ACCOUNT_SELECTED;
         return false;
 	}
-		
-	
+
+
 	if (RsAccounts::AccountPathCertFile() == "")
 	{
 	  std::cerr << "RetroShare needs a certificate" << std::endl;
@@ -722,7 +690,7 @@ bool RsInit::LoadCertificates(bool autoLoginNT,LoadCertificateStatus& error_code
 	}
 
 	//check if password is already in memory
-	
+
 	if(rsInitConfig->passwd == "") {
 		if (RsLoginHandler::getSSLPassword(preferredId,true,rsInitConfig->passwd) == false) {
 #ifdef DEBUG_RSINIT
@@ -778,7 +746,7 @@ bool RsInit::LoadCertificates(bool autoLoginNT,LoadCertificateStatus& error_code
 	// ideally gxs should have its own password
 	rsInitConfig->gxs_passwd = rsInitConfig->passwd;
 	rsInitConfig->passwd = "";
-	
+
 	RsAccounts::storeSelectedAccount();
     return true;
 }
@@ -932,7 +900,7 @@ bool RsInit::isWindowsXP()
     return false;
 #endif
 }
-	
+
 bool RsInit::getStartMinimised()
 {
 	return rsInitConfig->startMinimised;
@@ -986,7 +954,7 @@ void RsInit::SetHiddenLocation(const std::string& hiddenaddress, uint16_t port, 
 #include "retroshare/rsiface.h"
 #include "retroshare/rsturtle.h"
 
-/* global variable now points straight to 
+/* global variable now points straight to
  * ft/ code so variable defined here.
  */
 
@@ -1065,10 +1033,10 @@ RsGRouter *rsGRouter = NULL ;
 #include "pqi/p3peermgr.h"
 #include "pqi/p3linkmgr.h"
 #include "pqi/p3netmgr.h"
-	
+
 #include "tcponudp/tou.h"
 #include "tcponudp/rsudpstack.h"
-	
+
 #ifdef RS_USE_BITDHT
 #include "dht/p3bitdht.h"
 #ifdef RS_USE_DHT_STUNNER
@@ -1336,11 +1304,14 @@ int RsServer::StartupRetroShare()
 		bootstrapfile += "/";
 	bootstrapfile += BITDHT_BOOTSTRAP_FILENAME;
 
+	uint64_t tmp_size;
 	std::string installfile = "";
 #ifndef __ANDROID__
 	installfile = RsAccounts::systemDataDirectory();
 	installfile += "/";
 	installfile += BITDHT_BOOTSTRAP_FILENAME;
+	if(!RsDirUtil::checkFile(installfile,tmp_size))
+		installfile = "";
 #endif
 
     std::string filteredipfile = RsAccounts::AccountDirectory();
@@ -1350,11 +1321,7 @@ int RsServer::StartupRetroShare()
 
     std::cerr << "Checking for DHT bootstrap file: " << bootstrapfile << std::endl;
 
-	/* check if bootstrap file exists...
-	 * if not... copy from dataDirectory
-	 */
-
-	uint64_t tmp_size ;
+	// All this can probably be removed and use the BitDHT bdboot embed feature.
 	if (!RsDirUtil::checkFile(bootstrapfile,tmp_size,true))
 	{
 		RS_INFO("DHT bootstrap file not in ConfigDir: ", bootstrapfile);
@@ -1381,25 +1348,6 @@ int RsServer::StartupRetroShare()
 		            jni::Make<jni::String>(env, bootstrapfile) );
 
 		if(!result) RS_ERR("Failure installing ", bootstrapfile);
-
-#else // def __ANDROID__
-		std::cerr << "Checking for Installation DHT bootstrap file " << installfile << std::endl;
-		if ((installfile != "") && (RsDirUtil::checkFile(installfile,tmp_size)))
-		{
-			std::cerr << "Copying Installation DHT bootstrap file..." << std::endl;
-			if (RsDirUtil::copyFile(installfile, bootstrapfile))
-			{
-				std::cerr << "Installed DHT bootstrap file in configDir" << std::endl;
-			}
-			else
-			{
-				std::cerr << "Failed Installation DHT bootstrap file..." << std::endl;
-			}
-		}
-		else
-		{
-			std::cerr << "No Installation DHT bootstrap file to copy" << std::endl;
-		}
 #endif // def __ANDROID__
 	}
 
@@ -1630,9 +1578,9 @@ int RsServer::StartupRetroShare()
 	mPluginsManager->loadPlugins(plugins_directories) ;
 
 	// Also load some plugins explicitly. This is helpful for
-	// - developping plugins 
+	// - developping plugins
 	//
-	std::vector<RsPlugin *> programatically_inserted_plugins ;		
+	std::vector<RsPlugin *> programatically_inserted_plugins ;
 
 	// Push your own plugins into this list, before the call:
 	//
@@ -1756,12 +1704,12 @@ int RsServer::StartupRetroShare()
         // create GXS Circle service
         RsGxsNetService* gxscircles_ns = new RsGxsNetService(
                         RS_SERVICE_GXS_TYPE_GXSCIRCLE, gxscircles_ds, nxsMgr,
-                        mGxsCircles, mGxsCircles->getServiceInfo(), 
+                        mGxsCircles, mGxsCircles->getServiceInfo(),
 			mReputations, mGxsCircles,mGxsIdService,
 			pgpAuxUtils);
 
 		mGxsCircles->setNetworkExchangeService(gxscircles_ns) ;
-    
+
         /**** Posted GXS service ****/
 
         RsSystemEvent::sendStartupStep(RsStartupStep::OPENING_BOARDS);
@@ -1772,8 +1720,8 @@ int RsServer::StartupRetroShare()
 
         // create GXS photo service
         RsGxsNetService* posted_ns = new RsGxsNetService(
-                        RS_SERVICE_GXS_TYPE_POSTED, posted_ds, nxsMgr, 
-			mPosted, mPosted->getServiceInfo(), 
+                        RS_SERVICE_GXS_TYPE_POSTED, posted_ds, nxsMgr,
+			mPosted, mPosted->getServiceInfo(),
 			mReputations, mGxsCircles,mGxsIdService,
 			pgpAuxUtils);
 
@@ -1861,8 +1809,8 @@ int RsServer::StartupRetroShare()
 
         // create GXS photo service
         RsGxsNetService* photo_ns = new RsGxsNetService(
-                        RS_SERVICE_GXS_TYPE_PHOTO, photo_ds, nxsMgr, 
-			mPhoto, mPhoto->getServiceInfo(), 
+                        RS_SERVICE_GXS_TYPE_PHOTO, photo_ds, nxsMgr,
+			mPhoto, mPhoto->getServiceInfo(),
 			mReputations, mGxsCircles,mGxsIdService,
 			pgpAuxUtils);
 
@@ -1877,8 +1825,8 @@ int RsServer::StartupRetroShare()
 
         // create GXS photo service
         RsGxsNetService* wire_ns = new RsGxsNetService(
-                        RS_SERVICE_GXS_TYPE_WIRE, wire_ds, nxsMgr, 
-			mWire, mWire->getServiceInfo(), 
+                        RS_SERVICE_GXS_TYPE_WIRE, wire_ds, nxsMgr,
+			mWire, mWire->getServiceInfo(),
 			mReputations, mGxsCircles,mGxsIdService,
 			pgpAuxUtils);
 
@@ -2037,7 +1985,7 @@ int RsServer::StartupRetroShare()
 	interfaces.mGxsTunnels = mGxsTunnels;
     interfaces.mReputations     = mReputations;
     interfaces.mPosted          = mPosted;
-    
+
 	mPluginsManager->setInterfaces(interfaces);
 
 	// now add plugin objects inside the loop:
@@ -2088,7 +2036,7 @@ int RsServer::StartupRetroShare()
 		rsBanList = NULL ;
 
 	p3BandwidthControl *mBwCtrl = new p3BandwidthControl(pqih);
-	pqih -> addService(mBwCtrl, true); 
+	pqih -> addService(mBwCtrl, true);
 
 	p3MobileLink *mMobileLink = new p3MobileLink(serviceCtrl);
 	pqih -> addService(mMobileLink, true);
@@ -2275,7 +2223,7 @@ int RsServer::StartupRetroShare()
 		sockaddr_storage_clear(laddr);
 
 		struct sockaddr_in *lap = (struct sockaddr_in *) &laddr;
-		
+
 		lap->sin_family = AF_INET;
 		lap->sin_port = htons(rsInitConfig->port);
 
@@ -2295,6 +2243,7 @@ int RsServer::StartupRetroShare()
 	{
 		std::cout << "RsServer::StartupRetroShare setting up hidden locations" << std::endl;
 
+		#ifdef RS_USE_I2P_SAM3
 		if (rsInitConfig->hiddenNodeI2P) {
 			std::cout << "RsServer::StartupRetroShare setting up SAMv3" << std::endl;
 
@@ -2308,9 +2257,7 @@ int RsServer::StartupRetroShare()
 
 			std::string addr; // will be set by auto proxy service
 			uint16_t port; // unused by SAM
-
 			bool r = autoProxy->initialSetup(autoProxyType::I2PSAM3, addr, port);
-
 			if (r && !addr.empty()) {
 				mPeerMgr->setupHiddenNode(addr, port);
 
@@ -2323,7 +2270,10 @@ int RsServer::StartupRetroShare()
 				std::cerr << "RsServer::StartupRetroShare failed to receive keys" << std::endl;
 				/// TODO add notify for failed i2p setup
 			}
-		} else {
+		}
+		else
+		#endif
+		{
 			mPeerMgr->setupHiddenNode(rsInitConfig->hiddenNodeAddress, rsInitConfig->hiddenNodePort);
 		}
 
@@ -2701,7 +2651,7 @@ std::error_condition RsLoginHelper::createLocationV2(
 	return (ret ? std::error_condition() : RsInitErrorNum::LOGIN_FAILED);
 }
 
-#if !RS_VERSION_AT_LEAST(0,6,6)
+#if !RS_VERSION_ATLEAST(0,6,6,0)
 bool RsLoginHelper::createLocation(
         RsLoginHelper::Location& l, const std::string& password,
         std::string& errorMessage, bool makeHidden, bool makeAutoTor )
@@ -2743,7 +2693,7 @@ bool RsLoginHelper::createLocation(
 	rsNotify->setDisableAskPassword(false);
 	return ret;
 }
-#endif // !RS_VERSION_AT_LEAST(0,6,6)
+#endif // !RS_VERSION_ATLEAST(0,6,6,0)
 
 bool RsLoginHelper::isLoggedIn()
 {

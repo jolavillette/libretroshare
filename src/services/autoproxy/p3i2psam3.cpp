@@ -50,7 +50,7 @@ p3I2pSam3::p3I2pSam3(p3PeerMgr *peerMgr) :
     mConfigLoaded(false), mPeerMgr(peerMgr), mPending(),
     mLastSessionClosed(std::chrono::steady_clock::time_point::min()),
     mLock("p3i2p-sam3")
-#ifdef RS_USE_I2P_SAM3_LIBSAM3
+#ifdef RS_USE_I2P_SAM3
   , mLockSam3Access("p3i2p-sam3-access")
 #endif
 {
