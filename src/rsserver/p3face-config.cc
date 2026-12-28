@@ -170,6 +170,16 @@ void RsServer::rsGlobalShutDown()
 		 * already-connected ones. */
 		if(pqih) { ShutdownStep s("close listener"); pqih->stopListener(); }
 
+		/* Then stop the RsServer tick thread and close the links to our
+		 * friends, before the final save. Left open, the links keep receiving
+		 * during the steps below, seconds long: a mail or a chat line that a
+		 * friend sends meanwhile is taken from him and never saved. Closed now,
+		 * the friends get our TLS close at once, and what they write next waits
+		 * for our next start. Same order as at the end of this function, which
+		 * then finds both stopped. */
+		fullstop();
+		if(pqih) pqih->fullstopAllThreads();
+
 		// save configuration before exit
 		{ ShutdownStep s("save configuration"); ConfigFinalSave(); }
 
