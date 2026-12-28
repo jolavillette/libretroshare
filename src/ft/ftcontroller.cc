@@ -228,7 +228,16 @@ void ftController::threadTick()
 		rstime_t now = time(NULL) ;
 		if(now > last_save_time + SAVE_TRANSFERS_DELAY)
 		{
-            IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_NOW) ;	// normally SAVE_OFTEN, but we're already using a delay system.
+			// Saves the progress of the downloads and of the pending
+			// requests. With neither there is no progress to keep, and a
+			// change of the settings asks for its own save.
+			bool downloading = false;
+			{
+				RS_STACK_MUTEX(ctrlMutex);
+				downloading = !mDownloads.empty() || !mPendingRequests.empty();
+			}
+			if(downloading)
+				IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_NOW) ;	// normally SAVE_OFTEN, but we're already using a delay system.
 			last_save_time = now ;
 		}
 
