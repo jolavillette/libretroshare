@@ -897,6 +897,60 @@ public:
 	virtual void getCurrentExtIPList(std::list<std::string>& ip_list) = 0;
 	virtual void allowServerIPDetermination(bool) = 0;
 	virtual bool resetOwnExternalAddressList() = 0;
+
+	/**
+	 * @brief Clean a node's address history: remove the entries of unknown
+	 *  origin. Its current addresses stay, and the ones known to come from
+	 *  the node itself, from a connection of ours or from the user. (Entries
+	 *  older than the limits of getAddressMaxAges() are dropped anyway, every
+	 *  5 minutes.)
+	 * @jsonapi{development}
+	 * @param[in] sslId id of a friend node, or our own
+	 * @return number of entries removed, -1 if the node is unknown
+	 */
+	virtual int cleanAddressHistory(const RsPeerId& sslId) = 0;
+
+	/**
+	 * @brief Run cleanAddressHistory() on our node and on every friend node.
+	 * @jsonapi{development}
+	 * @return total number of entries removed
+	 */
+	virtual int cleanAllAddressHistories() = 0;
+
+	/**
+	 * @brief Remove one address from a node's address history. A friend's
+	 *  current address equal to it is forgotten too.
+	 * @jsonapi{development}
+	 * @param[in] sslId id of a friend node, or our own
+	 * @param[in] address the address as it starts the entries of
+	 *  RsPeerDetails::ipAddressList, e.g. "ipv4://192.0.2.1:5000"
+	 * @return false if the node is unknown, the address unreadable or not in
+	 *  the history
+	 */
+	virtual bool removeAddressFromHistory( const RsPeerId& sslId,
+	                                       const std::string& address ) = 0;
+
+	/**
+	 * @brief Get the age limits of the address histories: an entry not seen
+	 *  for that many days is dropped (current addresses always stay), at
+	 *  start and every 5 minutes. 0 means no limit.
+	 * @jsonapi{development}
+	 * @param[out] ownDays limit for our own list (default 7)
+	 * @param[out] friendDays limit for the lists of our friend nodes
+	 *  (default 30)
+	 */
+	virtual void getAddressMaxAges(uint32_t& ownDays, uint32_t& friendDays) = 0;
+
+	/**
+	 * @brief Set the age limits of the address histories, saved in the
+	 *  node's configuration and applied at once. See getAddressMaxAges().
+	 * @jsonapi{development}
+	 * @param[in] ownDays limit for our own list, in days, 0 = no limit
+	 * @param[in] friendDays limit for the lists of our friend nodes, in
+	 *  days, 0 = no limit
+	 * @return false if a limit is above 3650 days
+	 */
+	virtual bool setAddressMaxAges(uint32_t ownDays, uint32_t friendDays) = 0;
 	virtual bool getAllowServerIPDetermination() = 0 ;
 
 	/**
