@@ -25,7 +25,7 @@ on:
     - '**/*.md'
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref }}
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
 
 permissions:
@@ -58,7 +58,7 @@ jobs:
       run: >
         brew install
         cmake ninja pkg-config
-        openssl@3 botan@2 sqlcipher miniupnpc json-c
+        openssl@3 botan sqlcipher miniupnpc json-c
         bzip2 zlib doxygen gnu-sed rapidjson
 
     - name: Install rnp
