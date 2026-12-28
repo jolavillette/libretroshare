@@ -567,6 +567,9 @@ void RsInit::startupWebServices(const RsConfigOptions& conf,bool force_start_jso
     }
 #endif
 
+    // before the start: a login through the JSON API uses it, in another thread
+    rsJsonApi = jas;
+
     if(jsonapi_needed)
     {
         RsInfo() << "  Starting JSON API." ;
@@ -575,8 +578,6 @@ void RsInit::startupWebServices(const RsConfigOptions& conf,bool force_start_jso
     }
     else
         RsInfo() << "  Not starting JSON API, since it is currently not required by any service." ;
-
-    rsJsonApi = jas;
 }
 #endif
 
