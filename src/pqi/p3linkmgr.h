@@ -242,6 +242,9 @@ virtual bool 	connectResult(const RsPeerId &id, bool success, bool isIncomingCon
 virtual bool	retryConnect(const RsPeerId &id);
 virtual void	firstItemReceived(const RsPeerId &id);
 
+	/// Try once to connect at the given address, without storing it
+	bool tryConnectTCP(const RsPeerId& id, const sockaddr_storage& addr);
+
 	/* Network Addresses */
 virtual bool 	setLocalAddress(const struct sockaddr_storage &addr);
 virtual bool 	getLocalAddress(struct sockaddr_storage &addr);
