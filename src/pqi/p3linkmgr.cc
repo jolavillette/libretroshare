@@ -1596,6 +1596,34 @@ void p3LinkMgrIMPL::getShownOnlineList(std::list<RsPeerId> &ssl_peers)
 /*******************************************************************/
 /*******************************************************************/
        /*************** External Control ****************/
+bool p3LinkMgrIMPL::tryConnectTCP(
+        const RsPeerId& id, const sockaddr_storage& addr )
+{
+	if(id == getOwnId() || mPeerMgr->isHidden() || mPeerMgr->isHiddenPeer(id))
+		return false;
+
+	RS_STACK_MUTEX(mLinkMtx);
+
+	auto it = mFriendList.find(id);
+	if( it == mFriendList.end() || (it->second.state & RS_PEER_S_CONNECTED) ||
+	        !locked_CheckPotentialAddr(addr) )
+		return false;
+
+	peerConnectAddress pca;
+	pca.addr = addr;
+	pca.type = sockaddr_storage_isPrivateNet(addr) ?
+	            RS_NET_CONN_TCP_LOCAL : RS_NET_CONN_TCP_EXTERNAL;
+	pca.delay = P3CONNMGR_TCP_DEFAULT_DELAY;
+	pca.ts = time(nullptr);
+	pca.period = P3CONNMGR_TCP_DEFAULT_PERIOD;
+	sockaddr_storage_clear(pca.proxyaddr);
+	sockaddr_storage_clear(pca.srcaddr);
+	pca.bandwidth = 0;
+
+	addAddressIfUnique(it->second.connAddrs, pca, true);
+	return locked_ConnectAttempt_Complete(&it->second);
+}
+
 bool   p3LinkMgrIMPL::retryConnect(const RsPeerId &id)
 {
 	/* push all available addresses onto the connect addr stack */
