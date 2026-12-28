@@ -49,5 +49,5 @@ header, and the licence texts are in link:LICENSES[LICENSES].
 
 === Credits
 
-RetroShare was founded by drbob in 2006. libretroshare is developed by Cyril Soler, Gioacchino Mazzurco and the
-RetroShare contributors. The CMake build of this branch comes from the work of David Bears.
+RetroShare was founded by https://github.com/drbob[drbob] in 2006. libretroshare is developed by https://github.com/csoler[Cyril Soler], https://github.com/G10h4ck[Gioacchino Mazzurco] and the
+RetroShare contributors. The CMake build of this branch comes from the work of https://github.com/dbear496[David Bears].
