@@ -175,6 +175,10 @@ virtual int close(); /* BinInterface version of reset() */
 virtual RsFileHash gethash(); /* not used here */
 virtual bool bandwidthLimited() { return true ; }
 
+/// The friend dialed us while the link we dialed to it is fresh: the
+/// listener closes the incoming connection (see pqiperson).
+bool keepsOwnDialedLink();
+
 public:
 
 /// initiate incoming connection.
