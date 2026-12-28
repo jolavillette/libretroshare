@@ -33,6 +33,8 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <system_error>
+#include <errno.h>
+#include <string.h>
 #include <iostream>
 
 #include <openssl/ssl.h>
@@ -1180,7 +1182,10 @@ bool     RsAccountsDetail::GenerateSSLCertificate(const RsPgpId& pgp_id, const s
 	std::string tmpbase = mBaseDirectory + "/" + tmpdir + "/";
 	
 	if(!setupAccount(tmpbase))
+	{
+		errString = "Cannot create the folders of the new node in \"" + tmpbase + "\"";
 		return false ;
+	}
 
 	/* create directory structure */
 	std::string keypath = tmpbase + kPathKeyDirectory + "/";
@@ -1214,6 +1219,7 @@ bool     RsAccountsDetail::GenerateSSLCertificate(const RsPgpId& pgp_id, const s
 	X509_REQ_free(req);
 	if (x509 == NULL) {
 		fprintf(stderr,"RsGenerateCert() Couldn't sign ssl certificate. Probably PGP password is wrong.\n");
+		errString = "Signing the node certificate with your profile key failed: the password may be wrong";
 		return false;
 	}
 
@@ -1239,19 +1245,32 @@ bool     RsAccountsDetail::GenerateSSLCertificate(const RsPgpId& pgp_id, const s
 		FILE *out = NULL;
 		if (NULL == (out = RsDirUtil::rs_fopen(cert_name.c_str(), "w")))
 		{
+			const std::string reason = strerror(errno);
 			fprintf(stderr,"RsGenerateCert() Couldn't create Cert File");
 			fprintf(stderr," : %s\n", cert_name.c_str());
+			errString = "Cannot write the node certificate file \"" + cert_name + "\": " + reason;
 			gen_ok = false;
+		}
+		else
+		{
+			if (!PEM_write_X509(out,x509))
+			{
+				fprintf(stderr,"RsGenerateCert() Couldn't Save Cert");
+				fprintf(stderr," : %s\n", cert_name.c_str());
+				errString = "Cannot write the node certificate file \"" + cert_name + "\"";
+				gen_ok = false;
+			}
+
+			if (fclose(out) != 0 && gen_ok)
+			{
+				const std::string reason = strerror(errno);
+				fprintf(stderr,"RsGenerateCert() Couldn't Save Cert");
+				fprintf(stderr," : %s\n", cert_name.c_str());
+				errString = "Cannot write the node certificate file \"" + cert_name + "\": " + reason;
+				gen_ok = false;
+			}
 		}
 
-		if (!PEM_write_X509(out,x509))
-		{
-			fprintf(stderr,"RsGenerateCert() Couldn't Save Cert");
-			fprintf(stderr," : %s\n", cert_name.c_str());
-			gen_ok = false;
-		}
-	
-		fclose(out);
 		X509_free(x509);
 
         // store location name in a file
@@ -1259,10 +1278,7 @@ bool     RsAccountsDetail::GenerateSSLCertificate(const RsPgpId& pgp_id, const s
             std::cerr << "RsInit::GenerateSSLCertificate() failed to save location name to into file." << std::endl;
 
 	if (!gen_ok)
-	{
-		errString = "Generation of Certificate Failed";
 		return false;
-	}
 
 	/* try to load it, and get Id */
 
@@ -1274,6 +1290,7 @@ bool     RsAccountsDetail::GenerateSSLCertificate(const RsPgpId& pgp_id, const s
 	{
 		RsErr() << __PRETTY_FUNCTION__ << " Cannot check own signature, maybe "
 		        << "the files are corrupted." << std::endl;
+		errString = "Cannot read back the node certificate file \"" + cert_name + "\"";
 		return false;
 	}
 
@@ -1291,7 +1308,8 @@ bool     RsAccountsDetail::GenerateSSLCertificate(const RsPgpId& pgp_id, const s
 	std::cerr << "Mv Config Dir from: " << tmpbase << " to: " << finalbase;
 	std::cerr << std::endl;
 
-	if (!RsDirUtil::renameFile(tmpbase, finalbase))
+	const bool moved = RsDirUtil::renameFile(tmpbase, finalbase);
+	if (!moved)
 	{
 		std::cerr << "rename FAILED" << std::endl;
 	}
@@ -1312,6 +1330,10 @@ bool     RsAccountsDetail::GenerateSSLCertificate(const RsPgpId& pgp_id, const s
 	if (!checkAccount(fullAccountDir, newAccount, mUnsupportedKeys))
 	{
 		std::cerr << "RsInit::GenerateSSLCertificate() Cannot check own signature, maybe the files are corrupted." << std::endl;
+		if (moved)
+			errString = "Cannot load the new node from \"" + fullAccountDir + "\"";
+		else
+			errString = "Cannot move the new node folder \"" + tmpbase + "\" to \"" + finalbase + "\"";
 		return false;
 	}
 
