@@ -351,6 +351,11 @@ int     pqihandler::UpdateRates()
 	float used_bw_in = 0;
 	float used_bw_out = 0;
 
+	// The bandwidth limits provided by peers via BwCtrl. Before coreMtx is locked: BwCtrl sends its items, which
+	// locks coreMtx, while it holds its own mutex.
+	std::map<RsPeerId, RsConfigDataRates> rateMap;
+	rsConfig->getAllBandwidthRates(rateMap);
+
 	/* Lock once rates have been retrieved */
 	RS_STACK_MUTEX(coreMtx); /**************** LOCKED MUTEX ****************/
 
@@ -466,9 +471,6 @@ int     pqihandler::UpdateRates()
 	RsDbg() << "UPDATE_RATES pqihandler::UpdateRates setting new out_max " << out_max_bw << " in_max " << in_max_bw << std::endl;
 #endif
 
-	// retrieve the bandwidth limits provided by peers via BwCtrl
-        std::map<RsPeerId, RsConfigDataRates> rateMap;
-        rsConfig->getAllBandwidthRates(rateMap);
         std::map<RsPeerId, RsConfigDataRates>::iterator rateMap_it;
 
 #ifdef UPDATE_RATES_DEBUG
