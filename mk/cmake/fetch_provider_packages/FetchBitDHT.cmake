@@ -32,7 +32,7 @@ if(NOT FETCH_BitDHT_GIT_TAG)
 	# combo-ncs of our BitDHT fork: dbear's bdboot-embed (43646852a) with the
 	# BitDHT branches of combo merged on top.
 	set(FETCH_BitDHT_GIT_TAG
-		a6b0eaeda9c2e2d82a7ec47fb52a2da6128c782a
+		c30ca6788663da8c5e036490abd5163ca16da480
 	)
 endif()
 
