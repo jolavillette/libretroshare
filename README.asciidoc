@@ -19,6 +19,15 @@ https://gitlab.com/elRepo.io/elRepo.io-android[elRepo.io]
 (let us know if there are more).
 
 
+=== Bleeding Edge
+
+This branch, `bleeding-edge`, is libretroshare as published by its developers, plus our own fixes and features. It is
+the library of the Bleeding Edge builds of RetroShare. It is never rewritten: each change is added on top, and the
+changes made to the official version are merged in regularly.
+
+https://github.com/jolavillette/libretroshare/commits/bleeding-edge[The list of the commits] shows each change with its
+branch, its date and its description.
+
 === Continuous integration
 
 image:https://gitlab.com/RetroShare/libretroshare/badges/master/pipeline.svg[link="https://gitlab.com/RetroShare/libretroshare/-/commits/master",title="pipeline status"]
