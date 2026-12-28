@@ -50,47 +50,6 @@ export HOST_NUM_CPU=1
 -------------------------------------------------------------------------------
 
 
-== Preparing Qt Creator
-
-Now that your environement is set up you should configure Qt Creator for Android
-following the
-link:http://doc.qt.io/qtcreator/creator-developing-android.html[official guide].
-At the end of this step your Qt Creator should recognize the Android compiler
-and the Qt for Android kit.
-
-Your Kit is now ready to use. Now you can open RetroShare as a Qt Creator
-project and in the Projects left menu add the newly created kit if not already
-present, so you can select it on the build type selection button down on the
-left.
-
-Now you need to set properly a few options like `JSONAPI_GENERATOR_EXE` and
-disable some of RetroShare modules like `retroshare-gui` that are not available
-on Android so you will have to go to
-
-_Qt Creator left pane -> Projects -> Build and Run -> Android SOMESTUFF kit ->
-Build Steps -> qmake -> Additional arguments_  +
-
-and add the following configurations (change `Your_Path` according to your
-deployment)
-
-[source,makefile]
--------------------------------------------------------------------------------
-CONFIG+=retroshare_service CONFIG+=rs_jsonapi CONFIG+=no_keywords
-RS_UPNP_LIB=miniupnpc
-JSONAPI_GENERATOR_EXE=Your_Path/jsonapi-generator/src/jsonapi-generator
-NATIVE_LIBS_TOOLCHAIN_PATH=Your_Path/retroshare-android-16-arm/
-CONFIG+=no_retroshare_gui CONFIG+=no_rs_service_webui_terminal_password
-CONFIG+=no_rs_service_terminal_login
-CONFIG+=no_rs_sam3 CONFIG+=no_rs_sam3_libsam3
--------------------------------------------------------------------------------
-
-TIP: Some versions of QtCreator try to find the Android SDK in
-`/opt/android/sdk`. A workaround to this is to make a symbolic link there
-pointing to your SDK installation path, like
-+mkdir -p /opt/android/sdk && ln -s /home/user/android-sdk-linux
-/opt/android/sdk+
-
-
 == Quircks
 
 === Protected Apps
@@ -186,10 +145,7 @@ help you doing it with less headache and hopefully in a reproducible way.
 
 Unfortunately at the time of the last update to this guide, Qt build system
 strips debugging symbols from the package and from the buildroot also if you
-compile with debugging enabled. Fiddling with `qmake` configurations and
-variables like `CONFIG+=debug`, `CONFIG+=force_debug_info` or `QMAKE_STRIP`
-either as commandline arguments or inside retroshare `.pro` and `.pri` files is
-uneffective. IMHO Qt should handle this on itself so it is probably worth
+compile with debugging enabled. IMHO Qt should handle this on itself so it is probably worth
 reporting a bug to them. So to workaround this problem you need to fiddle a bit
 with the Android NDK. In my case I always keep +Debug+ or +Release+ suffix in
 my build directory name depending on what kind of build it is, so I use this
