@@ -59,6 +59,7 @@
 //
 #pragma once
 
+#include <atomic>
 #include "ft/ftsearch.h"
 #include "ft/ftextralist.h"
 #include "retroshare/rsfiles.h"
@@ -292,7 +293,7 @@ class p3FileDatabase: public p3Service, public p3Config, public ftSearch //, pub
         // Local flags and mutexes
 
         mutable RsMutex mFLSMtx ;
-        uint32_t mUpdateFlags ;
+        std::atomic<uint32_t> mUpdateFlags ;	// set by several threads
         std::string mFileSharingDir ;
         rstime_t mLastCleanupTime;
         rstime_t mLastDataRecvTS ;
