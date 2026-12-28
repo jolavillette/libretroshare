@@ -101,14 +101,13 @@ jobs:
         zlib1g-dev libbz2-dev libjson-c-dev libbotan-3-dev rapidjson-dev
         libsqlcipher-dev libminiupnpc-dev libasio-dev libsecret-1-dev doxygen python3
 
+    # BitDHT, libsam3 and udp-discovery-cpp: the commits that the fetched build takes.
     - name: Build BitDHT
       run: |
-        git clone https://github.com/RetroShare/BitDHT.git deps/BitDHT
+        commit=$(grep -oE '^[[:space:]]+[0-9a-f]{40}$' mk/cmake/fetch_provider_packages/FetchBitDHT.cmake)
+        git clone https://github.com/jolavillette/BitDHT.git deps/BitDHT
         cd deps/BitDHT
-        git remote add dbear496 \
-          https://github.com/dbear496/RetroShare_BitDHT.git
-        git fetch --all
-        git checkout dbear496/cmake-refactor
+        git checkout --detach $commit
         cmake -G Ninja -B build -DCMAKE_POSITION_INDEPENDENT_CODE=ON
         cmake --build build -j$(nproc)
 
@@ -134,19 +133,19 @@ jobs:
 
     - name: Build sam3
       run: |
-        git clone https://github.com/i2p/libsam3.git deps/libsam3
+        commit=$(grep -oE '^[[:space:]]+[0-9a-f]{40}$' mk/cmake/fetch_provider_packages/Fetchsam3.cmake)
+        git clone https://github.com/jolavillette/libsam3.git deps/libsam3
         cd deps/libsam3
-        git config set --append \
-          remote.origin.fetch '+refs/pull/*/head:refs/remotes/origin/pr/*'
-        git fetch
-        git checkout origin/pr/30
+        git checkout --detach $commit
         LDFLAGS=-fPIC make -j$(nproc)
 
     - name: Build udp-discovery-cpp
       run: |
-        git clone https://github.com/truvorskameikin/udp-discovery-cpp.git \
+        commit=$(grep -oE '^[[:space:]]+[0-9a-f]{40}$' mk/cmake/fetch_provider_packages/Fetchudp-discovery-cpp.cmake)
+        git clone https://github.com/jolavillette/udp-discovery-cpp.git \
           deps/udp-discovery-cpp
         cd deps/udp-discovery-cpp
+        git checkout --detach $commit
         cmake -G Ninja -B build -DCMAKE_POSITION_INDEPENDENT_CODE=ON
         cmake --build build -j$(nproc)
 
