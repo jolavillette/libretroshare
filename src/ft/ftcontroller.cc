@@ -923,6 +923,7 @@ bool	ftController::handleAPendingRequest()
 					(fit->second)->mCreator->setAvailabilityMap(rsft->compressed_chunk_map) ;
 					(fit->second)->mCreator->setChunkStrategy((FileChunksInfo::ChunkStrategy)(rsft->chunk_strategy)) ;
 					(fit->second)->mState=rsft->state;
+					(fit->second)->mTransfer->setPaused(rsft->state == ftFileControl::PAUSED) ;
 				}
 
 				delete rsft ;
@@ -1446,6 +1447,7 @@ bool 	ftController::FileControl(const RsFileHash& hash, uint32_t flags)
 	{
 		case RS_FILE_CTRL_PAUSE:
 			mit->second->mState = ftFileControl::PAUSED ;
+			mit->second->mTransfer->setPaused(true) ;	// what was asked before still arrives: it is not written
 			std::cerr << "setting state to " << ftFileControl::PAUSED << std::endl ;
 			break;
 
@@ -1460,6 +1462,7 @@ bool 	ftController::FileControl(const RsFileHash& hash, uint32_t flags)
 
 			mit->second->mState = ftFileControl::DOWNLOADING ;
 			std::cerr << "setting state to " << ftFileControl::DOWNLOADING << std::endl ;
+			mit->second->mTransfer->setPaused(false) ;
 			break;
 
 		case RS_FILE_CTRL_FORCE_CHECK:
