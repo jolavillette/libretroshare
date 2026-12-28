@@ -46,3 +46,8 @@ see link:misc/Android/README.asciidoc[the Android page].
 
 The library is mostly under the LGPL-3.0-or-later, a few files under the AGPL-3.0. Each file names its licence in its
 header, and the licence texts are in link:LICENSES[LICENSES].
+
+=== Credits
+
+RetroShare was founded by drbob in 2006. libretroshare is developed by Cyril Soler, Gioacchino Mazzurco and the
+RetroShare contributors. The CMake build of this branch comes from the work of David Bears.
