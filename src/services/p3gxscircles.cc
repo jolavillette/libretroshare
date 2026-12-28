@@ -438,7 +438,8 @@ bool p3GxsCircles::getCirclesSummaries(std::list<RsGroupMetaData>& circles)
 	uint32_t token;
 	RsTokReqOptions opts;
 	opts.mReqType = GXS_REQUEST_TYPE_GROUP_META;
-	if( !requestGroupInfo(token, opts) || waitToken(token) != RsTokenService::COMPLETE )
+	// high priority: several pages read the circles at the same time, and a normal request is cancelled by the next one
+	if( !requestGroupInfo(token, opts, true) || waitToken(token) != RsTokenService::COMPLETE )
     {
         std::cerr << "Cannot get circles summary. Token queue is overloaded?" << std::endl;
         return false;
@@ -453,7 +454,8 @@ bool p3GxsCircles::getCirclesInfo( const std::list<RsGxsGroupId>& circlesIds,
 	uint32_t token;
 	RsTokReqOptions opts;
 	opts.mReqType = GXS_REQUEST_TYPE_GROUP_DATA;
-	if( !requestGroupInfo(token, opts, circlesIds) || waitToken(token) != RsTokenService::COMPLETE )
+	// high priority: several pages read the circles at the same time, and a normal request is cancelled by the next one
+	if( !requestGroupInfo(token, opts, circlesIds, true) || waitToken(token) != RsTokenService::COMPLETE )
     {
         std::cerr << "Cannot get circle info. Token queue is overloaded?" << std::endl;
         return false;
