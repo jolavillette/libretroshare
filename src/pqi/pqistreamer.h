@@ -25,6 +25,7 @@
 #include <stdint.h>               // for uint32_t
 #include "util/rstime.h"                 // for rstime_t
 #include <iostream>               // for operator<<, basic_ostream, cerr, endl
+#include <atomic>                 // for atomic
 #include <list>                   // for list
 #include <map>                    // for map
 
@@ -159,8 +160,8 @@ class pqistreamer: public PQInterface
 		std::list<void *> mOutPkts; // Cntrl / Search / Results queue
 		std::list<RsItem *> mIncoming;
 
-		uint32_t mIncomingSize; // size of mIncoming. To avoid calling linear cost std::list::size()
-		uint32_t mIncomingSize_bytes; // size of Incoming in btyes
+		std::atomic<uint32_t> mIncomingSize; // size of mIncoming. To avoid calling linear cost std::list::size()
+		std::atomic<uint32_t> mIncomingSize_bytes; // size of Incoming in btyes
 
 		// data for network stats.
 		uint64_t mTotalRead;
