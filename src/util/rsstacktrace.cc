@@ -68,6 +68,7 @@ void print_stacktrace(
 
 	/* Skip first address which is print_stacktrace return address itself */
 	auto callerRetPtr = addrlist + 1;
+	const int callersCount = addrlen - 1;
 
 	if(!demangle)
 	{
@@ -78,21 +79,21 @@ void print_stacktrace(
 			return;
 		}
 
-		backtrace_symbols_fd(callerRetPtr, addrlen, outFd);
+		backtrace_symbols_fd(callerRetPtr, callersCount, outFd);
 		return;
 	}
 
 	// resolve addresses into strings containing "filename(function+address)",
 	// this array must be free()-ed
-	char** symbollist = backtrace_symbols(callerRetPtr, addrlen);
+	char** symbollist = backtrace_symbols(callerRetPtr, callersCount);
 
 	// allocate string which will be filled with the demangled function name
 	size_t funcnamesize = 256;
 	char* funcname = (char*)malloc(funcnamesize);
 
-	// iterate over the returned symbol lines. skip the first, it is
-	// the address of this function.
-	for (int i = 1; i < addrlen; i++)
+	// iterate over the returned symbol lines. The address of this function is
+	// not among them.
+	for (int i = 0; i < callersCount; i++)
 	{
 		char *begin_name = 0, *begin_offset = 0, *end_offset = 0;
 
