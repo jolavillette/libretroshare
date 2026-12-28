@@ -38,6 +38,14 @@
 
 class RsGxsChannels;
 
+/// Defined when RsGxsChannels::requestSynchronization() exists, for the code
+/// that builds against several versions of the library.
+#define RS_GXS_CHANNELS_REQUEST_SYNCHRONIZATION 1
+
+/// Defined when RsGxsChannels::resetSynchronization() and
+/// RsGxsForums::resetSynchronization() exist.
+#define RS_GXS_RESET_SYNCHRONIZATION 1
+
 /**
  * Pointer to global instance of RsGxsChannels service implementation
  * @jsonapi{development}
@@ -475,6 +483,25 @@ public:
 	 */
 	virtual bool subscribeToChannel( const RsGxsGroupId& channelId,
 	                                 bool subscribe ) = 0;
+
+	/**
+	 * @brief Ask the friends online for their new channels and posts now, as
+	 *  when the user refreshes a channel. Synchronization happens by itself
+	 *  otherwise: call it only on a request of the user.
+	 * @jsonapi{development}
+	 * @return success or error details
+	 */
+	virtual std::error_condition requestSynchronization() = 0;
+
+	/**
+	 * @brief Forget when each friend last sent channel news, and ask the
+	 *  friends online again at once: they send their whole lists, and what
+	 *  this node lacks comes. It costs data: call it only on a request of the
+	 *  user.
+	 * @jsonapi{development}
+	 * @return success or error details
+	 */
+	virtual std::error_condition resetSynchronization() = 0;
 
     /**
      * \brief Retrieve statistics about the channel service

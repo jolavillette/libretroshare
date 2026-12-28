@@ -203,6 +203,14 @@ RsServiceInfo p3IdService::getServiceInfo()
 
 
 
+std::error_condition p3IdService::resetSynchronization()
+{
+	// The identities have their network service in mNes: RsGenExchange
+	// gets none, as they are asked for one by one.
+	if(!mNes) return std::errc::network_down;
+	return mNes->resetSyncWithFriends();
+}
+
 void p3IdService::setNes(RsNetworkExchangeService *nes)
 {
     RsStackMutex stack(mIdMtx);
