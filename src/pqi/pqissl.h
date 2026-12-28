@@ -25,6 +25,7 @@
 // operating system specific network header.
 #include "pqi/pqinetwork.h"
 
+#include <atomic>
 #include <string>
 #include <map>
 
@@ -237,7 +238,7 @@ bool  	CheckConnectionTimeout();
 
 
 	/* data */
-	bool active;
+	std::atomic<bool> active;	// read without the lock by isactive()
 	bool certvalid;
 
 	int waiting; 
