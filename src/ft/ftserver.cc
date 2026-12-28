@@ -384,6 +384,14 @@ bool ftServer::activateTunnels(const RsFileHash& hash,TransferRequestFlags /* fl
 	return true ;
 }
 
+void ftServer::reDiggTunnels(const RsFileHash& hash)
+{
+	RsFileHash hash_of_hash ;
+	encryptHash(hash,hash_of_hash) ;
+
+	mTurtleRouter->forceReDiggTunnels(hash_of_hash) ;
+}
+
 bool ftServer::setDestinationDirectory(const RsFileHash& hash,const std::string& directory)
 {
 	return mFtController->setDestinationDirectory(hash,directory);
