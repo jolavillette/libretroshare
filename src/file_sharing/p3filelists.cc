@@ -1371,7 +1371,11 @@ void p3FileDatabase::getExtraFilesDirDetails_locked(void *ref,DirectoryStorage::
 		d.prow = 0;//fi-1 ;
 		d.type = DIR_TYPE_PERSON;
 		d.hash.clear() ;
-        d.size   = tmp_extrafiles.size();
+        // as for a real directory: the number of files, and their total size
+        d.count  = tmp_extrafiles.size();
+        d.size   = 0;
+        for(const FileInfo& f: tmp_extrafiles)
+            d.size += f.size;
 		d.max_mtime = time(NULL);
 		d.mtime     = time(NULL);
 		d.name = "[Extra List]";
