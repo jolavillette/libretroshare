@@ -160,6 +160,10 @@ struct RsGxsPostedEvent: RsEvent
 	std::vector<RsGxsMessageId> mPostedMsgIds;
 	bool mPostedMsgsRead;
 
+	/** For new messages, comments and votes: true when they were published by this
+	 * node, false when they were received from a friend. */
+	bool mPublishedByUs = false;
+
 	///* @see RsEvent @see RsSerializable
 	void serial_process( RsGenericSerializer::SerializeJob j,RsGenericSerializer::SerializeContext& ctx) override
 	{
@@ -170,6 +174,7 @@ struct RsGxsPostedEvent: RsEvent
 		RS_SERIAL_PROCESS(mPostedThreadId);
 		RS_SERIAL_PROCESS(mPostedMsgIds);
 		RS_SERIAL_PROCESS(mPostedMsgsRead);
+		RS_SERIAL_PROCESS(mPublishedByUs);
 	}
 
 	~RsGxsPostedEvent() override;

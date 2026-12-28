@@ -196,6 +196,10 @@ struct RsGxsForumEvent: RsEvent
 	std::list<RsGxsId> mModeratorsAdded;
 	std::list<RsGxsId> mModeratorsRemoved;
 
+	/** For new messages, comments and votes: true when they were published by this
+	 * node, false when they were received from a friend. */
+	bool mPublishedByUs = false;
+
 	///* @see RsEvent @see RsSerializable
 	void serial_process(
 	        RsGenericSerializer::SerializeJob j,
@@ -207,6 +211,7 @@ struct RsGxsForumEvent: RsEvent
 		RS_SERIAL_PROCESS(mForumMsgId);
 		RS_SERIAL_PROCESS(mModeratorsAdded);
 		RS_SERIAL_PROCESS(mModeratorsRemoved);
+		RS_SERIAL_PROCESS(mPublishedByUs);
 	}
 
 	~RsGxsForumEvent() override;
