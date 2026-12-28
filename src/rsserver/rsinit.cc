@@ -62,6 +62,11 @@
 #ifdef RS_EMBEDED_FRIEND_SERVER
 #include "friend_server/fsmanager.h"
 #endif
+#include "retroshare/rsfriendserver.h"
+
+// Defined in every build: the JSON API refers to it, and answers "not ready" while it is null (no friend server
+// client in the build, or a profile that is not an automatic Tor one).
+/*extern*/ RsFriendServer *rsFriendServer = nullptr;
 
 #include <list>
 #include <string>
@@ -1448,10 +1453,17 @@ int RsServer::StartupRetroShare()
 #ifdef RS_EMBEDED_FRIEND_SERVER
     // setup friend server
 
+    FriendServerManager *friendServerManager = nullptr;
+
     if(RsAccounts::isTorAuto())
     {
         auto tmp = new FriendServerManager();
         rsFriendServer = tmp;
+        friendServerManager = tmp;
+
+        // Stopped with the other service threads at shutdown: left running, it called rsPeers after AuthPGP
+        // was gone (crash at quit). Started by startIfEnabled() below, or by the user.
+        mRegisteredServiceThreads.push_back(tmp);
         mConfigMgr->addConfiguration("fsmanager.cfg", tmp);
         RsFileHash tmpHash;
         tmp->loadConfiguration(tmpHash) ;
@@ -2371,6 +2383,11 @@ int RsServer::StartupRetroShare()
     if(broadcastDiscoveryService)
         startServiceThread(broadcastDiscoveryService, "Broadcast Discovery");
 #endif // def RS_BROADCAST_DISCOVERY
+
+#ifdef RS_EMBEDED_FRIEND_SERVER
+    if(friendServerManager)
+        friendServerManager->startIfEnabled();
+#endif
 
 	ftserver->StartupThreads();
 	ftserver->ResumeTransfers();
