@@ -2563,6 +2563,12 @@ bool  p3PeerMgrIMPL::loadList(std::list<RsItem *>& load)
     RsPeerId ownId = getOwnId();
 	bool am_I_a_hidden_node = isHiddenNode(ownId) ;
 
+    /* The own node's item sets the network mode, the local and the external
+     * address, and each change resets the network (up to half a second each:
+     * the UDP stacks wait for their receive thread). Reset it once, after the
+     * loop. */
+    mNetMgr->holdNetReset();
+
     /* load the list of peers */
     std::list<RsItem *>::iterator it;
     for(it = load.begin(); it != load.end(); ++it)
@@ -2776,6 +2782,8 @@ bool  p3PeerMgrIMPL::loadList(std::list<RsItem *>& load)
 
 	    delete (*it);
     }
+
+    mNetMgr->releaseNetReset();
 
     {
 	    /* set missing groupIds */
