@@ -285,6 +285,7 @@ void p3GxsChannels::notifyChanges(std::vector<RsGxsNotify *> &changes)
 
 					ev->mChannelMsgId = msgChange->mMsgId;
 					ev->mChannelGroupId = msgChange->mGroupId;
+					ev->mPublishedByUs = (msgChange->getType() == RsGxsNotify::TYPE_PUBLISHED);
 
                     if(nullptr != dynamic_cast<RsGxsCommentItem*>(msgChange->mNewMsgItem))
                     {
