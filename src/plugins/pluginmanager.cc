@@ -20,6 +20,8 @@
  *                                                                             *
  *******************************************************************************/
 #include <string.h>
+#include <algorithm>
+#include <cctype>
 
 #include "pluginmanager.h"
 #include <dirent.h>
@@ -36,9 +38,11 @@
 #include <util/rsdir.h>
 #include <retroshare/rsversion.h>
 #include <util/folderiterator.h>
+#include <util/rsdebug.h>
 #include <ft/ftserver.h>
 #include <retroshare/rsplugin.h>
 #include <retroshare/rsfiles.h>
+#include <retroshare/rsinit.h>
 #include <pqi/pqiservice.h>
 #include <plugins/rscacheservice.h>
 #include <plugins/rspqiservice.h>
@@ -113,8 +117,49 @@ bool RsPluginManager::acceptablePluginName(const std::string& name)
 #endif
 }
 
+// Name of a plugin whatever the platform and the version: libRetroChess.so, RetroChess.dll -> retrochess
+static std::string pluginKey(const std::string& file_name)
+{
+	std::string name = RsDirUtil::getFileName(file_name) ;
+	name = name.substr(0, name.rfind('.')) ;
+	std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return std::tolower(c) ; }) ;
+	return name.compare(0, 3, "lib") == 0 ? name.substr(3) : name ;
+}
+
+// Plugins shipped but not loaded until the user enables them, each with the file it
+// writes in the profile once it has been used: they stay on for those who use them.
+static const std::map<std::string,std::string> off_by_default_plugins = {
+	{ "retrochess", "retrochess_history.json" }
+} ;
+
+void RsPluginManager::setUserChoice(const RsFileHash& hash, bool enabled)
+{
+	for(const PluginInfo& info: _plugins)
+		if(info.file_hash == hash)
+		{
+			_user_choices[pluginKey(info.file_name)] = enabled ;
+			IndicateConfigChanged() ;
+			return ;
+		}
+}
+
+bool RsPluginManager::wantedPlugin(const std::string& plugin_name) const
+{
+	const std::string key = pluginKey(plugin_name) ;
+
+	auto choice = _user_choices.find(key) ;
+	if(choice != _user_choices.end())
+		return choice->second ;
+
+	auto off = off_by_default_plugins.find(key) ;
+	return off == off_by_default_plugins.end() ||
+	       RsDirUtil::fileExists(RsAccounts::AccountDirectory() + "/" + off->second) ;
+}
+
 void RsPluginManager::disablePlugin(const RsFileHash& hash)
 {
+	setUserChoice(hash, false) ;
+
     std::set<RsFileHash>::iterator it = _accepted_hashes.find(hash) ;
 	
 	if(it != _accepted_hashes.end())
@@ -135,6 +180,8 @@ void RsPluginManager::disablePlugin(const RsFileHash& hash)
 
 void RsPluginManager::enablePlugin(const RsFileHash& hash)
 {
+	setUserChoice(hash, true) ;
+
 	if(_accepted_hashes.find(hash) == _accepted_hashes.end())
 	{
 		std::cerr << "RsPluginManager::enablePlugin(): inserting hash " << hash << " in white list" << std::endl;
@@ -340,6 +387,13 @@ bool RsPluginManager::loadPlugin(const std::string& plugin_name,bool first_time)
 	PluginInfo& pinfo(_plugins.back()) ;
 
 	std::cerr << "    -> hash = " << pinfo.file_hash << std::endl;
+
+	if(!_allow_all_plugins && !wantedPlugin(plugin_name))
+	{
+		RsInfo() << "plugins: " << plugin_name << " is not loaded, it can be enabled in Preferences > Plugins" ;
+		pinfo.status = PLUGIN_STATUS_REJECTED_HASH ;
+		return false ;
+	}
 
 	// A plugin listed in a plugins.sha1 file next to the executable was built with it:
 	// no question, unless the user disabled it.
@@ -562,6 +616,8 @@ bool RsPluginManager::loadList(std::list<RsItem*>& list)
 					reference_executable_hash = RsFileHash(kit->value) ;
 					std::cerr << "   Reference executable hash: " << kit->value << std::endl;
 				}
+				else if((*kit).key == "ENABLED_PLUGIN" || (*kit).key == "DISABLED_PLUGIN")
+					_user_choices[(*kit).value] = (*kit).key == "ENABLED_PLUGIN" ;
 				else if((*kit).key == "ACCEPTED")
 				{
                     accepted_hash_candidates.insert(RsFileHash((*kit).value)) ;
@@ -623,6 +679,9 @@ bool RsPluginManager::saveList(bool& cleanup, std::list<RsItem*>& list)
         witem->tlvkvs.pairs.push_back( RsTlvKeyValue( "REJECTED", (*it).toStdString() ) ) ;
 		std::cerr << "  " << *it << " : " << "REJECTED" << std::endl;
 	}
+
+	for(const auto& choice: _user_choices)
+		witem->tlvkvs.pairs.push_back( RsTlvKeyValue( choice.second ? "ENABLED_PLUGIN" : "DISABLED_PLUGIN", choice.first ) ) ;
 
 	list.push_back(witem) ;
 

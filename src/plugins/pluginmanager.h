@@ -22,6 +22,7 @@
 #pragma once
 
 #include <string>
+#include <map>
 #include <set>
 #include <vector>
 #include <retroshare/rsplugin.h>
@@ -137,6 +138,13 @@ class RsPluginManager: public RsPluginHandler, public p3Config
 		bool loadPlugin(const std::string& shared_library_name, bool first_time) ;
         RsFileHash hashPlugin(const std::string& shared_library_name) ;
 
+		// Records the choice of the user for the plugin with this hash, by name.
+		void setUserChoice(const RsFileHash& hash, bool enabled) ;
+
+		// False when the user disabled this plugin, or when it is off by default and
+		// the user neither enabled nor used it.
+		bool wantedPlugin(const std::string& shared_library_name) const ;
+
 		std::vector<PluginInfo> _plugins ;
 
 		// Should allow
@@ -151,6 +159,7 @@ class RsPluginManager: public RsPluginHandler, public p3Config
         std::set<RsFileHash> _accepted_hashes ; // accepted hash values for reference executable hash.
         std::set<RsFileHash> _rejected_hashes ; // rejected hash values for reference executable hash.
 		std::set<RsFileHash> _manifest_hashes ; // hashes listed in the plugins.sha1 files, see loadPluginManifests().
+		std::map<std::string,bool> _user_choices ; // plugin name -> enabled by the user or not. Unlike the hashes, it holds across updates.
         RsFileHash _current_executable_hash ;		// At all times, the list of accepted plugins should be related to the current hash of the executable.
 		bool _allow_all_plugins ;
 
