@@ -593,3 +593,85 @@ int	WinToUnixError(int error)
 
 #endif
 /******************* WINDOWS SPECIFIC PART ******************/
+
+bool getLocalAddressPrefixLength( const sockaddr_storage& addr,
+                                  uint8_t& prefixLength )
+{
+	bool found = false;
+
+#ifdef WINDOWS_SYS
+	DWORD bf_size = 16000;
+	IP_ADAPTER_ADDRESSES* adapter_addresses =
+	        (IP_ADAPTER_ADDRESSES*) rs_malloc(bf_size);
+	if(adapter_addresses == NULL) return false;
+
+	if( GetAdaptersAddresses( AF_UNSPEC,
+	                          GAA_FLAG_SKIP_MULTICAST |
+	                          GAA_FLAG_SKIP_DNS_SERVER |
+	                          GAA_FLAG_SKIP_FRIENDLY_NAME,
+	                          NULL, adapter_addresses, &bf_size )
+	        == ERROR_SUCCESS )
+		for( IP_ADAPTER_ADDRESSES* adapter = adapter_addresses;
+		     adapter && !found; adapter = adapter->Next )
+			for( IP_ADAPTER_UNICAST_ADDRESS* address =
+			         adapter->FirstUnicastAddress;
+			     address && !found; address = address->Next )
+			{
+				sockaddr_storage tmp;
+				sockaddr_storage_clear(tmp);
+				if( sockaddr_storage_copyip( tmp,
+				        *reinterpret_cast<sockaddr_storage*>(
+				            address->Address.lpSockaddr ) ) &&
+				    sockaddr_storage_sameip(tmp, addr) )
+				{
+					prefixLength = address->OnLinkPrefixLength;
+					found = true;
+				}
+			}
+	free(adapter_addresses);
+#else // not  WINDOWS_SYS => Linux and other unixes
+	struct ifaddrs *ifsaddrs, *ifa;
+	if(getifaddrs(&ifsaddrs) != 0) return false;
+
+	for(ifa = ifsaddrs; ifa && !found; ifa = ifa->ifa_next)
+	{
+		if(!ifa->ifa_addr || !ifa->ifa_netmask || !(ifa->ifa_flags & IFF_UP))
+			continue;
+
+		sockaddr_storage tmp;
+		sockaddr_storage_clear(tmp);
+		if( !sockaddr_storage_copyip(
+		         tmp, *reinterpret_cast<sockaddr_storage*>(ifa->ifa_addr) ) ||
+		    !sockaddr_storage_sameip(tmp, addr) ) continue;
+
+		/* The family of the address: some systems leave the one of the
+		 * netmask unset. */
+		const uint8_t* mask;
+		size_t len;
+		switch(ifa->ifa_addr->sa_family)
+		{
+		case AF_INET:
+			mask = reinterpret_cast<const uint8_t*>(
+			    &reinterpret_cast<sockaddr_in*>(ifa->ifa_netmask)->sin_addr );
+			len = 4;
+			break;
+		case AF_INET6:
+			mask = reinterpret_cast<sockaddr_in6*>(ifa->ifa_netmask)
+			        ->sin6_addr.s6_addr;
+			len = 16;
+			break;
+		default:
+			continue;
+		}
+
+		uint8_t bits = 0;
+		for(size_t i = 0; i < len; ++i)
+			for(uint8_t b = mask[i]; b; b <<= 1) ++bits;
+		prefixLength = bits;
+		found = true;
+	}
+	freeifaddrs(ifsaddrs);
+#endif // WINDOWS_SYS
+
+	return found;
+}
