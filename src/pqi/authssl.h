@@ -35,6 +35,7 @@
 #include "pqi/p3cfgmgr.h"
 #include "util/rsmemory.h"
 #include "retroshare/rsevents.h"
+#include "retroshare/rspeers.h"
 #include "retroshare/rsinit.h"
 
 /**
@@ -64,6 +65,9 @@ public:
 
 	RS_DEPRECATED_FOR(AuthSSL::instance())
 	static AuthSSL* getAuthSSL();
+
+	/// Post the event of a refused connection, unless this caller or too many others had one lately.
+	static void postRefusedConnection(std::shared_ptr<RsAuthSslConnectionAutenticationEvent> ev);
 
 	/* Initialisation Functions (Unique) */
 	virtual bool validateOwnCertificate(X509 *x509, EVP_PKEY *pkey) = 0;
