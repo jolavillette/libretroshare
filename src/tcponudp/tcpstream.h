@@ -122,6 +122,7 @@ int     dumpstate(std::ostream &out);
 
 uint32	genSequenceNo();
 bool 	isOldSequence(uint32 tst, uint32 curr);
+bool 	isAcceptableAck(uint32 ackno);
 
 	RsMutex tcpMtx;
 
