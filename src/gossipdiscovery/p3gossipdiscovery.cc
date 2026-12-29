@@ -241,7 +241,76 @@ RsPgpId p3discovery2::getPGPId(const RsPeerId &id)
 
 int p3discovery2::tick()
 {
+	resumeCheckedPeers();
 	return handleIncoming();
+}
+
+// The peer may not be the friend it claims to be: only its own contact info, its
+// own PGP key and its request for ours (it may be waiting for it) are handled.
+bool p3discovery2::isAllowedBeforeCertCheck(const RsItem* item)
+{
+	if(auto contact = dynamic_cast<const RsDiscContactItem*>(item))
+		return contact->sslId == item->PeerId();
+
+	if(auto key = dynamic_cast<const RsDiscPgpKeyItem*>(item))
+		return key->pgpKeyId == rsPeers->getGPGId(item->PeerId());
+
+	if(auto list = dynamic_cast<const RsDiscPgpListItem*>(item))
+		return list->mode == RsGossipDiscoveryPgpListMode::GETCERT &&
+		       list->pgpIdSet.ids.size() == 1 &&
+		       *list->pgpIdSet.ids.begin() == AuthPGP::getPgpOwnId();
+
+	return false;
+}
+
+void p3discovery2::resumeCheckedPeers()
+{
+	static const rstime_t WARNING_DELAY = 60;
+
+	std::map<RsPeerId, UncheckedPeer> checked;
+	{
+		RS_STACK_MUTEX(mDiscMtx);
+		const rstime_t now = time(nullptr);
+
+		for(auto it = mUncheckedPeers.begin(); it != mUncheckedPeers.end();)
+			if(!mLinkMgr->isCertCheckPending(it->first))
+			{
+				checked.insert(*it);
+				it = mUncheckedPeers.erase(it);
+			}
+			else
+			{
+				if(it->second.since && !it->second.warned && now > it->second.since + WARNING_DELAY)
+				{
+					it->second.warned = true;
+					RsWarn() << __PRETTY_FUNCTION__ << " friend " << it->first
+					         << ", added by short invite, has not sent its PGP key: "
+					         << "all services but discovery stay closed. Adding its "
+					         << "full certificate solves this." << std::endl;
+				}
+				++it;
+			}
+	}
+
+	for(const auto& p: checked)
+	{
+		// left by a link that is closed now
+		if(!mServiceCtrl->isPeerConnected(getServiceInfo().mServiceType, p.first)) continue;
+
+		// updatePgpFriendList() may have removed it while its key was not accepted
+		addFriend(p.first);
+
+		// Our contact info makes the peer send its friend list again: the
+		// first one was ignored. The peer does not repeat its identities.
+		sendOwnContactInfo(p.first);
+
+		peerState ps;
+		mPeerMgr->getOwnNetStatus(ps);
+		if(ps.vs_disc != RS_VS_DISC_OFF) sendPGPList(p.first);
+
+		if(!p.second.identities.empty())
+			recvIdentityList(p.first, p.second.identities);
+	}
 }
 
 int p3discovery2::handleIncoming()
@@ -262,7 +331,18 @@ int p3discovery2::handleIncoming()
 
         Dbg4() << __PRETTY_FUNCTION__ << " Received item: " << *item << std::endl;
 
-		if((contact = dynamic_cast<RsDiscContactItem *>(item)) != nullptr)
+		if(mLinkMgr->isCertCheckPending(item->PeerId()) && !isAllowedBeforeCertCheck(item))
+		{
+			if((gxsidlst = dynamic_cast<RsDiscIdentityListItem *>(item)) != nullptr)
+			{
+				RS_STACK_MUTEX(mDiscMtx);
+				mUncheckedPeers[item->PeerId()].identities = gxsidlst->ownIdentityList;
+			}
+			else RsInfo() << __PRETTY_FUNCTION__ << " ignoring discovery item from "
+			         << item->PeerId() << ": its certificate is not checked yet, "
+			         << "PGP key missing." << std::endl;
+		}
+		else if((contact = dynamic_cast<RsDiscContactItem *>(item)) != nullptr)
 		{
 			if (item->PeerId() == contact->sslId)
 				recvOwnContactInfo(item->PeerId(), contact);
@@ -331,18 +411,24 @@ void p3discovery2::sendOwnContactInfo(const RsPeerId &sslid)
 #endif
 		sendItem(pkt);
 
-        RsDiscIdentityListItem *pkt2 = new RsDiscIdentityListItem();
+		// not to a peer that may not be our friend: see resumeCheckedPeers()
+		if(!mLinkMgr->isCertCheckPending(sslid)) sendOwnIdentityList(sslid);
+	}
+}
 
-        rsIdentity->getOwnIds(pkt2->ownIdentityList,true);
-        pkt2->PeerId(sslid) ;
+void p3discovery2::sendOwnIdentityList(const RsPeerId &sslid)
+{
+	RsDiscIdentityListItem *pkt2 = new RsDiscIdentityListItem();
+
+	rsIdentity->getOwnIds(pkt2->ownIdentityList,true);
+	pkt2->PeerId(sslid) ;
 
 #ifdef P3DISC_DEBUG
-		std::cerr << "p3discovery2::sendOwnContactInfo() sending own signed identity list:" << std::endl;
-        for(auto it(pkt2->ownIdentityList.begin());it!=pkt2->ownIdentityList.end();++it)
-            std::cerr << "  identity: " << (*it).toStdString() << std::endl;
+	std::cerr << "p3discovery2::sendOwnIdentityList() sending own signed identity list:" << std::endl;
+	for(auto it(pkt2->ownIdentityList.begin());it!=pkt2->ownIdentityList.end();++it)
+		std::cerr << "  identity: " << (*it).toStdString() << std::endl;
 #endif
-		sendItem(pkt2);
-	}
+	sendItem(pkt2);
 }
 
 void p3discovery2::recvOwnContactInfo(const RsPeerId &fromId, const RsDiscContactItem *item)
@@ -429,6 +515,9 @@ void p3discovery2::recvOwnContactInfo(const RsPeerId &fromId, const RsDiscContac
 		requestPGPCertificate(det.gpg_id, fromId);
         return;
 	}
+
+	// The key just came: the rest is for when the certificate is checked with it.
+	if(mLinkMgr->isCertCheckPending(fromId)) return;
 
 	// This information will be sent out to online peers, at the receipt of their PGPList.
 	// It is important that PGPList is received after the OwnContactItem.
@@ -1047,14 +1136,11 @@ void p3discovery2::recvPGPCertificateRequest( const RsPeerId& fromId, const RsDi
 #ifdef P3DISC_DEBUG
 	std::cerr << __PRETTY_FUNCTION__ << " from " << fromId << std::endl;
 #endif
+    // Our own key is always sent: a friend who added us by short invite needs it
+    // to check our certificate. The other ones only if discovery is on.
+
     peerState ps;
     mPeerMgr->getOwnNetStatus(ps);
-
-    if(ps.vs_disc == RS_VS_DISC_OFF)
-    {
-        std::cerr << "(WW) refusing PGP certificate request from " << fromId << " because discovery is OFF" << std::endl;
-		return;
-    }
 
     RsPgpId ownPgpId = AuthPGP::getPgpOwnId();
 	for(const RsPgpId& pgpId : item->pgpIdSet.ids)
@@ -1171,10 +1257,19 @@ void p3discovery2::statusChange(const std::list<pqiServicePeer> &plist)
 #ifdef P3DISC_DEBUG
             std::cerr << "p3discovery2::statusChange() Starting Disc with: " << pit->id << std::endl;
 #endif
+            {
+                RS_STACK_MUTEX(mDiscMtx);
+                if(mLinkMgr->isCertCheckPending(pit->id))
+                    mUncheckedPeers[pit->id].since = time(nullptr);
+            }
             sendOwnContactInfo(pit->id);
         }
         else if (pit->actions & RS_SERVICE_PEER_DISCONNECTED)
         {
+            {
+                RS_STACK_MUTEX(mDiscMtx);
+                mUncheckedPeers.erase(pit->id);
+            }
             std::cerr << "p3discovery2::statusChange() Disconnected: " << pit->id << std::endl;
         }
 

@@ -286,6 +286,17 @@ bool p3ServiceControl::peerHasPermissionForService_locked(const RsPeerId &peerId
 	std::cerr << std::endl;
 #endif
 
+	// We don't know yet that this peer is the friend it claims to be: only what
+	// is needed to get its PGP key and to keep the link alive.
+	if (mLinkMgr->isCertCheckPending(peerId))
+	{
+		mCertCheckPending.insert(peerId);
+
+		if (serviceId != RsServiceInfo::RsServiceInfoUIn16ToFullServiceId(RS_SERVICE_TYPE_DISC) &&
+		    serviceId != RsServiceInfo::RsServiceInfoUIn16ToFullServiceId(RS_SERVICE_TYPE_HEARTBEAT))
+			return false;
+	}
+
 	std::map<uint32_t, RsServicePermissions>::iterator it;
 	it = mServicePermissionMap.find(serviceId);
 	if (it == mServicePermissionMap.end())
@@ -878,6 +889,8 @@ void	p3ServiceControl::removePeer(const RsPeerId &peerId)
 	std::cerr << std::endl;
 #endif
 
+	mCertCheckPending.erase(peerId);
+
 	ServicePeerFilter originalFilter;
 	bool hadFilter = false;
 	{
@@ -1035,6 +1048,7 @@ bool p3ServiceControl::isPeerConnected(uint32_t serviceId, const RsPeerId &peerI
 
 void	p3ServiceControl::tick()
 {
+	openCheckedLinks();
 	notifyAboutFriends();
 	notifyServices();
 
@@ -1042,6 +1056,25 @@ void	p3ServiceControl::tick()
 	std::cerr << "p3ServiceControl::tick()";
 	std::cerr << std::endl;
 #endif
+}
+
+void	p3ServiceControl::openCheckedLinks()
+{
+	RsStackMutex stack(mCtrlMtx); /***** LOCK STACK MUTEX ****/
+
+	for(auto it = mCertCheckPending.begin(); it != mCertCheckPending.end(); )
+	{
+		if (mLinkMgr->isCertCheckPending(*it))
+		{
+			++it;
+			continue;
+		}
+		const RsPeerId peerId = *it;
+		it = mCertCheckPending.erase(it);
+
+		mUpdatedSet.insert(peerId); // tell the peer which services it can use now
+		updateFilterByPeer_locked(peerId);
+	}
 }
 
 // configuration.

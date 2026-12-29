@@ -171,6 +171,13 @@ virtual bool	connectAttempt(const RsPeerId &id, struct sockaddr_storage &raddr,
 virtual bool 	connectResult(const RsPeerId &id, bool success, bool isIncomingConnection, uint32_t flags, const struct sockaddr_storage &remote_peer_address) = 0;
 virtual bool	retryConnect(const RsPeerId &id) = 0;
 
+	/* Peers whose certificate is not checked yet (short invite friend, PGP key
+	 * still missing). Set by pqissl when a link becomes active, cleared when its
+	 * certificate is checked, not when it closes: what is left in the queues must
+	 * not be taken for data of a checked peer. */
+virtual void	setCertCheckPending(const RsPeerId &id, bool pending) = 0;
+virtual bool	isCertCheckPending(const RsPeerId &id) = 0;
+
 	/* Network Addresses */
 virtual bool 	setLocalAddress(const struct sockaddr_storage &addr) = 0;
 virtual bool 	getLocalAddress(struct sockaddr_storage &addr) = 0;
@@ -227,6 +234,9 @@ virtual bool	connectAttempt(const RsPeerId &id, struct sockaddr_storage &raddr,
 	
 virtual bool 	connectResult(const RsPeerId &id, bool success, bool isIncomingConnection, uint32_t flags, const struct sockaddr_storage &remote_peer_address);
 virtual bool	retryConnect(const RsPeerId &id);
+
+virtual void	setCertCheckPending(const RsPeerId &id, bool pending);
+virtual bool	isCertCheckPending(const RsPeerId &id);
 
 	/* Network Addresses */
 virtual bool 	setLocalAddress(const struct sockaddr_storage &addr);
@@ -332,6 +342,8 @@ private:
 
 	std::map<RsPeerId, peerConnectState> mFriendList;
 	std::map<RsPeerId, peerConnectState> mOthersList;
+
+	std::set<RsPeerId> mCertCheckPending;
 
 	/* relatively static list of banned ip addresses */
 	std::list<struct sockaddr_storage> mBannedIpList;

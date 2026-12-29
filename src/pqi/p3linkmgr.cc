@@ -318,6 +318,20 @@ void p3LinkMgrIMPL::tick()
 }
 
 
+void p3LinkMgrIMPL::setCertCheckPending(const RsPeerId &id, bool pending)
+{
+	RS_STACK_MUTEX(mLinkMtx);
+	if (pending) mCertCheckPending.insert(id);
+	else mCertCheckPending.erase(id);
+}
+
+bool p3LinkMgrIMPL::isCertCheckPending(const RsPeerId &id)
+{
+	RS_STACK_MUTEX(mLinkMtx);
+	return mCertCheckPending.find(id) != mCertCheckPending.end();
+}
+
+
 void    p3LinkMgrIMPL::statusTick()
 {
 	/* iterate through peers ... 
