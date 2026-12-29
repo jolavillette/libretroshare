@@ -200,6 +200,12 @@ virtual int reset_locked();
 	int accept_locked( SSL *ssl, int fd,
 	                   const sockaddr_storage& foreign_addr );
 
+	/// Check the PGP signature of the certificate the peer presented. For a
+	/// friend added by short invite whose PGP key we don't have yet, the check
+	/// stays pending: tick() does it when the key is there.
+	/// @return false if the link must be closed
+	bool checkPeerCertificate_locked(SSL* ssl, bool& pending);
+
 	// A little bit of information to describe 
 	// the SSL state, this is needed
 	// to allow full Non-Blocking Connect behaviour.
@@ -239,6 +245,7 @@ bool  	CheckConnectionTimeout();
 	/* data */
 	bool active;
 	bool certvalid;
+	bool mCertCheckPending; // for ssl_connection, see checkPeerCertificate_locked()
 
 	int waiting; 
 
