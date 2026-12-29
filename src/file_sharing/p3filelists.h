@@ -60,7 +60,6 @@
 #pragma once
 
 #include <functional>
-
 #include "ft/ftsearch.h"
 #include "ft/ftextralist.h"
 #include "retroshare/rsfiles.h"
@@ -314,7 +313,7 @@ class p3FileDatabase: public p3Service, public p3Config, public ftSearch //, pub
 
         mutable RsMutex mFLSMtx ;
         mutable uint32_t mRemoteSearchesInProgress ;	// protected by mFLSMtx: cleanup() deletes no remote list while > 0
-        uint32_t mUpdateFlags ;
+        std::atomic<uint32_t> mUpdateFlags ;	// set by several threads
         std::string mFileSharingDir ;
         rstime_t mLastCleanupTime;
         rstime_t mLastDataRecvTS ;
