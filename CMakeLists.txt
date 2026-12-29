@@ -92,14 +92,18 @@ option(
 	OFF )
 
 option(
-	RS_FORUM_DEEP_INDEX
-	"Xapian based full text index and search of GXS forums"
-	OFF )
-
-option(
 	RS_BRODCAST_DISCOVERY
 	"Local area network peer discovery via udp-discovery-cpp"
 	ON )
+
+option(
+	RS_EFS
+	"Friend server client: a Tor node asks a friend server for its first friends"
+	OFF )
+
+set(
+	RS_EFS_SERVER "" CACHE STRING
+	"Friend server built in, <onion address>:<port>: used until the user sets another, on by default" )
 
 option(
 	RS_DH_PRIME_INIT_CHECK
@@ -159,6 +163,12 @@ option(
 	OFF )
 
 option(
+	RS_VOIP
+	"Build the VOIP service: audio and video calls with friend nodes and \
+	distant chat correspondents. The front end does the capture and the codecs"
+	OFF )
+
+option(
 	RS_LIBRETROSHARE_STANDALONE_INSTALL
 	"Install libretroshare as a stand-alone library"
 	OFF )
@@ -195,6 +205,28 @@ option(
 option(
 	RS_ANDROID
 	"Enable when compiling libretroshare for Android"
+	OFF )
+
+# Auto-login stores the node password in the system keyring: libsecret on
+# Linux, the Keychain on macOS, DPAPI on Windows. None of them on mobile.
+if( NOT RS_ANDROID AND NOT IOS AND
+    ( CMAKE_SYSTEM_NAME STREQUAL "Linux" OR
+      CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR WIN32 ) )
+	set(RS_AUTOLOGIN_DEFAULT ON)
+else()
+	set(RS_AUTOLOGIN_DEFAULT OFF)
+endif()
+option(
+	RS_AUTOLOGIN
+	"Let the user store the node password in the system keyring to log in \
+	 without typing it (Remember Password). Needs libsecret-1 on Linux"
+	${RS_AUTOLOGIN_DEFAULT} )
+
+cmake_dependent_option(
+	RS_FORUM_CONTENT_SEARCH
+	"Full text search of the content of the forum posts (SQLite FTS4 index)"
+	ON
+	"NOT RS_ANDROID"
 	OFF )
 
 cmake_dependent_option(
@@ -246,8 +278,8 @@ set(
 
 ################################################################################
 
-# Git is optional: it is only used to stamp versions (git describe, with a
-# Source_Version file fallback for source tarballs) and by the FetchContent
+# Git is optional: it is only used to stamp versions (git describe; a source
+# tarball carries a Source_Version file instead) and by the FetchContent
 # network fallbacks, which are guarded by RS_FETCH_MISSING_DEPS.
 find_package(Git)
 
@@ -369,6 +401,19 @@ target_link_libraries(${PROJECT_NAME} PRIVATE ${CMAKE_DL_LIBS})
 find_package(Threads REQUIRED)
 target_link_libraries(${PROJECT_NAME} PRIVATE Threads::Threads)
 
+# The GXS message deserialisation in RsGenExchange::getMsgData() is an OpenMP
+# loop. Without the compiler flag the pragma is ignored and the loop runs
+# serially, so link OpenMP when the toolchain provides it. Not on Android: the
+# NDK's libomp would have to be shipped in the APK. RS_ANDROID, not ANDROID:
+# the Android toolchain script configures without the NDK toolchain file, so
+# CMake never sets ANDROID there.
+if(NOT RS_ANDROID)
+	find_package(OpenMP)
+	if(OpenMP_CXX_FOUND)
+		target_link_libraries(${PROJECT_NAME} PRIVATE OpenMP::OpenMP_CXX)
+	endif(OpenMP_CXX_FOUND)
+endif(NOT RS_ANDROID)
+
 find_package(OpenSSL REQUIRED)
 target_include_directories(${PROJECT_NAME} PRIVATE ${OPENSSL_INCLUDE_DIR})
 target_link_libraries(${PROJECT_NAME} PRIVATE OpenSSL::SSL OpenSSL::Crypto)
@@ -399,6 +444,14 @@ if(RS_RNPLIB)
 		set(BUILD_SHARED_LIBS ${RNPLIB_BUILD_SHARED})
 		set(DOWNLOAD_GTEST OFF)
 		set(ENABLE_DOC OFF CACHE BOOL "Disable librnp docs" FORCE)
+		## RFC 9580 (v6 keys) is not used by RetroShare. rnp turns it on by
+		## default (rnp bec6f958) with OpenSSL 3 or Botan 3.6 and newer, and off
+		## with an older Botan; keep it off so every platform builds the same rnp.
+		set(ENABLE_CRYPTO_REFRESH OFF CACHE BOOL "Disable librnp RFC 9580 support" FORCE)
+		## Post-quantum algorithms are not used either. rnp turns them on by
+		## default (rnp bfccc49b) with Botan 3.10 and newer or OpenSSL 3.5 and
+		## newer; same reason.
+		set(ENABLE_PQC Off CACHE STRING "Disable librnp post-quantum support" FORCE)
 	endmacro()
 
 	macro(rnplib_restore_build_options)
@@ -613,13 +666,23 @@ if(RS_JSON_API)
 		"${JSONAPI_GENERATOR_SOURCE_DIR}/jsonapi-generator.py" )
 
 	file(READ "src/jsonapi/jsonapi-generator-doxygen.conf" DOXYFILE_CONTENT)
+	# Doxygen reads the whole source tree: the header of a service that is not
+	# built is left out, or its JSON API wrappers would reference a missing
+	# instance.
+	set(JSON_API_EXCLUDED_HEADERS "")
+	if(NOT RS_VOIP)
+		string(APPEND JSON_API_EXCLUDED_HEADERS
+			"	${CMAKE_CURRENT_SOURCE_DIR}/src/retroshare/rsvoip.h" )
+	endif()
+
 	string(APPEND DOXYFILE_CONTENT
 		"\nOUTPUT_DIRECTORY=${JSONAPI_GENERATOR_OUTPUT_DIR}\n"
 		"INPUT=${CMAKE_CURRENT_SOURCE_DIR}/src/\n"
 		"EXCLUDE="
 		"	${CMAKE_CURRENT_SOURCE_DIR}/src/tests"
 		"	${CMAKE_CURRENT_SOURCE_DIR}/src/unused"
-		"	${CMAKE_CURRENT_SOURCE_DIR}/src/unfinished\n"
+		"	${CMAKE_CURRENT_SOURCE_DIR}/src/unfinished"
+		"${JSON_API_EXCLUDED_HEADERS}\n"
 	)
 	file(WRITE "${JSON_API_GENERATOR_DOXYFILE}" "${DOXYFILE_CONTENT}")
 
@@ -735,12 +798,9 @@ endif(RS_JSON_API)
 
 ################################################################################
 
-if(RS_FORUM_DEEP_INDEX)
-	find_package(Xapian REQUIRED)
-	target_link_libraries(${PROJECT_NAME} PRIVATE ${XAPIAN_LIBRARIES})
-
-	target_compile_definitions(${PROJECT_NAME} PUBLIC RS_DEEP_FORUMS_INDEX)
-endif(RS_FORUM_DEEP_INDEX)
+if(RS_FORUM_CONTENT_SEARCH)
+	target_compile_definitions(${PROJECT_NAME} PUBLIC RS_FORUM_CONTENT_SEARCH)
+endif(RS_FORUM_CONTENT_SEARCH)
 
 ################################################################################
 
@@ -822,6 +882,13 @@ if(RS_GXSTHEWIRE)
 		${PROJECT_NAME} PUBLIC RS_USE_WIRE )
 endif(RS_GXSTHEWIRE)
 
+# PUBLIC: front ends that link libretroshare see whether it carries the VOIP
+# service (rsVoip).
+if(RS_VOIP)
+	target_compile_definitions(
+		${PROJECT_NAME} PUBLIC RS_VOIP )
+endif(RS_VOIP)
+
 if(RS_BRODCAST_DISCOVERY)
 	## TODO: upstream option to disable tests building
 	set(BUILD_EXAMPLE OFF CACHE BOOL "Do not build udp-discovery-cpp examples")
@@ -841,11 +908,12 @@ if(RS_BRODCAST_DISCOVERY)
 			${PROJECT_NAME} PRIVATE "${UDP_DISCOVERY_DEVEL_DIR}" )
 	else()
 		rs_fetch_fallback_guard(udp-discovery-cpp)
+		# Same commit as the supportlibs/udp-discovery-cpp submodule: peers on
+		# the local network only find each other with the same protocol.
 		FetchContent_Declare(
 			udp-discovery-cpp
-			GIT_REPOSITORY "https://github.com/truvorskameikin/udp-discovery-cpp.git"
-			GIT_TAG "origin/master"
-			GIT_SHALLOW TRUE
+			GIT_REPOSITORY "https://github.com/jolavillette/udp-discovery-cpp.git"
+			GIT_TAG 437786ad13b98be829505afd5a679ebca8c032ae
 			GIT_PROGRESS TRUE
 			TIMEOUT 10
 		)
@@ -861,6 +929,17 @@ if(RS_BRODCAST_DISCOVERY)
 
 	target_compile_definitions(${PROJECT_NAME} PUBLIC RS_BROADCAST_DISCOVERY)
 endif(RS_BRODCAST_DISCOVERY)
+
+if(RS_EFS)
+	target_compile_definitions(${PROJECT_NAME} PUBLIC RS_EMBEDED_FRIEND_SERVER)
+
+	# On the one file that reads it: changing the server does not rebuild the whole lib.
+	if(RS_EFS_SERVER)
+		set_source_files_properties(
+			src/friend_server/fsmanager.cc PROPERTIES
+			COMPILE_DEFINITIONS "RS_EFS_DEFAULT_SERVER=\"${RS_EFS_SERVER}\"" )
+	endif()
+endif(RS_EFS)
 
 if(NOT RS_WARN_DEPRECATED)
 	target_compile_definitions(${PROJECT_NAME} PRIVATE RS_NO_WARN_DEPRECATED)
@@ -893,6 +972,32 @@ endif(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 if(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
 	target_link_libraries(${PROJECT_NAME} PRIVATE "-framework Cocoa")
 endif()
+
+################################################################################
+
+if(RS_AUTOLOGIN)
+	# PUBLIC: the GUI and the service show their auto-login options with it
+	target_compile_definitions(${PROJECT_NAME} PUBLIC RS_AUTOLOGIN)
+
+	if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+		find_package(PkgConfig REQUIRED)
+		pkg_check_modules(LIBSECRET IMPORTED_TARGET libsecret-1)
+		if(NOT LIBSECRET_FOUND)
+			message(FATAL_ERROR
+				"RS_AUTOLOGIN needs libsecret-1 (Debian/Ubuntu: libsecret-1-dev, "
+				"Fedora: libsecret-devel, Arch: libsecret). Install it, or "
+				"configure with -DRS_AUTOLOGIN=OFF to build without auto-login." )
+		endif()
+		target_link_libraries(${PROJECT_NAME} PRIVATE PkgConfig::LIBSECRET)
+		target_compile_definitions(${PROJECT_NAME} PRIVATE HAS_LIBSECRET)
+	elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin")
+		target_link_libraries(
+			${PROJECT_NAME} PRIVATE
+			"-framework Security" "-framework CoreFoundation" )
+	elseif(WIN32)
+		target_link_libraries(${PROJECT_NAME} PRIVATE crypt32)
+	endif()
+endif(RS_AUTOLOGIN)
 
 ################################################################################
 
@@ -930,56 +1035,48 @@ if( NOT RS_MAJOR_VERSION STREQUAL "" AND
 	message(STATUS "libRetroShare version ${RS_MAJOR_VERSION}.${RS_MINOR_VERSION}.${RS_MINI_VERSION}${RS_EXTRA_VERSION} defined in command line")
 	set(V_VERSION_SET ON)
 else()
-	set(V_GIT_DESCRIBE_OUTPUT "")
 	set(V_GIT_DESCRIBE_REGEXP "^v([0-9]+).([0-9]+).([0-9]+)(.*)\n$")
 
-	execute_process(
-		COMMAND ${GIT_EXECUTABLE} describe --tags --long --match v*.*.*
-		WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-		OUTPUT_VARIABLE V_GIT_DESCRIBE_OUTPUT
-		RESULT_VARIABLE V_GIT_RESULT ) # Avoid CMake failure if git fails
+	# A source tarball made from the RetroShare super-project stores the output
+	# of `git describe --tags --long --match v*.*.*` in a Source_Version file
+	# next to this CMakeLists.txt. When the file exists it is the truth: read it
+	# before asking git, because the tarball may be unpacked inside another git
+	# repository (git-buildpackage, or any other checkout) whose tags do not
+	# describe libretroshare. The trailing newline is re-appended so the same
+	# regexp as the git output applies.
+	set(V_VERSION_FILE "${CMAKE_CURRENT_SOURCE_DIR}/Source_Version")
+	set(V_DESCRIBE_OUTPUT "")
+	if(EXISTS "${V_VERSION_FILE}")
+		file(READ "${V_VERSION_FILE}" V_DESCRIBE_OUTPUT)
+		string(STRIP "${V_DESCRIBE_OUTPUT}" V_DESCRIBE_OUTPUT)
+		set(V_DESCRIBE_OUTPUT "${V_DESCRIBE_OUTPUT}\n")
+		set(V_DESCRIBE_SOURCE "Source_Version file")
+	else()
+		execute_process(
+			COMMAND ${GIT_EXECUTABLE} describe --tags --long --match v*.*.*
+			WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+			OUTPUT_VARIABLE V_DESCRIBE_OUTPUT
+			RESULT_VARIABLE V_GIT_RESULT ) # Avoid CMake failure if git fails
+		if(NOT V_GIT_RESULT EQUAL 0)
+			set(V_DESCRIBE_OUTPUT "")
+		endif()
+		set(V_DESCRIBE_SOURCE "git")
+	endif()
 
-	if( V_GIT_RESULT EQUAL 0 AND
-	    V_GIT_DESCRIBE_OUTPUT MATCHES "${V_GIT_DESCRIBE_REGEXP}" )
+	if(V_DESCRIBE_OUTPUT MATCHES "${V_GIT_DESCRIBE_REGEXP}")
 		string(
 			REGEX REPLACE
 			"${V_GIT_DESCRIBE_REGEXP}" "\\1;\\2;\\3;\\4"
-			V_GIT_DESCRIBE_LIST ${V_GIT_DESCRIBE_OUTPUT} )
+			V_GIT_DESCRIBE_LIST ${V_DESCRIBE_OUTPUT} )
 		list(GET V_GIT_DESCRIBE_LIST 0 RS_MAJOR_VERSION)
 		list(GET V_GIT_DESCRIBE_LIST 1 RS_MINOR_VERSION)
 		list(GET V_GIT_DESCRIBE_LIST 2 RS_MINI_VERSION)
 		list(GET V_GIT_DESCRIBE_LIST 3 RS_EXTRA_VERSION)
 
-		message("libRetroShare version ${RS_MAJOR_VERSION}.${RS_MINOR_VERSION}.${RS_MINI_VERSION}${RS_EXTRA_VERSION} determined via git")
+		message("libRetroShare version ${RS_MAJOR_VERSION}.${RS_MINOR_VERSION}.${RS_MINI_VERSION}${RS_EXTRA_VERSION} determined via ${V_DESCRIBE_SOURCE}")
 		set(V_VERSION_SET ON)
 	else()
-		# Source tarball fallback: an unpacked source tarball carries no git
-		# metadata, so the tarball preparation script stores the output of
-		# `git describe --tags --long --match v*.*.*` in a Source_Version file
-		# next to this CMakeLists.txt. The trailing newline is re-appended so
-		# the same regexp as the git path applies.
-		set(V_VERSION_FILE "${CMAKE_CURRENT_SOURCE_DIR}/Source_Version")
-		set(V_FILE_DESCRIBE_OUTPUT "")
-		if(EXISTS "${V_VERSION_FILE}")
-			file(READ "${V_VERSION_FILE}" V_FILE_DESCRIBE_OUTPUT)
-			string(STRIP "${V_FILE_DESCRIBE_OUTPUT}" V_FILE_DESCRIBE_OUTPUT)
-			set(V_FILE_DESCRIBE_OUTPUT "${V_FILE_DESCRIBE_OUTPUT}\n")
-		endif()
-		if(V_FILE_DESCRIBE_OUTPUT MATCHES "${V_GIT_DESCRIBE_REGEXP}")
-			string(
-				REGEX REPLACE
-				"${V_GIT_DESCRIBE_REGEXP}" "\\1;\\2;\\3;\\4"
-				V_GIT_DESCRIBE_LIST ${V_FILE_DESCRIBE_OUTPUT} )
-			list(GET V_GIT_DESCRIBE_LIST 0 RS_MAJOR_VERSION)
-			list(GET V_GIT_DESCRIBE_LIST 1 RS_MINOR_VERSION)
-			list(GET V_GIT_DESCRIBE_LIST 2 RS_MINI_VERSION)
-			list(GET V_GIT_DESCRIBE_LIST 3 RS_EXTRA_VERSION)
-
-			message("libRetroShare version ${RS_MAJOR_VERSION}.${RS_MINOR_VERSION}.${RS_MINI_VERSION}${RS_EXTRA_VERSION} determined via Source_Version file")
-			set(V_VERSION_SET ON)
-		else()
-			message(WARNING "Determining libRetroShare version via git or Source_Version failed please specify it through CMake command line arguments!")
-		endif()
+		message(WARNING "Determining libRetroShare version via ${V_DESCRIBE_SOURCE} failed please specify it through CMake command line arguments!")
 	endif()
 endif()
 
@@ -998,21 +1095,19 @@ endif(V_VERSION_SET)
 # Ported from the qmake build (libretroshare.pro RS_LIB_VERSION_HASH block):
 # describe the libretroshare submodule itself and drop the leading 'v' to
 # match the GUI version style. Used only inside libretroshare, hence PRIVATE.
-execute_process(
-	COMMAND ${GIT_EXECUTABLE} describe --tags --always --dirty
-	WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
-	OUTPUT_VARIABLE RS_LIB_VERSION_HASH
-	OUTPUT_STRIP_TRAILING_WHITESPACE
-	RESULT_VARIABLE V_GIT_HASH_RESULT ) # Avoid CMake failure if git fails
-
-# Source tarball fallback: reuse the Source_Version file (see the version
-# detection above) when git metadata is absent.
-if(NOT V_GIT_HASH_RESULT EQUAL 0 OR RS_LIB_VERSION_HASH STREQUAL "")
-	if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Source_Version")
-		file(READ "${CMAKE_CURRENT_SOURCE_DIR}/Source_Version" RS_LIB_VERSION_HASH)
-		string(STRIP "${RS_LIB_VERSION_HASH}" RS_LIB_VERSION_HASH)
-		set(V_GIT_HASH_RESULT 0)
-	endif()
+# A source tarball carries a Source_Version file (see the version detection
+# above): read it first, for the same reason as there.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/Source_Version")
+	file(READ "${CMAKE_CURRENT_SOURCE_DIR}/Source_Version" RS_LIB_VERSION_HASH)
+	string(STRIP "${RS_LIB_VERSION_HASH}" RS_LIB_VERSION_HASH)
+	set(V_GIT_HASH_RESULT 0)
+else()
+	execute_process(
+		COMMAND ${GIT_EXECUTABLE} describe --tags --always --dirty
+		WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+		OUTPUT_VARIABLE RS_LIB_VERSION_HASH
+		OUTPUT_STRIP_TRAILING_WHITESPACE
+		RESULT_VARIABLE V_GIT_HASH_RESULT ) # Avoid CMake failure if git fails
 endif()
 
 if(V_GIT_HASH_RESULT EQUAL 0 AND NOT RS_LIB_VERSION_HASH STREQUAL "")
@@ -1022,7 +1117,7 @@ if(V_GIT_HASH_RESULT EQUAL 0 AND NOT RS_LIB_VERSION_HASH STREQUAL "")
 		${PROJECT_NAME}
 		PRIVATE RS_LIB_VERSION_HASH="${RS_LIB_VERSION_HASH}" )
 else()
-	message(WARNING "Determining libRetroShare engine hash via git failed")
+	message(WARNING "Determining libRetroShare engine hash via git or Source_Version failed")
 endif()
 
 ################################################################################
@@ -1062,7 +1157,15 @@ if(RS_CPPTRACE_STACKTRACE)
       GIT_PROGRESS TRUE
       TIMEOUT 10
     )
+    # Always link cpptrace (and the libdwarf it fetches) statically into
+    # libretroshare. Both default to BUILD_SHARED_LIBS, which is ON when
+    # libretroshare itself is shared (Windows): they then come out as DLLs
+    # that nothing deploys next to the executable, and it refuses to start.
+    set(SAVED_BUILD_SHARED_LIBS ${BUILD_SHARED_LIBS})
+    set(BUILD_SHARED_LIBS OFF)
+    set(CPPTRACE_BUILD_SHARED OFF CACHE BOOL "cpptrace as a static library" FORCE)
     FetchContent_MakeAvailable(cpptrace)
+    set(BUILD_SHARED_LIBS ${SAVED_BUILD_SHARED_LIBS})
     target_link_libraries(${PROJECT_NAME} PRIVATE cpptrace::cpptrace)
     target_compile_definitions(
         ${PROJECT_NAME} PRIVATE RS_JEREMY_RIFKIN_CPPTRACE )

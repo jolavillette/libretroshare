@@ -25,6 +25,7 @@
 #include <stdint.h>               // for uint32_t
 #include "util/rstime.h"                 // for rstime_t
 #include <iostream>               // for operator<<, basic_ostream, cerr, endl
+#include <atomic>                 // for atomic
 #include <list>                   // for list
 #include <map>                    // for map
 
@@ -70,6 +71,13 @@ class pqistreamer: public PQInterface
 		virtual int     getQueueSize(bool in); // extracting data.
 		virtual int     getQueueSize_bytes(bool in); // size of incoming queue in bytes
 		virtual int     gatherStatistics(std::list<RSTrafficClue>& outqueue_stats,std::list<RSTrafficClue>& inqueue_stats); // extracting data.
+
+		/// Every item sent and received through any streamer since the core
+		/// started, by service and by peer. Either map may be null.
+		static void getCumulativeTraffic(
+		        std::map<uint16_t, RsCumulativeTrafficStats>* byService,
+		        std::map<RsPeerId, RsCumulativeTrafficStats>* byPeer );
+		static void clearCumulativeTraffic(bool byPeer, bool byService);
         
             	// mutex protected versions of RateInterface calls.
             	virtual void setRate(bool b,float f) ;
@@ -80,9 +88,9 @@ class pqistreamer: public PQInterface
 		virtual float getMaxRate(bool b) ;
 		virtual float getMaxRate_locked(bool b);
 
-		/* Public getters for cumulative traffic */
-		uint64_t getTotalRead() const { return (uint64_t)mTotalRead; }
-		uint64_t getTotalSent() const { return (uint64_t)mTotalSent; }
+		/// Bytes read and sent by this streamer since it was made, all its
+		/// links included. Takes mStreamerMtx.
+		void getTotals(uint64_t& in, uint64_t& out);
 
 	protected:
        		virtual int reset() ;
@@ -152,8 +160,8 @@ class pqistreamer: public PQInterface
 		std::list<void *> mOutPkts; // Cntrl / Search / Results queue
 		std::list<RsItem *> mIncoming;
 
-		uint32_t mIncomingSize; // size of mIncoming. To avoid calling linear cost std::list::size()
-		uint32_t mIncomingSize_bytes; // size of Incoming in btyes
+		std::atomic<uint32_t> mIncomingSize; // size of mIncoming. To avoid calling linear cost std::list::size()
+		std::atomic<uint32_t> mIncomingSize_bytes; // size of Incoming in btyes
 
 		// data for network stats.
 		uint64_t mTotalRead;
@@ -185,7 +193,7 @@ class pqistreamer: public PQInterface
 
 		bool mAcceptsPacketSlicing ;
 		rstime_t mLastSentPacketSlicingProbe ;
-		void locked_addTrafficClue(const RsItem *pqi, uint32_t pktsize, std::list<RSTrafficClue> &lst);
+		void locked_addTrafficClue(const RsItem *pqi, uint32_t pktsize, std::list<RSTrafficClue> &lst, bool incoming);
 		RsItem *addPartialPacket(const void *block, uint32_t len, uint32_t slice_packet_id,bool packet_starting,bool packet_ending,uint32_t& total_len);
         
 		std::map<uint32_t,PartialPacketRecord> mPartialPackets ;

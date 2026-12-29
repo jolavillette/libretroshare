@@ -26,16 +26,168 @@
 #include "pqi/pqibin.h"
 #include "pqi/pqistore.h"
 #include <errno.h>
+#include <chrono>
+#include <functional>
+#if defined(__linux__) || defined(__APPLE__)
+#include <pthread.h>
+#endif
+#include <condition_variable>
+#include <deque>
+#include <mutex>
+#include <set>
+#include <thread>
 #include <rsserver/p3face.h>
 #include <util/rsdiscspace.h>
 #include "util/rsstring.h"
+#include "util/rssteptimer.h"
 
 #include "rsitems/rsconfigitems.h"
+#include "util/rsdebug.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <system_error>
+#include <thread>
+#include <vector>
+
+#ifdef WINDOWS_SYS
+#include <windows.h>
+#else
+#include <time.h>
+#endif
 
 /*
 #define CONFIG_DEBUG 1
 */
 #define BACKEDUP_SAVE
+
+/* Each config file is sealed with the node key: one RSA decryption per file,
+ * around 10 ms on a phone. p3ConfigMgr::loadConfiguration() reads and decrypts
+ * all the files in parallel first, and p3Config::loadAttempt() takes its file
+ * from here instead of reading it again. */
+static std::mutex sDecryptedFilesMtx;
+static std::map<std::string, std::unique_ptr<BinEncryptedFileInterface>>
+        sDecryptedFiles;
+
+/* RS_CONFIG_DECRYPT_PROBE=1 logs one CONFIG-DECRYPT line per file (thread,
+ * size, start and wall time of the read and decryption), one per thread
+ * (files, start, wall and CPU time) and a summary.
+ * RS_CONFIG_DECRYPT_THREADS=<n> sets the number of threads, to compare. */
+static double threadCpuMs()
+{
+#ifdef WINDOWS_SYS
+	FILETIME c, e, k, u;
+	if(!GetThreadTimes(GetCurrentThread(), &c, &e, &k, &u))
+		return -1;
+	auto ms = [](const FILETIME& f)
+	{ return double(uint64_t(f.dwHighDateTime) << 32 | f.dwLowDateTime) / 1e4; };
+	return ms(k) + ms(u);
+#else
+	timespec ts;
+	if(clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0)
+		return -1;
+	return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
+#endif
+}
+
+static double msSince(std::chrono::steady_clock::time_point t0)
+{
+	return std::chrono::duration<double, std::milli>(
+	            std::chrono::steady_clock::now() - t0 ).count();
+}
+
+static std::string baseName(const std::string& path)
+{
+	size_t p = path.find_last_of("/\\");
+	return p == std::string::npos ? path : path.substr(p + 1);
+}
+
+static void decryptFilesAhead(const std::vector<std::string>& files)
+{
+	static const bool probe = getenv("RS_CONFIG_DECRYPT_PROBE") != nullptr;
+	const auto t0 = std::chrono::steady_clock::now();
+
+	std::vector<std::unique_ptr<BinEncryptedFileInterface>> bios(files.size());
+	std::atomic<size_t> next(0);
+
+	auto worker = [&](size_t thread)
+	{
+		const auto w0 = std::chrono::steady_clock::now();
+		const double cpu0 = probe ? threadCpuMs() : 0;
+		size_t done = 0;
+
+		for(size_t i = next++; i < files.size(); i = next++)
+		{
+			const auto f0 = std::chrono::steady_clock::now();
+			std::unique_ptr<BinEncryptedFileInterface> bio(
+			            new BinEncryptedFileInterface(
+			                files[i].c_str(),
+			                BIN_FLAGS_HASH_DATA | BIN_FLAGS_READABLE ));
+			const bool ok = bio->decryptAll();
+			if(probe)
+				RsInfo() << "CONFIG-DECRYPT file " << baseName(files[i])
+				         << " thread " << thread
+				         << " bytes " << bio->getFileSize()
+				         << " ms " << msSince(f0)
+				         << " start_ms " << std::chrono::duration<double, std::milli>(f0 - t0).count()
+				         << (ok ? "" : " FAILED");
+			if(ok)
+				bios[i] = std::move(bio);
+			++done;
+		}
+
+		if(probe)
+			RsInfo() << "CONFIG-DECRYPT thread " << thread << " files " << done
+			         << " start_ms " << std::chrono::duration<double, std::milli>(w0 - t0).count()
+			         << " wall_ms " << msSince(w0)
+			         << " cpu_ms " << threadCpuMs() - cpu0;
+	};
+
+	size_t nThreads = std::max(1u, std::thread::hardware_concurrency());
+	if(const char* e = getenv("RS_CONFIG_DECRYPT_THREADS"))
+		if(atoi(e) > 0)
+			nThreads = size_t(atoi(e));
+	nThreads = std::min<size_t>(nThreads, files.size());
+
+	std::vector<std::thread> threads;
+	for(size_t t = 1; t < nThreads; ++t)
+	{
+		try { threads.emplace_back(worker, t); }
+		catch(const std::system_error&) { break; } // this thread does the rest
+	}
+	worker(0);
+	for(std::thread& t : threads)
+		t.join();
+
+	if(probe)
+		RsInfo() << "CONFIG-DECRYPT total files " << files.size()
+		         << " threads " << threads.size() + 1
+		         << " hardware_concurrency " << std::thread::hardware_concurrency()
+		         << " wall_ms " << msSince(t0);
+
+	std::lock_guard<std::mutex> lock(sDecryptedFilesMtx);
+	for(size_t i = 0; i < files.size(); ++i)
+		if(bios[i])
+			sDecryptedFiles[files[i]] = std::move(bios[i]);
+}
+
+static BinEncryptedFileInterface* takeDecryptedFile(const std::string& fname)
+{
+	std::lock_guard<std::mutex> lock(sDecryptedFilesMtx);
+	auto it = sDecryptedFiles.find(fname);
+	if(it == sDecryptedFiles.end())
+		return nullptr;
+
+	BinEncryptedFileInterface* bio = it->second.release();
+	sDecryptedFiles.erase(it);
+	return bio;
+}
+
 
 
 p3ConfigMgr::p3ConfigMgr(std::string dir)
@@ -69,14 +221,31 @@ void p3ConfigMgr::saveConfiguration()
     saveConfig(CheckPriority::SAVE_WHEN_CLOSING);
 }
 
+static bool configFileBusy(const std::string& cfg);
+
 void p3ConfigMgr::saveConfig(CheckPriority t)
 {
 	bool ok= true;
 
 	RsStackMutex stack(cfgMtx);  /***** LOCK STACK MUTEX ****/
 
+	// completeConfiguration() made the last saves: a save started now could
+	// still be running when the services are deleted
+	if(!mConfigSaveActive)
+		return;
+
+	const bool periodic = (t != CheckPriority::SAVE_WHEN_CLOSING);
+
 	std::list<pqiConfig *>::iterator it;
 	for(it = mConfigs.begin(); it != mConfigs.end(); ++it)
+	{
+		const bool background = periodic && (*it)->saveInBackground();
+
+		// The previous save of this file is still being written or put in
+		// place: the config keeps its change flags for a later check.
+		if(background && configFileBusy((*it)->Filename()))
+			continue;
+
         if ((*it)->HasConfigChanged(t))
 		{
 #ifdef CONFIG_DEBUG
@@ -84,22 +253,32 @@ void p3ConfigMgr::saveConfig(CheckPriority t)
 			std::cerr << *it;
 			std::cerr << std::endl;
 #endif
-			ok &= (*it)->saveConfiguration();
+			ok &= background ? (*it)->saveConfigurationInBackground(t)
+			                 : (*it)->saveConfiguration();
 		}
+	}
 }
 
 
 void p3ConfigMgr::loadConfiguration()
 {
+	std::vector<std::string> files;
+	for(pqiConfig* conf : mConfigs)
+		files.push_back(conf->Filename());
+	decryptFilesAhead(files);
+
 	loadConfig();
 
-	return;
+	/* the files that no p3Config took */
+	std::lock_guard<std::mutex> lock(sDecryptedFilesMtx);
+	sDecryptedFiles.clear();
 }
 
 void p3ConfigMgr::loadConfig()
 {
 	std::list<pqiConfig *>::iterator cit;
 	RsFileHash dummyHash ;
+	RsStepTimer timer("LOGIN-TIMING config");
 	for (cit = mConfigs.begin(); cit != mConfigs.end(); ++cit)
 	{
 #ifdef CONFIG_DEBUG
@@ -109,6 +288,7 @@ void p3ConfigMgr::loadConfig()
 #endif
 
 		(*cit)->loadConfiguration(dummyHash);
+		timer.step((*cit)->Filename());
 
 		/* force config to NOT CHANGED */
         (*cit)->resetChanges();
@@ -158,15 +338,283 @@ void	p3ConfigMgr::addConfiguration(std::string file, pqiConfig *conf)
 }
 
 
+static void finishConfigFileCommits();
+
 void    p3ConfigMgr::completeConfiguration()
 {
 	saveConfiguration();
 
-	RsStackMutex stack(cfgMtx); /***** LOCK STACK MUTEX ****/
-	mConfigSaveActive = false;
+	{
+		RsStackMutex stack(cfgMtx); /***** LOCK STACK MUTEX ****/
+		mConfigSaveActive = false;
+	}
+
+	// the last saves are on the disk and in place before the program goes on
+	finishConfigFileCommits();
 }
 
 
+
+namespace {
+// Config files whose current copy failed to load while the backup (.tmp)
+// loaded. At their next save the bad copy is removed, not renamed over the
+// backup, which stays the only good copy until the new one is on the disk.
+std::mutex sBadCurrentMtx;
+std::set<std::string> sBadCurrentFiles;
+
+// Puts the files written by p3Config::saveConfig() in place, on a thread of
+// its own: the flush to the disk that must come before the renames can take a
+// few hundred ms on a hard disk, and the core tick does not wait for it. Until
+// the renames, the previous copy of the file stays the good one.
+class ConfigFileCommitter
+{
+public:
+	struct Commit
+	{
+		std::string newCfg, newSign, cfg, sign;
+	};
+
+	// Never destroyed: its thread can still be waiting when the static
+	// objects are destroyed at exit.
+	static ConfigFileCommitter& instance()
+	{
+		static ConfigFileCommitter* committer = new ConfigFileCommitter;
+		return *committer;
+	}
+
+	// Returns once no commit of this config file is pending, so that its
+	// "_new" files can be written again.
+	void waitIdle(const std::string& cfg)
+	{
+		std::unique_lock<std::mutex> lock(mMtx);
+		mCond.wait(lock, [&]() { return mPending.count(cfg) == 0; });
+	}
+
+	void push(const Commit& c)
+	{
+		std::lock_guard<std::mutex> lock(mMtx);
+
+		// started first: if it cannot start, nothing is left pending
+		if(!mThread.joinable())
+		{
+			mStop = false;
+			mThread = std::thread(&ConfigFileCommitter::run, this);
+		}
+
+		mPending.insert(c.cfg);
+		mQueue.push_back(c);
+		mCond.notify_all();
+	}
+
+	// Marks this config file as pending while it is written on another
+	// thread: waitIdle() and drainAndStop() wait for it too. The entry ends
+	// with the commit pushed for it, or with release().
+	// Returns false if the file is already pending.
+	bool tryReserve(const std::string& cfg)
+	{
+		std::lock_guard<std::mutex> lock(mMtx);
+		return mPending.insert(cfg).second;
+	}
+
+	void release(const std::string& cfg)
+	{
+		std::lock_guard<std::mutex> lock(mMtx);
+		mPending.erase(cfg);
+		mCond.notify_all();
+	}
+
+	bool isPending(const std::string& cfg)
+	{
+		std::lock_guard<std::mutex> lock(mMtx);
+		return mPending.count(cfg) > 0;
+	}
+
+	// Returns once every pending commit is done, and ends the thread.
+	void drainAndStop()
+	{
+		{
+			std::unique_lock<std::mutex> lock(mMtx);
+			mCond.wait(lock, [&]() { return mPending.empty(); });
+			mStop = true;
+			mCond.notify_all();
+		}
+		if(mThread.joinable())
+			mThread.join();
+	}
+
+private:
+	void run()
+	{
+		std::unique_lock<std::mutex> lock(mMtx);
+
+		for(;;)
+		{
+			mCond.wait(lock, [&]() { return mStop || !mQueue.empty(); });
+
+			if(mQueue.empty())
+				return;
+
+			Commit c = mQueue.front();
+			mQueue.pop_front();
+
+			lock.unlock();
+			commit(c);
+			lock.lock();
+
+			mPending.erase(c.cfg);
+			mCond.notify_all();
+		}
+	}
+
+	static void commit(const Commit& c)
+	{
+		// On the disk before the renames: a rename can reach the disk before
+		// the data of the file it names.
+		if(!RsDirUtil::syncFileToDisk(c.newCfg) || !RsDirUtil::syncFileToDisk(c.newSign))
+			RsWarn() << "Could not flush " << c.newCfg << " to the disk";
+
+		bool currentIsBad;
+		{
+			std::lock_guard<std::mutex> lock(sBadCurrentMtx);
+			currentIsBad = sBadCurrentFiles.count(c.cfg) > 0;
+		}
+
+		if(currentIsBad)
+		{
+			// keep the backup, which loaded, and drop the copy that did not
+			if(RsDirUtil::fileExists(c.cfg)) RsDirUtil::removeFile(c.cfg);
+			if(RsDirUtil::fileExists(c.sign)) RsDirUtil::removeFile(c.sign);
+		}
+		else if( (RsDirUtil::fileExists(c.cfg) && !RsDirUtil::renameFile(c.cfg, c.cfg + ".tmp")) ||
+		         (RsDirUtil::fileExists(c.sign) && !RsDirUtil::renameFile(c.sign, c.sign + ".tmp")) )
+		{
+			RsErr() << "Failed to rename " << c.cfg << " and its signature to .tmp: " << c.newCfg << " not used";
+			return;
+		}
+
+		if(!RsDirUtil::renameFile(c.newCfg, c.cfg) || !RsDirUtil::renameFile(c.newSign, c.sign))
+		{
+			RsErr() << "Failed to rename " << c.newCfg << " to " << c.cfg;
+			return;
+		}
+
+		std::lock_guard<std::mutex> lock(sBadCurrentMtx);
+		sBadCurrentFiles.erase(c.cfg);
+	}
+
+	std::mutex mMtx;
+	std::condition_variable mCond;
+	std::deque<Commit> mQueue;
+	std::set<std::string> mPending;
+	std::thread mThread;
+	bool mStop = false;
+};
+
+// Runs the background saves (p3Config::saveConfigurationInBackground()) one
+// after the other on a thread of its own, started at the first one and kept:
+// creating a thread for each save, on the core loop, can take over 100 ms on
+// a busy Windows machine. The flushes and renames stay on ConfigFileCommitter's
+// thread, so that they never wait for a save. Never destroyed, and its thread
+// never ends: it waits for the next save until the process exits; the
+// reservations in ConfigFileCommitter make completeConfiguration() wait for
+// the saves under way.
+class BackgroundSaver
+{
+public:
+	static BackgroundSaver& instance()
+	{
+		static BackgroundSaver* saver = new BackgroundSaver;
+		return *saver;
+	}
+
+	// Throws std::system_error if its thread cannot be started; the task is
+	// then not queued.
+	void run(std::function<void()> task)
+	{
+		std::lock_guard<std::mutex> lock(mMtx);
+
+		if(!mThread.joinable())
+			mThread = std::thread(&BackgroundSaver::loop, this);
+
+		mTasks.push_back(std::move(task));
+		mCond.notify_one();
+	}
+
+private:
+	void loop()
+	{
+#if defined(__linux__)
+		pthread_setname_np(pthread_self(), "config save");
+#elif defined(__APPLE__)
+		pthread_setname_np("config save");
+#endif
+		std::unique_lock<std::mutex> lock(mMtx);
+
+		for(;;)
+		{
+			mCond.wait(lock, [&]() { return !mTasks.empty(); });
+
+			std::function<void()> task = std::move(mTasks.front());
+			mTasks.pop_front();
+
+			lock.unlock();
+			task();
+			lock.lock();
+		}
+	}
+
+	std::mutex mMtx;
+	std::condition_variable mCond;
+	std::deque<std::function<void()>> mTasks;
+	std::thread mThread;
+};
+
+ConfigFileCommitter::Commit configCommit(const std::string& cfgFname)
+{
+	return { cfgFname + "_new", cfgFname + ".sgn" + "_new",
+	         cfgFname, cfgFname + ".sgn" };
+}
+
+// Writes the items, encrypted, to the "_new" file of cfgFname and returns its
+// hash. The stream takes the serialiser, and the items unless cleanup is false.
+// The file is closed on return, before the renames (needed on Windows).
+RsFileHash writeConfigItems( RsSerialiser* rss, const std::string& cfgFname,
+                             const std::list<RsItem *>& items, bool cleanup )
+{
+	const std::string newCfgFname = configCommit(cfgFname).newCfg;
+
+	BinEncryptedFileInterface *cfg_bio = new BinEncryptedFileInterface(
+	            newCfgFname.c_str(), BIN_FLAGS_HASH_DATA | BIN_FLAGS_WRITEABLE );
+
+	pqiSSLstore stream( rss, RsPeerId(), cfg_bio,
+	                    BIN_FLAGS_WRITEABLE | (cleanup ? 0 : BIN_FLAGS_NO_DELETE) );
+
+	if(!stream.encryptedSendItems(items))
+		throw std::runtime_error("(EE) Error while writing config file " + cfgFname + ": file dropped!!");
+
+	return cfg_bio->gethash();
+}
+
+// Signs the hash of the config file into its ".sgn_new" file.
+void writeConfigSignature(const std::string& cfgFname, const RsFileHash& strHash)
+{
+	std::string signature;
+
+	if(!AuthSSL::getAuthSSL()->SignData(strHash.toByteArray(),strHash.SIZE_IN_BYTES, signature))
+		throw std::runtime_error("(EE) Error while signing config file " + cfgFname + ": file dropped!!");
+
+	const std::string newSignFname = configCommit(cfgFname).newSign;
+	BinMemInterface signbio(signature.c_str(), signature.length(), BIN_FLAGS_READABLE);
+
+	if(!signbio.writetofile(newSignFname.c_str()))
+		throw std::runtime_error("(EE) Error while writing to signature file " + newSignFname + ": file dropped!!");
+}
+}
+
+static bool configFileBusy(const std::string& cfg)
+{
+	return ConfigFileCommitter::instance().isPending(cfg);
+}
 
 p3Config::p3Config()
 	:pqiConfig()
@@ -233,7 +681,11 @@ bool p3Config::loadConfig()
 			pass = false;
 		}
 		else
+		{
 			pass = true;
+			std::lock_guard<std::mutex> lock(sBadCurrentMtx);
+			sBadCurrentFiles.insert(cfgFname);
+		}
 	}
 
 
@@ -257,7 +709,9 @@ bool p3Config::loadAttempt(const std::string& cfgFname,const std::string& signFn
 	uint32_t bioflags = BIN_FLAGS_HASH_DATA | BIN_FLAGS_READABLE;
 	uint32_t stream_flags = BIN_FLAGS_READABLE;
 
-	BinEncryptedFileInterface *bio = new BinEncryptedFileInterface(cfgFname.c_str(), bioflags);
+	BinEncryptedFileInterface *bio = takeDecryptedFile(cfgFname);
+	if(!bio)
+		bio = new BinEncryptedFileInterface(cfgFname.c_str(), bioflags);
 	pqiSSLstore stream(setupSerialiser(), RsPeerId(), bio, stream_flags);
 
 	if(!stream.getEncryptedItems(load))
@@ -310,74 +764,40 @@ bool p3Config::saveConfiguration()
 		return saveConfig();
 }
 
+static void finishConfigFileCommits()
+{
+	ConfigFileCommitter::instance().drainAndStop();
+}
+
 bool p3Config::saveConfig()
 {
+	const std::string cfgFname = Filename();
+
+	// The previous save of this file can still be written in the background
+	// or on its way to the disk: its "_new" files are not written again
+	// before it is in place.
+	ConfigFileCommitter::instance().waitIdle(cfgFname);
+
 	bool cleanup = true;
 	std::list<RsItem *> toSave;
-	saveList(cleanup, toSave);
-
-	// temporarily append new to files as these will replace current configuration
-	std::string newCfgFname = Filename() + "_new";
-	std::string newSignFname = Filename() + ".sgn" + "_new";
-
-	std::string tmpCfgFname = Filename() + ".tmp";
-	std::string tmpSignFname = Filename() + ".sgn" + ".tmp";
-
-	std::string cfgFname = Filename();
-	std::string signFname = Filename() + ".sgn";
+	saveList(cleanup, toSave); // a service can keep its data locked until saveDone()
+	bool done = false;
 
     std::cerr << "(II) Saving configuration file " << cfgFname << std::endl;
     bool ok = false;
 
     try
     {
-        RsFileHash strHash;
+        const RsFileHash strHash = writeConfigItems(setupSerialiser(), cfgFname, toSave, cleanup);
 
-        // Write within a scope to auto-delete stream (and close the file while deleting cfg_bio) when finished, which should be done before
-        // trying to rename the files on windows.
-        {
-            uint32_t bioflags = BIN_FLAGS_HASH_DATA | BIN_FLAGS_WRITEABLE;
+        // The items are written: the service's data can be unlocked.
+        saveDone();
+        done = true;
 
-            BinEncryptedFileInterface *cfg_bio = new BinEncryptedFileInterface(newCfgFname.c_str(), bioflags);
+        writeConfigSignature(cfgFname, strHash);
 
-            uint32_t stream_flags = BIN_FLAGS_WRITEABLE | (cleanup?0:BIN_FLAGS_NO_DELETE);
-
-            pqiSSLstore stream(setupSerialiser(), RsPeerId(), cfg_bio, stream_flags);
-
-            if(!stream.encryptedSendItems(toSave))
-                throw std::runtime_error("(EE) Error while writing config file " + Filename() + ": file dropped!!");
-
-            /* store the hash */
-            strHash = cfg_bio->gethash();
-        }
-
-        /* sign data */
-        std::string signature;
-
-        if(!AuthSSL::getAuthSSL()->SignData(strHash.toByteArray(),strHash.SIZE_IN_BYTES, signature))
-            throw std::runtime_error("(EE) Error while signing config file " + Filename() + ": file dropped!!");
-
-        /* write signature to configuration */
-        BinMemInterface *signbio = new BinMemInterface(signature.c_str(), signature.length(), BIN_FLAGS_READABLE);
-
-        if(!signbio->writetofile(newSignFname.c_str()))
-            throw std::runtime_error("(EE) Error while writing to signature file " + newSignFname + ": file dropped!!");
-
-        delete signbio;
-
-        // now rewrite current files to temp files
-        // rename back-up to current file
-        if(RsDirUtil::fileExists(cfgFname) && !RsDirUtil::renameFile(cfgFname, tmpCfgFname))
-            throw std::runtime_error("p3Config::backedUpFileSave() Failed to rename backup meta files: " + cfgFname + " to " + tmpCfgFname);
-        if(RsDirUtil::fileExists(signFname) && !RsDirUtil::renameFile(signFname, tmpSignFname))
-            throw std::runtime_error("p3Config::backedUpFileSave() Failed to rename backup meta files: " + signFname + " to " + tmpSignFname);
-
-        // now rewrite current files to temp files; rename back-up to current file
-
-        if(!RsDirUtil::renameFile(newCfgFname, cfgFname))
-            throw std::runtime_error("p3Config::backedUpFileSave() Failed to rename backup meta files: " + newCfgFname + " to " + cfgFname);
-        if(!RsDirUtil::renameFile(newSignFname, signFname))
-            throw std::runtime_error("p3Config::backedUpFileSave() Failed to rename backup meta files: " + newSignFname + " to " + signFname);
+        // The flush to the disk and the renames are done by ConfigFileCommitter
+        ConfigFileCommitter::instance().push(configCommit(cfgFname));
 
         setHash(strHash);
         ok = true;
@@ -388,8 +808,107 @@ bool p3Config::saveConfig()
         ok = false;
     }
 
-    saveDone(); // callback to inherited class to unlock any Mutexes protecting saveList() data
+    if(!done)
+        saveDone(); // callback to inherited class to unlock any Mutexes protecting saveList() data
     return ok;
+}
+
+bool p3Config::saveConfigurationInBackground(RsConfigMgr::CheckPriority t)
+{
+	using Clock = std::chrono::steady_clock;
+	auto msSince = [](Clock::time_point from)
+	{ return std::chrono::duration<double, std::milli>(Clock::now() - from).count(); };
+
+	const auto tStart = Clock::now();
+	const std::string cfgFname = Filename();
+
+	// p3ConfigMgr skips a busy file, this is not expected: the save waits for
+	// the next check
+	if(!ConfigFileCommitter::instance().tryReserve(cfgFname))
+	{
+		pqiConfig::IndicateConfigChanged(t);
+		return true;
+	}
+
+	const double reserveMs = msSince(tStart);
+	const auto tHandOver = Clock::now();
+
+	try
+	{
+		BackgroundSaver::instance().run([this, cfgFname]() { saveReserved(cfgFname); });
+	}
+	catch(const std::system_error& e)
+	{
+		RsWarn() << cfgFname << ": no thread to save it (" << e.what() << "), saved on the calling thread";
+		return saveReserved(cfgFname);
+	}
+
+	// the whole part of the calling thread, logged when it is long
+	const double totalMs = msSince(tStart);
+	if(totalMs >= 100)
+		RsWarn() << "Self-monitor: configuration file " << cfgFname << ": "
+		         << static_cast<long>(totalMs) << " ms on the calling thread to start its background save (reserve "
+		         << static_cast<long>(reserveMs) << " ms, hand-over to the save thread " << static_cast<long>(msSince(tHandOver)) << " ms)";
+
+	return true;
+}
+
+bool p3Config::saveReserved(const std::string& cfgFname)
+{
+	const auto t0 = std::chrono::steady_clock::now();
+
+	bool cleanup = true;
+	std::list<RsItem *> toSave;
+	saveList(cleanup, toSave);
+
+	if(!cleanup)
+	{
+		// the service's own items, not copies: written before saveDone()
+		// unlocks them, so the service waits for the whole write
+		RsWarn() << cfgFname << ": saveList() gave no copies, its data stays locked while the file is written";
+		const bool ok = writeReservedFiles(setupSerialiser(), cfgFname, toSave, false, -1);
+		saveDone();
+		return ok;
+	}
+
+	saveDone();
+	return writeReservedFiles( setupSerialiser(), cfgFname, toSave, true,
+	                           std::chrono::duration<double, std::milli>(
+	                               std::chrono::steady_clock::now() - t0 ).count() );
+}
+
+bool p3Config::writeReservedFiles( RsSerialiser* rss, const std::string& cfgFname,
+                                   const std::list<RsItem *>& items, bool cleanup,
+                                   double copyMs )
+{
+	const auto t0 = std::chrono::steady_clock::now();
+
+	try
+	{
+		const RsFileHash strHash = writeConfigItems(rss, cfgFname, items, cleanup);
+		writeConfigSignature(cfgFname, strHash);
+
+		// before the push: once the commit is done, completeConfiguration()
+		// can return and the service be deleted
+		setHash(strHash);
+
+		ConfigFileCommitter::instance().push(configCommit(cfgFname));
+	}
+	catch (std::runtime_error& e)
+	{
+		RsErr() << e.what();
+		ConfigFileCommitter::instance().release(cfgFname);
+		return false;
+	}
+
+	if(copyMs >= 0)
+		RsInfo() << "Saved configuration file " << cfgFname << " in the background: "
+		         << items.size() << " items, "
+		         << static_cast<long>(copyMs) << " ms to copy them, "
+		         << static_cast<long>(std::chrono::duration<double, std::milli>(
+		                std::chrono::steady_clock::now() - t0 ).count())
+		         << " ms to write";
+	return true;
 }
 
 

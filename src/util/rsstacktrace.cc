@@ -22,6 +22,10 @@
 #include <csignal>
 #include <cstdlib>
 
+#ifdef _WIN32
+#	include <windows.h>
+#endif
+
 #include "util/stacktrace.h"
 
 #if defined(RS_JEREMY_RIFKIN_CPPTRACE)
@@ -68,6 +72,7 @@ void print_stacktrace(
 
 	/* Skip first address which is print_stacktrace return address itself */
 	auto callerRetPtr = addrlist + 1;
+	const int callersCount = addrlen - 1;
 
 	if(!demangle)
 	{
@@ -78,21 +83,21 @@ void print_stacktrace(
 			return;
 		}
 
-		backtrace_symbols_fd(callerRetPtr, addrlen, outFd);
+		backtrace_symbols_fd(callerRetPtr, callersCount, outFd);
 		return;
 	}
 
 	// resolve addresses into strings containing "filename(function+address)",
 	// this array must be free()-ed
-	char** symbollist = backtrace_symbols(callerRetPtr, addrlen);
+	char** symbollist = backtrace_symbols(callerRetPtr, callersCount);
 
 	// allocate string which will be filled with the demangled function name
 	size_t funcnamesize = 256;
 	char* funcname = (char*)malloc(funcnamesize);
 
-	// iterate over the returned symbol lines. skip the first, it is
-	// the address of this function.
-	for (int i = 1; i < addrlen; i++)
+	// iterate over the returned symbol lines. The address of this function is
+	// not among them.
+	for (int i = 0; i < callersCount; i++)
 	{
 		char *begin_name = 0, *begin_offset = 0, *end_offset = 0;
 
@@ -308,5 +313,25 @@ CrashStackTrace::CrashStackTrace()
 
 	print_stacktrace(false);
 
-	exit(-signum);
+	/* Re-raise the signal with its default action instead of calling exit(),
+	 * which would run atexit handlers and static destructors on a process
+	 * that may be corrupted, with locks held by the crashing thread. On POSIX
+	 * the signal is blocked while its handler runs: unblock it, otherwise
+	 * raise() only leaves it pending and _Exit() ends the process without a
+	 * core dump.
+	 * On Windows raise() and _Exit() both end in ExitProcess(), which runs the
+	 * static destructors of the loaded DLLs: TerminateProcess() skips them. */
+#ifdef _WIN32
+	fflush(stderr);
+	TerminateProcess(GetCurrentProcess(), 128 + signum);
+#endif
+	signal(signum, SIG_DFL);
+#ifndef _WIN32
+	sigset_t unblock;
+	sigemptyset(&unblock);
+	sigaddset(&unblock, signum);
+	pthread_sigmask(SIG_UNBLOCK, &unblock, nullptr);
+#endif
+	raise(signum);
+	_Exit(128 + signum);
 }

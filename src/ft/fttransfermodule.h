@@ -134,7 +134,7 @@ public:
 
   //interface to file creator
   bool locked_getChunk(const RsPeerId& peer_id,uint32_t size_hint,uint64_t &offset, uint32_t &chunk_size);
-  bool locked_storeData(uint64_t offset, uint32_t chunk_size, void *data);
+  bool storeData(uint64_t offset, uint32_t chunk_size, void *data);	// under tfWriteMtx, not tfMtx
 
   int tick();
 
@@ -151,6 +151,9 @@ public:
   // read/reset the last time the transfer module was active (either wrote data, or was solicitaded by clients)
   rstime_t lastActvTimeStamp() ;
   void resetActvTimeStamp() ;
+
+  // A paused download writes none of the data it receives: see recvFileData()
+  void setPaused(bool paused) ;
 
 private:
 
@@ -169,6 +172,10 @@ private:
   RsFileHash mHash;
   uint64_t    mSize;
 
+  /* Held while received data is written to disk, which can take seconds on a busy disk. tfMtx is not held
+   * meanwhile: tick() and the transfer queries need it, under ftController's lock. Taken before tfMtx. */
+  RsMutex tfWriteMtx;
+
   RsMutex tfMtx; /* below is mutex protected */
 
   std::list<RsPeerId>         mOnlinePeers;
@@ -184,6 +191,7 @@ private:
 
   HashThread *_hash_thread ;
   DwlSpeed mPriority ;	// transfer speed priority
+  bool mPaused = false ;	// the download is paused (ftController)
 };
 
 #endif  //FT_TRANSFER_MODULE_HEADER

@@ -351,6 +351,11 @@ int     pqihandler::UpdateRates()
 	float used_bw_in = 0;
 	float used_bw_out = 0;
 
+	// The bandwidth limits provided by peers via BwCtrl. Before coreMtx is locked: BwCtrl sends its items, which
+	// locks coreMtx, while it holds its own mutex.
+	std::map<RsPeerId, RsConfigDataRates> rateMap;
+	rsConfig->getAllBandwidthRates(rateMap);
+
 	/* Lock once rates have been retrieved */
 	RS_STACK_MUTEX(coreMtx); /**************** LOCKED MUTEX ****************/
 
@@ -466,9 +471,6 @@ int     pqihandler::UpdateRates()
 	RsDbg() << "UPDATE_RATES pqihandler::UpdateRates setting new out_max " << out_max_bw << " in_max " << in_max_bw << std::endl;
 #endif
 
-	// retrieve the bandwidth limits provided by peers via BwCtrl
-        std::map<RsPeerId, RsConfigDataRates> rateMap;
-        rsConfig->getAllBandwidthRates(rateMap);
         std::map<RsPeerId, RsConfigDataRates>::iterator rateMap_it;
 
 #ifdef UPDATE_RATES_DEBUG
@@ -496,8 +498,16 @@ int     pqihandler::UpdateRates()
 		mod -> pqi -> setMaxRate(false, out_max_bw);
 		if ((rateMap_it = rateMap.find(mod->pqi->PeerId())) != rateMap.end())
 			if (rateMap_it->second.mAllowedOut > 0)
-				if (out_max_bw > rateMap_it->second.mAllowedOut)
-        	                        mod -> pqi -> setMaxRate(false, rateMap_it->second.mAllowedOut);
+			{
+				// Never throttle the upload below a liveness floor: the heartbeat and
+				// control traffic must always fit, otherwise the connection starves and
+				// both ends time out (endless connect/disconnect). A peer can advertise a
+				// tiny-but-positive allowed-out that slips past the >0 guard above.
+				static const float BWCTRL_MIN_UPLOAD_KBS = 1.0f;
+				float allowed = std::max(rateMap_it->second.mAllowedOut, BWCTRL_MIN_UPLOAD_KBS);
+				if (out_max_bw > allowed)
+					mod -> pqi -> setMaxRate(false, allowed);
+			}
 	}
 
 #ifdef UPDATE_RATES_DEBUG
@@ -514,8 +524,8 @@ int     pqihandler::UpdateRates()
 
 void    pqihandler::getCurrentRates(float &in, float &out)
 {
-	RS_STACK_MUTEX(coreMtx); /**************** LOCKED MUTEX ****************/
-
+	// No coreMtx here: tick() holds it while it ticks every peer, and this is
+	// called from the GUI thread.
 	in = rateTotal_in;
 	out = rateTotal_out;
 }

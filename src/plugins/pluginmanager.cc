@@ -20,6 +20,8 @@
  *                                                                             *
  *******************************************************************************/
 #include <string.h>
+#include <algorithm>
+#include <cctype>
 
 #include "pluginmanager.h"
 #include <dirent.h>
@@ -36,9 +38,11 @@
 #include <util/rsdir.h>
 #include <retroshare/rsversion.h>
 #include <util/folderiterator.h>
+#include <util/rsdebug.h>
 #include <ft/ftserver.h>
 #include <retroshare/rsplugin.h>
 #include <retroshare/rsfiles.h>
+#include <retroshare/rsinit.h>
 #include <pqi/pqiservice.h>
 #include <plugins/rscacheservice.h>
 #include <plugins/rspqiservice.h>
@@ -69,6 +73,7 @@ RsPluginManager::RsPluginManager(const RsFileHash &hash)
 	: p3Config(),_current_executable_hash(hash)
 {
 	_allow_all_plugins = false ;
+	_reference_hash_loaded = false ;
 }
 
 bool RsPluginManager::loadConfiguration(RsFileHash &loadHash)
@@ -113,8 +118,49 @@ bool RsPluginManager::acceptablePluginName(const std::string& name)
 #endif
 }
 
+// Name of a plugin whatever the platform and the version: libRetroChess.so, RetroChess.dll -> retrochess
+static std::string pluginKey(const std::string& file_name)
+{
+	std::string name = RsDirUtil::getFileName(file_name) ;
+	name = name.substr(0, name.rfind('.')) ;
+	std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return std::tolower(c) ; }) ;
+	return name.compare(0, 3, "lib") == 0 ? name.substr(3) : name ;
+}
+
+// Plugins shipped but not loaded until the user enables them, each with the file it
+// writes in the profile once it has been used: they stay on for those who use them.
+static const std::map<std::string,std::string> off_by_default_plugins = {
+	{ "retrochess", "retrochess_history.json" }
+} ;
+
+void RsPluginManager::setUserChoice(const RsFileHash& hash, bool enabled)
+{
+	for(const PluginInfo& info: _plugins)
+		if(info.file_hash == hash)
+		{
+			_user_choices[pluginKey(info.file_name)] = enabled ;
+			IndicateConfigChanged() ;
+			return ;
+		}
+}
+
+bool RsPluginManager::wantedPlugin(const std::string& plugin_name) const
+{
+	const std::string key = pluginKey(plugin_name) ;
+
+	auto choice = _user_choices.find(key) ;
+	if(choice != _user_choices.end())
+		return choice->second ;
+
+	auto off = off_by_default_plugins.find(key) ;
+	return off == off_by_default_plugins.end() ||
+	       RsDirUtil::fileExists(RsAccounts::AccountDirectory() + "/" + off->second) ;
+}
+
 void RsPluginManager::disablePlugin(const RsFileHash& hash)
 {
+	setUserChoice(hash, false) ;
+
     std::set<RsFileHash>::iterator it = _accepted_hashes.find(hash) ;
 	
 	if(it != _accepted_hashes.end())
@@ -135,6 +181,8 @@ void RsPluginManager::disablePlugin(const RsFileHash& hash)
 
 void RsPluginManager::enablePlugin(const RsFileHash& hash)
 {
+	setUserChoice(hash, true) ;
+
 	if(_accepted_hashes.find(hash) == _accepted_hashes.end())
 	{
 		std::cerr << "RsPluginManager::enablePlugin(): inserting hash " << hash << " in white list" << std::endl;
@@ -153,6 +201,37 @@ void RsPluginManager::enablePlugin(const RsFileHash& hash)
 	}
 }
 
+void RsPluginManager::loadPluginManifests(const std::vector<std::string>& directories)
+{
+	for(const std::string& directory: directories)
+	{
+		const std::string manifest = directory + "/plugins.sha1" ;
+		FILE *f = RsDirUtil::rs_fopen(manifest.c_str(), "r") ;
+
+		if(!f)
+			continue ;
+
+		std::cerr << "Reading plugin manifest " << manifest << std::endl;
+
+		// One line per plugin, as written by sha1sum: the hash, then the file name. The
+		// name is not used: packaging may rename a plugin (.so to .dylib on macOS).
+		char line[1024] ;
+
+		while(fgets(line, sizeof(line), f))
+		{
+			const std::string hex = std::string(line).substr(0, strcspn(line, " \t\r\n")) ;
+
+			if(hex.length() != 2*RsFileHash::SIZE_IN_BYTES ||
+			   hex.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos)
+				continue ;
+
+			_manifest_hashes.insert(RsFileHash(hex)) ;
+			std::cerr << "  Listed plugin hash: " << hex << std::endl;
+		}
+		fclose(f) ;
+	}
+}
+
 void RsPluginManager::loadPlugins(const std::vector<std::string>& plugin_directories)
 {
 	_plugin_directories = plugin_directories ;
@@ -161,7 +240,10 @@ void RsPluginManager::loadPlugins(const std::vector<std::string>& plugin_directo
 
 	// 0 - get the list of files to read
 
-	bool first_time = (_accepted_hashes.empty()) && _rejected_hashes.empty() ;
+	// Only skip the confirmation dialog on the very first run. Empty hash lists also happen after every
+	// executable update (the accepted list is discarded, see loadList()), and silently disabling the
+	// plugins there is what forced users to re-enable them after each upgrade.
+	bool first_time = !_reference_hash_loaded ;
 
 	for(uint32_t i=0;i<plugin_directories.size();++i)
 	{
@@ -202,23 +284,39 @@ void RsPluginManager::loadPlugins(const std::vector<std::string>& plugin_directo
 	saveConfiguration();
 }
 
+#include <chrono>
+#include "util/rsdebug.h"
+
 void RsPluginManager::stopPlugins(p3ServiceServer *pqih)
 {
 	std::cerr << "  Stopping plugins." << std::endl;
 
 	for (uint32_t i = 0; i < _plugins.size(); ++i)
 	{
+		std::string name = _plugins[i].file_name;
 		if (_plugins[i].plugin != NULL)
 		{
+			using sclock = std::chrono::steady_clock;
+			auto ms = [](sclock::time_point a, sclock::time_point b)
+			{ return std::chrono::duration_cast<std::chrono::milliseconds>(b - a).count(); };
+			auto t0 = sclock::now();
+			name = _plugins[i].plugin->getPluginName();
 			p3Service *service = _plugins[i].plugin->p3_service();
 			if (service)
 			{
 				pqih->removeService(service);
 			}
+			auto t1 = sclock::now();
 
 			_plugins[i].plugin->stop();
+			auto t2 = sclock::now();
 			delete _plugins[i].plugin;
 			_plugins[i].plugin = NULL;
+			auto t3 = sclock::now();
+			RsInfo() << "shutdown: plugin " << name << " stopped in " << ms(t0, t3)
+			         << " ms (remove service " << ms(t0, t1)
+			         << " ms, stop() " << ms(t1, t2)
+			         << " ms, delete " << ms(t2, t3) << " ms)";
 		}
 		// Do not dlclose() the plugin: the process is exiting, and code or data of
 		// the plugin can still be referenced after this point. Qt events posted by
@@ -305,12 +403,39 @@ bool RsPluginManager::loadPlugin(const std::string& plugin_name,bool first_time)
 		return false;
 	}
 
+	// The same plugin can be reachable from two search directories, as the same
+	// file or as another build of it (a stale copy in the user directory): keep
+	// the first one loaded, the bundled directories are searched first.
+	const std::string base_name = RsDirUtil::getFileName(plugin_name);
+	for(const PluginInfo& other: _plugins)
+		if(other.status == PLUGIN_STATUS_LOADED &&
+		   (other.file_hash == pf.file_hash || RsDirUtil::getFileName(other.file_name) == base_name))
+		{
+			std::cerr << "    -> already loaded from " << other.file_name << ". Skipped." << std::endl;
+			return false;
+		}
+
 	_plugins.push_back(pf) ;
 	PluginInfo& pinfo(_plugins.back()) ;
 
 	std::cerr << "    -> hash = " << pinfo.file_hash << std::endl;
 
-	if(!_allow_all_plugins)
+	if(!_allow_all_plugins && !wantedPlugin(plugin_name))
+	{
+		RsInfo() << "plugins: " << plugin_name << " is not loaded, it can be enabled in Preferences > Plugins" ;
+		pinfo.status = PLUGIN_STATUS_REJECTED_HASH ;
+		return false ;
+	}
+
+	// A plugin listed in a plugins.sha1 file next to the executable was built with it:
+	// no question, unless the user disabled it.
+	const bool listed_in_manifest =
+	        _manifest_hashes.find(pinfo.file_hash) != _manifest_hashes.end() &&
+	        _rejected_hashes.find(pinfo.file_hash) == _rejected_hashes.end() ;
+
+	if(listed_in_manifest)
+		std::cerr << "    -> listed in plugins.sha1 next to the executable." << std::endl;
+	else if(!_allow_all_plugins)
 	{
         if(_accepted_hashes.find(pinfo.file_hash) == _accepted_hashes.end() && _rejected_hashes.find(pinfo.file_hash) == _rejected_hashes.end() )
         {
@@ -521,8 +646,11 @@ bool RsPluginManager::loadList(std::list<RsItem*>& list)
 				else if((*kit).key == "REFERENCE_EXECUTABLE_HASH")
 				{
 					reference_executable_hash = RsFileHash(kit->value) ;
+					_reference_hash_loaded = true ;
 					std::cerr << "   Reference executable hash: " << kit->value << std::endl;
 				}
+				else if((*kit).key == "ENABLED_PLUGIN" || (*kit).key == "DISABLED_PLUGIN")
+					_user_choices[(*kit).value] = (*kit).key == "ENABLED_PLUGIN" ;
 				else if((*kit).key == "ACCEPTED")
 				{
                     accepted_hash_candidates.insert(RsFileHash((*kit).value)) ;
@@ -584,6 +712,9 @@ bool RsPluginManager::saveList(bool& cleanup, std::list<RsItem*>& list)
         witem->tlvkvs.pairs.push_back( RsTlvKeyValue( "REJECTED", (*it).toStdString() ) ) ;
 		std::cerr << "  " << *it << " : " << "REJECTED" << std::endl;
 	}
+
+	for(const auto& choice: _user_choices)
+		witem->tlvkvs.pairs.push_back( RsTlvKeyValue( choice.second ? "ENABLED_PLUGIN" : "DISABLED_PLUGIN", choice.first ) ) ;
 
 	list.push_back(witem) ;
 

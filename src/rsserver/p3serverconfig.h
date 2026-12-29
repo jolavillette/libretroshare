@@ -86,15 +86,12 @@ public:
 	virtual bool getConfigurationOption(uint32_t key, std::string &opt) override;
 	virtual bool setConfigurationOption(uint32_t key, const std::string &opt) override;
 
-	/* Operating Mode */
-	virtual RsOpMode getOperatingMode() override;
-	virtual bool     setOperatingMode(RsOpMode opMode) override;
-	virtual bool     setOperatingMode(const std::string &opModeStr) override;
-
 	virtual int SetMaxDataRates(int inKb, int outKb) override {return setMaxDataRates(inKb,outKb,inKb,outKb);}
 	virtual int GetMaxDataRates(int &inKb, int &outKb) override {int inKBWhenIdle; int outKBWhenIdle;return getMaxDataRates(inKb,outKb,inKBWhenIdle,outKBWhenIdle);}
 	virtual int setMaxDataRates(int inKb, int outKb , int inKBWhenIdle, int outKBWhenIdle) override;
 	virtual int getMaxDataRates(int &inKb, int &outKb , int &inKBWhenIdle, int &outKBWhenIdle) override;
+	virtual void setTemporaryMaxDataRates(int inKb, int outKb) override;
+	virtual void getTemporaryMaxDataRates(int &inKb, int &outKb) override;
 	virtual int GetCurrentDataRates( float &inKb, float &outKb ) override;
 	virtual int GetTrafficSum( uint64_t &inb, uint64_t &outb ) override;
 
@@ -104,7 +101,8 @@ public:
 
 private:
 
-	bool switchToOperatingMode(RsOpMode opMode);
+	/// Gives the configured rates, idle ones when idle, to the bandwidth manager.
+	void applyMaxDataRates();
 
 	bool findConfigurationOption(uint32_t key, std::string &keystr);
 
@@ -120,13 +118,14 @@ private:
 	float mRateUpload;
 	float mRateDownloadWhenIdle;
 	float mRateUploadWhenIdle;
+
+	/// Limits that replace the saved ones for this run, 0 for none.
+	float mTemporaryRateDownload;
+	float mTemporaryRateUpload;
 	bool mIsIdle;
 
-	RsOpMode mOpMode;
 
 	// Cumulative traffic statistics storage
-	std::map<RsPeerId, RsCumulativeTrafficStats> mCumulativeTrafficByPeer;
-	std::map<uint16_t, RsCumulativeTrafficStats> mCumulativeTrafficByService;
 };
 
 #endif
