@@ -279,6 +279,10 @@ public:
 
     std::string getEncryptionKey() const override;
 
+    void loadAllMsgMetas() override;
+    bool allMsgMetasLoaded() const override { return mMsgMetaWarmupEnded; }
+    void takeChangedGroups(std::set<RsGxsGroupId>& grpIds) override;
+
     /*!
      * Convenience function used to only update group keys. This is used when sending
      * publish keys between peers.
@@ -517,6 +521,15 @@ private:
     std::thread mMsgMetaWarmupThread;
     bool mMsgMetaWarmupStarted;
     std::atomic<bool> mMsgMetaWarmupStop;
+    std::atomic<bool> mMsgMetaWarmupEnded;	/// completed or given up
+    void locked_startMsgMetaWarmup();
+
+    /// Groups written since the last call to takeChangedGroups(). Has its own mutex, held for a moment only, so
+    /// that asking for them never waits for the database.
+    RsMutex mChangedGroupsMtx;
+    std::set<RsGxsGroupId> mChangedGroups;
+    std::atomic<bool> mKeepChangedGroups{false};	/// set by loadAllMsgMetas(): nobody asks for them before
+    void groupChanged(const RsGxsGroupId& grpId);
 
     bool mUseCache;
 };

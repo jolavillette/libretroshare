@@ -189,6 +189,11 @@ public:
      */
     bool getServiceStatistic(const uint32_t &token, GxsServiceStatistic& servStatistic);
 
+    /*!
+     * Same as a group statistic request, computed at once in the calling thread.
+     */
+    bool computeGroupStatistic(const RsGxsGroupId& grpId, GxsGroupStatistic& grpStatistic);
+
 
     /*!
      * Retrieve group list for a given token

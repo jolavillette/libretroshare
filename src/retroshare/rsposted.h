@@ -139,6 +139,7 @@ enum class RsPostedEventCode: uint8_t
 	NEW_COMMENT              = 0x0a,
 	NEW_VOTE                 = 0x0b,
 	BOARD_DELETED            = 0x0c,
+	COUNTS_CHANGED           = 0x0d, /// getBoardsCounts() has new values. No board is named.
 };
 
 
@@ -395,6 +396,15 @@ public:
 	 * \return
 	 */
 	virtual bool getBoardsServiceStatistics(GxsServiceStatistic& stat) =0;
+
+	/**
+	 * \brief The number of posts, unread ones included, of each subscribed or own board. Returns at once.
+	 * The first call makes the service count the posts, once their metas are all in memory, and keep the counts up
+	 * to date. An event COUNTS_CHANGED is sent when they become known and each time one of them changes.
+	 * \param[out] counts     Counts of each board, untouched when they are not known yet
+	 * \return false until the counts are known
+	 */
+	virtual bool getBoardsCounts(std::map<RsGxsGroupId,GxsGroupStatistic>& counts) =0;
 
 	/**
      * @brief Create a vote for a comment of a post

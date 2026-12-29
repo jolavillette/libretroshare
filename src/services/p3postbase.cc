@@ -277,6 +277,13 @@ void	p3PostBase::service_tick()
 
 	mCommentService->comment_tick();
 
+	if(updateGroupCounts() && rsEvents)
+	{
+		auto ev = std::make_shared<RsGxsPostedEvent>();
+		ev->mPostedEventCode = RsPostedEventCode::COUNTS_CHANGED;
+		rsEvents->postEvent(ev);
+	}
+
 	return;
 }
 
