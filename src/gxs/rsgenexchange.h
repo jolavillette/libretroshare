@@ -22,6 +22,9 @@
 #ifndef RSGENEXCHANGE_H
 #define RSGENEXCHANGE_H
 
+#include <atomic>
+#include <chrono>
+#include <memory>
 #include <queue>
 #include "util/rstime.h"
 
@@ -312,6 +315,15 @@ public:
     bool getGroupStatistic(const uint32_t& token, GxsGroupStatistic& stats) override;
 
     /*!
+     * The number of messages, unread ones included, of each subscribed or own group. The counts are kept up to date
+     * by the service from the first call on: they are made when all the message metas are in memory, then again for
+     * the groups that change. Returns at once and never waits for the database.
+     * @param counts the counts, untouched when they are not known yet
+     * @return false until the counts are known
+     */
+    bool getGroupCounts(std::map<RsGxsGroupId,GxsGroupStatistic>& counts);
+
+    /*!
      * \brief turtleGroupRequest
      * 			Issues a browadcast group request using the turtle router generic search system. The request is obviously asynchroneous and will be
      * 			handled in RsGenExchange when received.
@@ -350,6 +362,28 @@ public:
 	        ) override;
 
 protected:
+
+    /*!
+     * Keeps the counts of getGroupCounts(). To be called by service_tick().
+     * @return true when a count has changed, or when the counts have just become known
+     */
+    bool updateGroupCounts();
+
+    /*!
+     * Counts the messages of one group, for updateGroupCounts(). Overloaded by the services that have their own rule,
+     * for old versions of the posts for instance. Called in the thread of the service: a token request would never end.
+     */
+    virtual bool countGroupMessages(const RsGxsGroupId& grpId, GxsGroupStatistic& stat);
+
+    /*!
+     * Metas of all messages of a group, read at once, without a token.
+     */
+    bool readGroupMsgMetas(const RsGxsGroupId& grpId, std::vector<RsMsgMetaData>& metas);
+
+    /*!
+     * Group item, read at once from the database, without a token. Null if the group is not known.
+     */
+    std::unique_ptr<RsGxsGrpItem> readGroupItem(const RsGxsGroupId& grpId);
 
 	bool messagePublicationTest(const RsGxsMsgMetaData&) ;
     /*!
@@ -967,6 +1001,14 @@ private:
     RsGxsDataAccess* mDataAccess;
     RsGeneralDataService* mDataStore;
     rstime_t mLastMemProbe = 0;
+
+    // See getGroupCounts() and updateGroupCounts()
+    RsMutex mGroupCountsMtx;
+    std::map<RsGxsGroupId,GxsGroupStatistic> mGroupCounts;	// written by the thread of the service only
+    std::atomic<bool> mGroupCountsWanted{false};
+    std::atomic<bool> mGroupCountsKnown{false};
+    bool mGroupCountsLoadStarted = false;
+    std::chrono::steady_clock::time_point mLastGroupCountsUpdate;
     RsNetworkExchangeService *mNetService;
     RsSerialType *mSerialiser; // WARNING: used concurrently via OpenMP in getMsgData() -- must remain stateless/re-entrant
     /// service type

@@ -182,6 +182,7 @@ enum class RsForumEventCode: uint8_t
 	PINNED_POSTS_CHANGED     = 0x0b, /// some posts where pinned or un-pinned
 	DELETED_FORUM            = 0x0c, /// forum was deleted by cleaning
 	DELETED_POST             = 0x0d,  /// Post deleted (usually by cleaning)
+	COUNTS_CHANGED           = 0x0e,  /// getForumsCounts() has new values. No forum is named.
 };
 
 struct RsGxsForumEvent: RsEvent
@@ -324,6 +325,16 @@ public:
      * @return              false when the object doesn't exist or when the timeout is reached requesting the data
      */
     virtual bool getForumStatistics(const RsGxsGroupId& forumId,RsGxsForumStatistics& stat)=0;
+
+    /**
+     * @brief The number of posts, unread ones included, of each subscribed or own forum, in the "thread" fields,
+     * replies included. Old versions are not counted. Returns at once.
+     * The first call makes the service count the posts, once their metas are all in memory, and keep the counts up
+     * to date. An event COUNTS_CHANGED is sent when they become known and each time one of them changes.
+     * @param[out] counts   counts of each forum, untouched when they are not known yet
+     * @return              false until the counts are known
+     */
+    virtual bool getForumsCounts(std::map<RsGxsGroupId,GxsGroupStatistic>& counts)=0;
 
 	/**
 	 * @brief Get forums information (description, thumbnail...).

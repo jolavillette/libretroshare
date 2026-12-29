@@ -179,6 +179,7 @@ RsGenExchange::RsGenExchange(
         uint32_t authenPolicy ) :
     mGenMtx("GenExchange"),
     mDataStore(gds),
+    mGroupCountsMtx("GenExchangeGroupCounts"),
     mNetService(ns),
     mSerialiser(serviceSerialiser),
   mServType(servType),
@@ -1356,6 +1357,159 @@ bool RsGenExchange::getGroupStatistic(const uint32_t& token, GxsGroupStatistic& 
 bool RsGenExchange::getServiceStatistic(const uint32_t& token, GxsServiceStatistic& stats)
 {
     return mDataAccess->getServiceStatistic(token, stats);
+}
+
+bool RsGenExchange::getGroupCounts(std::map<RsGxsGroupId,GxsGroupStatistic>& counts)
+{
+    mGroupCountsWanted = true;
+
+    if(!mGroupCountsKnown)
+        return false;
+
+    RS_STACK_MUTEX(mGroupCountsMtx);
+    counts = mGroupCounts;
+    return true;
+}
+
+bool RsGenExchange::countGroupMessages(const RsGxsGroupId& grpId, GxsGroupStatistic& stat)
+{
+    return mDataAccess->computeGroupStatistic(grpId, stat);
+}
+
+bool RsGenExchange::readGroupMsgMetas(const RsGxsGroupId& grpId, std::vector<RsMsgMetaData>& metas)
+{
+    metas.clear();
+
+    GxsMsgReq req;
+    req[grpId] = std::set<RsGxsMessageId>();
+    GxsMsgMetaResult result;
+
+    if(!mDataStore->retrieveGxsMsgMetaData(req, result))
+        return false;
+
+    const auto& gxsMetas = result[grpId];
+    metas.reserve(gxsMetas.size());
+
+    for(const auto& m: gxsMetas)
+        metas.push_back(RsMsgMetaData(*m));
+
+    return true;
+}
+
+std::unique_ptr<RsGxsGrpItem> RsGenExchange::readGroupItem(const RsGxsGroupId& grpId)
+{
+    RsNxsGrpDataTemporaryMap grps;
+    grps.insert(std::make_pair(grpId, (RsNxsGrp*)NULL));
+
+    if(!mDataStore->retrieveNxsGrps(grps, true))
+        return nullptr;
+
+    const auto it = grps.find(grpId);
+
+    if(it == grps.end() || !it->second || !it->second->metaData || it->second->grp.bin_len == 0)
+        return nullptr;
+
+    RsItem *item = mSerialiser->deserialise(it->second->grp.bin_data, &it->second->grp.bin_len);
+    RsGxsGrpItem *grpItem = dynamic_cast<RsGxsGrpItem*>(item);
+
+    if(!grpItem)
+    {
+        delete item;
+        return nullptr;
+    }
+
+    grpItem->meta = *it->second->metaData;
+    return std::unique_ptr<RsGxsGrpItem>(grpItem);
+}
+
+bool RsGenExchange::updateGroupCounts()
+{
+    static const std::chrono::milliseconds MIN_DELAY(300);	// a sync writes many messages one after the other
+
+    if(!mGroupCountsWanted)
+        return false;
+
+    if(!mGroupCountsLoadStarted)
+    {
+        mDataStore->loadAllMsgMetas();
+        mGroupCountsLoadStarted = true;
+    }
+
+    if(!mDataStore->allMsgMetasLoaded())
+        return false;
+
+    const auto now = std::chrono::steady_clock::now();
+
+    if(mGroupCountsKnown && now - mLastGroupCountsUpdate < MIN_DELAY)
+        return false;
+
+    mLastGroupCountsUpdate = now;
+
+    // Taken before the metas are read: a change made meanwhile is seen by the next call.
+    std::set<RsGxsGroupId> changedGroups;
+    mDataStore->takeChangedGroups(changedGroups);
+
+    const bool firstCount = !mGroupCountsKnown;
+
+    if(!firstCount && changedGroups.empty())
+        return false;
+
+    std::map<RsGxsGroupId,std::shared_ptr<RsGxsGrpMetaData> > grpMetas;
+    mDataStore->retrieveGxsGrpMetaData(grpMetas);
+
+    if(firstCount)
+        for(const auto& it: grpMetas)
+            changedGroups.insert(it.first);
+
+    bool changed = firstCount;
+
+    for(const RsGxsGroupId& grpId: changedGroups)
+    {
+        const auto git = grpMetas.find(grpId);
+        const bool counted = git != grpMetas.end() && git->second
+                && (IS_GROUP_SUBSCRIBED(git->second->mSubscribeFlags) || IS_GROUP_ADMIN(git->second->mSubscribeFlags));
+
+        GxsGroupStatistic stat;
+
+        if(counted && !countGroupMessages(grpId, stat))
+        {
+            RsWarn() << "GXS service 0x" << std::hex << mServType << std::dec << ": cannot count the messages of group "
+                     << grpId << std::endl;
+            continue;
+        }
+
+        RS_STACK_MUTEX(mGroupCountsMtx);
+        const auto cit = mGroupCounts.find(grpId);
+
+        if(!counted)
+        {
+            if(cit != mGroupCounts.end())
+            {
+                mGroupCounts.erase(cit);
+                changed = true;
+            }
+        }
+        else if(cit == mGroupCounts.end()
+                || cit->second.mNumMsgs             != stat.mNumMsgs
+                || cit->second.mNumThreadMsgsNew    != stat.mNumThreadMsgsNew
+                || cit->second.mNumThreadMsgsUnread != stat.mNumThreadMsgsUnread
+                || cit->second.mNumChildMsgsNew     != stat.mNumChildMsgsNew
+                || cit->second.mNumChildMsgsUnread  != stat.mNumChildMsgsUnread)
+        {
+            mGroupCounts[grpId] = stat;
+            changed = true;
+        }
+    }
+
+    if(firstCount)
+    {
+        mGroupCountsKnown = true;
+        RsInfo() << "GXS service 0x" << std::hex << mServType << std::dec << ": messages of " << mGroupCounts.size()
+                 << " groups counted in " << std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - now).count() << " ms" << std::endl;
+    }
+
+    return changed;
 }
 
 bool RsGenExchange::getGroupList(const uint32_t &token, std::list<RsGxsGroupId> &groupIds)

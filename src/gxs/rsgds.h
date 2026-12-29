@@ -315,4 +315,19 @@ public:
      */
     virtual std::string getEncryptionKey() const = 0;
 
+    /*!
+     * Starts loading the metas of all messages in memory, in the background, unless it is done already.
+     */
+    virtual void loadAllMsgMetas() {}
+
+    /*!
+     * @return true once the background load of the message metas is over
+     */
+    virtual bool allMsgMetasLoaded() const { return true; }
+
+    /*!
+     * Gives, and forgets, the groups whose messages or group data were written since the last call.
+     */
+    virtual void takeChangedGroups(std::set<RsGxsGroupId>& grpIds) { grpIds.clear(); }
+
 };

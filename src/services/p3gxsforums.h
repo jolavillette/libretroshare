@@ -22,6 +22,7 @@
  *******************************************************************************/
 #pragma once
 
+#include <functional>
 #include <map>
 #include <string>
 
@@ -105,6 +106,10 @@ public:
     /// Implementation of @see RsGxsForums::getForumStatistics
     bool getForumStatistics(const RsGxsGroupId& ForumId,RsGxsForumStatistics& stat) override;
     bool getForumGroupStatistics(const RsGxsGroupId& ForumId,GxsGroupStatistic& stat) override;
+
+    /// Implementation of @see RsGxsForums::getForumsCounts
+    bool getForumsCounts(std::map<RsGxsGroupId,GxsGroupStatistic>& counts) override
+    { return RsGenExchange::getGroupCounts(counts); }
 
     /// Implementation of @see RsGxsForums::getForumServiceStatistics
 	bool getForumServiceStatistics(GxsServiceStatistic& stat) override;
@@ -216,6 +221,21 @@ protected:
 private:
 
     static uint32_t forumsAuthenPolicy();
+
+    /// @see RsGenExchange::countGroupMessages
+    bool countGroupMessages(const RsGxsGroupId& grpId, GxsGroupStatistic& stat) override;
+
+    typedef std::map<RsGxsMessageId,std::vector<std::pair<rstime_t,RsGxsMessageId> > > PostVersionsMap;
+
+    /** Removes the old versions of the posts from msgs.
+     * @param[in,out] msgs               all the messages of a forum, then only the last version of each post
+     * @param[in] canEditPosts           tells whether an identity may edit the posts of others: the moderators may
+     * @param[out] postVersions          all versions of the edited posts, newest first, by the ID of the newest one
+     * @param[out] most_recent_versions  the newest version of each old one */
+    static void removeOldPostVersions(std::map<RsGxsMessageId,RsMsgMetaData>& msgs,
+                                      const std::function<bool(const RsGxsId&)>& canEditPosts,
+                                      PostVersionsMap& postVersions,
+                                      std::map<RsGxsMessageId,RsGxsMessageId>& most_recent_versions);
 
     void computeMessagesHierarchy(const RsGxsForumGroup& forum_group,
                                   const std::vector<RsMsgMetaData>& msgs_metas_array,

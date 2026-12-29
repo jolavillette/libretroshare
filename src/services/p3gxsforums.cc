@@ -474,6 +474,13 @@ void	p3GxsForums::service_tick()
 	dummy_tick();
 	RsTickEvent::tick_events();
 
+	if(updateGroupCounts() && rsEvents)
+	{
+		auto ev = std::make_shared<RsGxsForumEvent>();
+		ev->mForumEventCode = RsForumEventCode::COUNTS_CHANGED;
+		rsEvents->postEvent(ev);
+	}
+
 #ifdef RS_FORUM_CONTENT_SEARCH
 	/* A new or upgraded index is filled once from the GXS database. Off this
 	 * thread: the blocking forum API used to read the posts waits for it.
@@ -762,6 +769,9 @@ bool p3GxsForums::createPost(
 	if(!rsIdentity->isOwnId(authorId))
 		return failure( "Author id: " + authorId.toStdString() + " is not of"
 		                "own identity" );
+
+	if(!parentId.isNull() && parentId == origPostId)
+		return failure("A post cannot be a reply to the post it replaces");
 
 	if(!parentId.isNull())
 	{
@@ -1246,24 +1256,8 @@ bool p3GxsForums::getForumGroupStatistics(const RsGxsGroupId& ForumId,GxsGroupSt
 
 bool p3GxsForums::getForumStatistics(const RsGxsGroupId& forumId,RsGxsForumStatistics& stat)
 {
-    // NOTE: this rebuilds the whole post hierarchy just to increment three
-    // counters, which is expensive on a large forum. It cannot be replaced by
-    // the generic RsGxsDataAccess::getGroupStatistic(): that one collapses post
-    // versions with
-    //
-    //     if(!mOrigMsgId.isNull() && mOrigMsgId != mMsgId) obsolete.insert(mOrigMsgId)
-    //
-    // which only ever marks the *original* message obsolete. Every edit of a
-    // post carries mOrigMsgId = the original, so a post edited N times is
-    // counted N times instead of once, and superseded versions that were never
-    // displayed keep their unread flag forever. computeMessagesHierarchy() below
-    // does it properly: it groups the versions, merges chains, checks that the
-    // editor is the original author or a moderator, and keeps only the most
-    // recent one.
-    //
-    // Making this cheap means factoring that version collapsing out of
-    // computeMessagesHierarchy() so both share it -- not reimplementing the rule
-    // a second time.
+    // NOTE: this builds the whole post hierarchy, missing parents included, which is expensive on a large forum.
+    // getForumsCounts() gives the counts of all subscribed forums at once.
 
     // 1 - get group data
 
@@ -1349,6 +1343,194 @@ void p3GxsForums::updateReputationLevel(uint32_t forum_sign_flags,ForumPostEntry
         fentry.mReputationWarningLevel = 1 ;
     else
         fentry.mReputationWarningLevel = 0 ;
+}
+
+void p3GxsForums::removeOldPostVersions(std::map<RsGxsMessageId,RsMsgMetaData>& msgs,
+                                        const std::function<bool(const RsGxsId&)>& canEditPosts,
+                                        PostVersionsMap& postVersions,
+                                        std::map<RsGxsMessageId,RsGxsMessageId>& most_recent_versions)
+{
+    // First of all, remove all older versions of posts. This is done by first adding all posts into a hierarchy structure
+    // and then removing all posts which have a new versions available. The older versions are kept appart.
+
+#ifdef DEBUG_FORUMS
+    std::cerr << "GxsForumsFillThread::run() Collecting post versions" << std::endl;
+#endif
+    postVersions.clear();
+
+    for ( auto msgIt = msgs.begin(); msgIt != msgs.end();++msgIt)
+    {
+        if(!msgIt->second.mOrigMsgId.isNull() && msgIt->second.mOrigMsgId != msgIt->second.mMsgId)
+        {
+#ifdef DEBUG_FORUMS
+            std::cerr << "  Post " << msgIt->second.mMeta.mMsgId << " is a new version of " << msgIt->second.mMeta.mOrigMsgId << std::endl;
+#endif
+            auto msgIt2 = msgs.find(msgIt->second.mOrigMsgId);
+
+            // Ensuring that the post exists allows to only collect the existing data.
+
+            if(msgIt2 == msgs.end())
+                continue ;
+
+            // Make sure that the author is the same than the original message, or is a moderator. This should always happen when messages are constructed using
+            // the UI but nothing can prevent a nasty user to craft a new version of a message with his own signature.
+
+            if(msgIt2->second.mAuthorId != msgIt->second.mAuthorId)
+            {
+                if( !IS_FORUM_MSG_MODERATION(msgIt->second.mMsgFlags) )			// if authors are different the moderation flag needs to be set on the editing msg
+                    continue ;
+
+                if( !canEditPosts(msgIt->second.mAuthorId))			// if author is not a moderator, continue
+                    continue ;
+            }
+
+            // always add the post a self version
+
+            if(postVersions[msgIt->second.mOrigMsgId].empty())
+                postVersions[msgIt->second.mOrigMsgId].push_back(std::make_pair(msgIt2->second.mPublishTs,msgIt2->second.mMsgId)) ;
+
+            postVersions[msgIt->second.mOrigMsgId].push_back(std::make_pair(msgIt->second.mPublishTs,msgIt->second.mMsgId)) ;
+        }
+    }
+
+    // The following code assembles all new versions of a given post into the same array, indexed by the oldest version of the post.
+
+    for(auto it(postVersions.begin());it!=postVersions.end();++it)
+    {
+        auto& v(it->second) ;
+
+        for(size_t i=0;i<v.size();++i)
+        {
+            if(v[i].second != it->first)
+            {
+                RsGxsMessageId sub_msg_id = v[i].second ;
+
+                auto it2 = postVersions.find(sub_msg_id);
+
+                if(it2 != postVersions.end())
+                {
+                    for(size_t j=0;j<it2->second.size();++j)
+                        if(it2->second[j].second != sub_msg_id)	// dont copy it, since it is already present at slot i
+                            v.push_back(it2->second[j]) ;
+
+                    postVersions.erase(it2) ;	// it2 is never equal to it
+                }
+            }
+        }
+    }
+
+
+    // Now remove from msg ids, all posts except the most recent one. And make the mPostVersion be indexed by the most recent version of the post,
+    // which corresponds to the item in the tree widget.
+
+#ifdef DEBUG_FORUMS
+    std::cerr << "Final post versions: " << std::endl;
+#endif
+    std::map<RsGxsMessageId,std::vector<std::pair<rstime_t,RsGxsMessageId> > > mTmp;
+    most_recent_versions.clear();
+
+    for(auto it(postVersions.begin());it!=postVersions.end();++it)
+    {
+#ifdef DEBUG_FORUMS
+        std::cerr << "Original post: " << it.key() << std::endl;
+#endif
+        // Finally, sort the posts from newer to older
+
+        std::sort(it->second.begin(),it->second.end(),decreasing_time_comp) ;
+
+#ifdef DEBUG_FORUMS
+        std::cerr << "   most recent version " << (*it)[0].first << "  " << (*it)[0].second << std::endl;
+#endif
+        // A new version may have been sent as a reply to one of the versions it replaces. It would then be its own
+        // parent, and be nowhere in the hierarchy: it takes the parent of the oldest version that has another one.
+
+        std::set<RsGxsMessageId> versionIds;
+        for(const auto& version: it->second)
+            versionIds.insert(version.second);
+
+        auto newest = msgs.find(it->second[0].second);
+
+        if(newest != msgs.end() && versionIds.find(newest->second.mParentId) != versionIds.end())
+            for(auto version(it->second.rbegin());version!=it->second.rend();++version)
+            {
+                const auto old = msgs.find(version->second);
+
+                if(old != msgs.end() && versionIds.find(old->second.mParentId) == versionIds.end())
+                {
+                    newest->second.mParentId = old->second.mParentId;
+                    break;
+                }
+            }
+
+        for(size_t i=1;i<it->second.size();++i)
+        {
+            msgs.erase(it->second[i].second) ;
+
+#ifdef DEBUG_FORUMS
+            std::cerr << "   older version " << (*it)[i].first << "  " << (*it)[i].second << std::endl;
+#endif
+        }
+
+        mTmp[it->second[0].second] = it->second ;	// index the versions map by the ID of the most recent post.
+
+        // Now make sure that message parents are consistent. Indeed, an old post may have the old version of a post as parent. So we need to change that parent
+        // to the newest version. So we create a map of which is the most recent version of each message, so that parent messages can be searched in it.
+
+    for(size_t i=1;i<it->second.size();++i)
+        most_recent_versions[it->second[i].second] = it->second[0].second ;
+    }
+    postVersions = mTmp ;
+}
+
+bool p3GxsForums::countGroupMessages(const RsGxsGroupId& grpId, GxsGroupStatistic& stat)
+{
+    std::vector<RsMsgMetaData> metas;
+
+    if(!readGroupMsgMetas(grpId,metas))
+        return false;
+
+    std::map<RsGxsMessageId,RsMsgMetaData> msgs;
+
+    for(const auto& meta: metas)
+        msgs[meta.mMsgId] = meta;
+
+    // The group is only read if a post was edited by somebody else than its author.
+    RsGxsForumGroup group;
+    bool groupRead = false;
+    bool groupFound = false;
+
+    auto canEditPosts = [&](const RsGxsId& id) -> bool
+    {
+        if(!groupRead)
+        {
+            groupRead = true;
+            const auto item = readGroupItem(grpId);
+            const auto *forumItem = dynamic_cast<const RsGxsForumGroupItem*>(item.get());
+
+            if(forumItem)
+            {
+                group = forumItem->mGroup;
+                group.mMeta = forumItem->meta;
+                groupFound = true;
+            }
+        }
+        return groupFound && group.canEditPosts(id);
+    };
+
+    PostVersionsMap postVersions;
+    std::map<RsGxsMessageId,RsGxsMessageId> mostRecentVersions;
+    removeOldPostVersions(msgs,canEditPosts,postVersions,mostRecentVersions);
+
+    stat.mGrpId = grpId;
+    stat.mNumMsgs = msgs.size();
+
+    for(const auto& it: msgs)
+    {
+        if(IS_MSG_NEW(it.second.mMsgStatus))    ++stat.mNumThreadMsgsNew;
+        if(IS_MSG_UNREAD(it.second.mMsgStatus)) ++stat.mNumThreadMsgsUnread;
+    }
+
+    return true;
 }
 
 void p3GxsForums::computeMessagesHierarchy(const RsGxsForumGroup& forum_group,
@@ -1448,115 +1630,10 @@ void p3GxsForums::computeMessagesHierarchy(const RsGxsForumGroup& forum_group,
     std::map<RsGxsMessageId,std::list<RsGxsMessageId> > kids_array ;
     std::set<RsGxsMessageId> missing_parents;
 
-    // First of all, remove all older versions of posts. This is done by first adding all posts into a hierarchy structure
-    // and then removing all posts which have a new versions available. The older versions are kept appart.
+    // First of all, remove all older versions of posts. They are kept apart.
 
-#ifdef DEBUG_FORUMS
-    std::cerr << "GxsForumsFillThread::run() Collecting post versions" << std::endl;
-#endif
-    mPostVersions.clear();
-
-    for ( auto msgIt = msgs.begin(); msgIt != msgs.end();++msgIt)
-    {
-        if(!msgIt->second.mOrigMsgId.isNull() && msgIt->second.mOrigMsgId != msgIt->second.mMsgId)
-        {
-#ifdef DEBUG_FORUMS
-            std::cerr << "  Post " << msgIt->second.mMeta.mMsgId << " is a new version of " << msgIt->second.mMeta.mOrigMsgId << std::endl;
-#endif
-            auto msgIt2 = msgs.find(msgIt->second.mOrigMsgId);
-
-            // Ensuring that the post exists allows to only collect the existing data.
-
-            if(msgIt2 == msgs.end())
-                continue ;
-
-            // Make sure that the author is the same than the original message, or is a moderator. This should always happen when messages are constructed using
-            // the UI but nothing can prevent a nasty user to craft a new version of a message with his own signature.
-
-            if(msgIt2->second.mAuthorId != msgIt->second.mAuthorId)
-            {
-                if( !IS_FORUM_MSG_MODERATION(msgIt->second.mMsgFlags) )			// if authors are different the moderation flag needs to be set on the editing msg
-                    continue ;
-
-                if( !forum_group.canEditPosts(msgIt->second.mAuthorId))			// if author is not a moderator, continue
-                    continue ;
-            }
-
-            // always add the post a self version
-
-            if(mPostVersions[msgIt->second.mOrigMsgId].empty())
-                mPostVersions[msgIt->second.mOrigMsgId].push_back(std::make_pair(msgIt2->second.mPublishTs,msgIt2->second.mMsgId)) ;
-
-            mPostVersions[msgIt->second.mOrigMsgId].push_back(std::make_pair(msgIt->second.mPublishTs,msgIt->second.mMsgId)) ;
-        }
-    }
-
-    // The following code assembles all new versions of a given post into the same array, indexed by the oldest version of the post.
-
-    for(auto it(mPostVersions.begin());it!=mPostVersions.end();++it)
-    {
-        auto& v(it->second) ;
-
-        for(size_t i=0;i<v.size();++i)
-        {
-            if(v[i].second != it->first)
-            {
-                RsGxsMessageId sub_msg_id = v[i].second ;
-
-                auto it2 = mPostVersions.find(sub_msg_id);
-
-                if(it2 != mPostVersions.end())
-                {
-                    for(size_t j=0;j<it2->second.size();++j)
-                        if(it2->second[j].second != sub_msg_id)	// dont copy it, since it is already present at slot i
-                            v.push_back(it2->second[j]) ;
-
-                    mPostVersions.erase(it2) ;	// it2 is never equal to it
-                }
-            }
-        }
-    }
-
-
-    // Now remove from msg ids, all posts except the most recent one. And make the mPostVersion be indexed by the most recent version of the post,
-    // which corresponds to the item in the tree widget.
-
-#ifdef DEBUG_FORUMS
-    std::cerr << "Final post versions: " << std::endl;
-#endif
-    std::map<RsGxsMessageId,std::vector<std::pair<rstime_t,RsGxsMessageId> > > mTmp;
     std::map<RsGxsMessageId,RsGxsMessageId> most_recent_versions ;
-
-    for(auto it(mPostVersions.begin());it!=mPostVersions.end();++it)
-    {
-#ifdef DEBUG_FORUMS
-        std::cerr << "Original post: " << it.key() << std::endl;
-#endif
-        // Finally, sort the posts from newer to older
-
-        std::sort(it->second.begin(),it->second.end(),decreasing_time_comp) ;
-
-#ifdef DEBUG_FORUMS
-        std::cerr << "   most recent version " << (*it)[0].first << "  " << (*it)[0].second << std::endl;
-#endif
-        for(size_t i=1;i<it->second.size();++i)
-        {
-            msgs.erase(it->second[i].second) ;
-
-#ifdef DEBUG_FORUMS
-            std::cerr << "   older version " << (*it)[i].first << "  " << (*it)[i].second << std::endl;
-#endif
-        }
-
-        mTmp[it->second[0].second] = it->second ;	// index the versions map by the ID of the most recent post.
-
-        // Now make sure that message parents are consistent. Indeed, an old post may have the old version of a post as parent. So we need to change that parent
-        // to the newest version. So we create a map of which is the most recent version of each message, so that parent messages can be searched in it.
-
-    for(size_t i=1;i<it->second.size();++i)
-        most_recent_versions[it->second[i].second] = it->second[0].second ;
-    }
-    mPostVersions = mTmp ;
+    removeOldPostVersions(msgs,[&forum_group](const RsGxsId& id) { return forum_group.canEditPosts(id); },mPostVersions,most_recent_versions);
 
     // The next step is to find the top level thread messages. These are defined as the messages without
     // any parent message ID.
@@ -1717,6 +1794,13 @@ bool p3GxsForums::updateGroup(uint32_t &token, const RsGxsForumGroup &group)
 
 bool p3GxsForums::createMessage(RsGxsForumMsg& message)
 {
+	if(!message.mMeta.mParentId.isNull() && message.mMeta.mParentId == message.mMeta.mOrigMsgId)
+	{
+		RsErr() << __PRETTY_FUNCTION__ << " refused: the post is a reply to the post it replaces, "
+		        << message.mMeta.mOrigMsgId << std::endl;
+		return false;
+	}
+
 	uint32_t token;
 	if( !createMsg(token, message)
 	        || waitToken(token,std::chrono::milliseconds(5000)) != RsTokenService::COMPLETE ) return false;

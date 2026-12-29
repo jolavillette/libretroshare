@@ -149,7 +149,7 @@ static int addColumn(std::list<std::string> &list, const std::string &attribute)
 
 RsDataService::RsDataService(const std::string &serviceDir, const std::string &dbName, uint16_t serviceType,
                              RsGxsSearchModule * /* mod */, const std::string& key)
-    : RsGeneralDataService(), mDbMutex("RsDataService"), mServiceDir(serviceDir), mDbName(dbName), mDbPath(mServiceDir + "/" + dbName), mServType(serviceType), mDb(NULL), mPreReadStop(false)
+    : RsGeneralDataService(), mDbMutex("RsDataService"), mServiceDir(serviceDir), mDbName(dbName), mDbPath(mServiceDir + "/" + dbName), mServType(serviceType), mDb(NULL), mPreReadStop(false), mChangedGroupsMtx("RsDataServiceChangedGroups")
 {
     bool isNewDatabase = !RsDirUtil::fileExists(mDbPath);
 
@@ -162,6 +162,7 @@ RsDataService::RsDataService(const std::string &serviceDir, const std::string &d
     mMsgMetaDataCache_ColdFullReads = 0;
     mMsgMetaWarmupStarted = false;
     mMsgMetaWarmupStop = false;
+    mMsgMetaWarmupEnded = false;
 
     initialise(isNewDatabase);
 
@@ -1017,6 +1018,8 @@ int RsDataService::storeMessage(const std::list<RsNxsMsg*>& msg)
         if(mUseCache)
                 mMsgMetaDataCache[msgMetaPtr->mGroupId].updateMeta(msgMetaPtr->mMsgId,*msgMetaPtr);
 
+        groupChanged(msgMetaPtr->mGroupId);
+
         delete *mit;
     }
 
@@ -1048,6 +1051,8 @@ int RsDataService::storeGroup(const std::list<RsNxsGrp*>& grp)
 		RsGxsGrpMetaData* grpMetaPtr = grpPtr->metaData;
 
 		assert(grpMetaPtr != NULL);
+
+		groupChanged(grpMetaPtr->mGroupId);
 
 		// if data is larger than max item size do not add
 		if(!validSize(grpPtr)) continue;
@@ -1143,6 +1148,8 @@ int RsDataService::updateGroup(const std::list<RsNxsGrp *> &grp)
 
 		assert(grpMetaPtr != NULL);
 
+		groupChanged(grpMetaPtr->mGroupId);
+
         // if data is larger than max item size do not add
         if(!validSize(grpPtr)) continue;
 
@@ -1208,6 +1215,8 @@ int RsDataService::updateGroup(const std::list<RsNxsGrp *> &grp)
 int RsDataService::updateGroupKeys(const RsGxsGroupId& grpId,const RsTlvSecurityKeySet& keys,uint32_t subscribe_flags)
 {
     RS_STACK_MUTEX(mDbMutex);
+
+    groupChanged(grpId);
 
     // begin transaction
     mDb->beginTransaction();
@@ -1840,8 +1849,7 @@ int RsDataService::retrieveGxsMsgMetaData(const GxsMsgReq& reqIds, GxsMsgMetaRes
 
         if(cold_groups + mMsgMetaDataCache_ColdFullReads > 1)
         {
-            mMsgMetaWarmupStarted = true;
-            mMsgMetaWarmupThread = std::thread(&RsDataService::msgMetaWarmupThreadBody, this);
+            locked_startMsgMetaWarmup();
         }
     }
 
@@ -2141,6 +2149,7 @@ int RsDataService::updateGroupMetaData(const GrpLocMetaData& meta)
 
     RS_STACK_MUTEX(mDbMutex);
     const RsGxsGroupId& grpId = meta.grpId;
+    groupChanged(grpId);
 
 #ifdef RS_DATA_SERVICE_DEBUG_CACHE
     std::cerr << (void*)this << ": erasing old entry from cache." << std::endl;
@@ -2192,6 +2201,7 @@ int RsDataService::updateGroupMetaData(const std::vector<GrpLocMetaData>& metaLi
     for(const GrpLocMetaData& meta : metaList)
     {
         const RsGxsGroupId& grpId = meta.grpId;
+        groupChanged(grpId);
 
         if(mDb->sqlUpdate(GRP_TABLE_NAME, KEY_GRP_ID + "='" + grpId.toStdString() + "'", meta.val))
         {
@@ -2231,6 +2241,7 @@ int RsDataService::updateMessageMetaData(const MsgLocMetaData& metaData)
     RS_STACK_MUTEX(mDbMutex);
     const RsGxsGroupId& grpId = metaData.msgId.first;
     const RsGxsMessageId& msgId = metaData.msgId.second;
+    groupChanged(grpId);
 
     if(mDb->sqlUpdate(MSG_TABLE_NAME,  KEY_GRP_ID+ "='" + grpId.toStdString() + "' AND " + KEY_MSG_ID + "='" + msgId.toStdString() + "'", metaData.val) )
     {
@@ -2278,6 +2289,7 @@ int RsDataService::updateMessageMetaData(const std::vector<MsgLocMetaData>& meta
     {
         const RsGxsGroupId& grpId = metaData.msgId.first;
         const RsGxsMessageId& msgId = metaData.msgId.second;
+        groupChanged(grpId);
 
         if(mDb->sqlUpdate(MSG_TABLE_NAME,  KEY_GRP_ID+ "='" + grpId.toStdString() + "' AND " + KEY_MSG_ID + "='" + msgId.toStdString() + "'", metaData.val) )
         {
@@ -2323,6 +2335,7 @@ int RsDataService::removeMsgs(const GxsMsgReq& msgIds)
         GxsMsgReq msgsToDelete;
         msgsToDelete[grpId] = msgIdV;
         locked_removeMessageEntries(msgsToDelete);
+        groupChanged(grpId);
     }
 
     return 1;
@@ -2334,6 +2347,9 @@ int RsDataService::removeGroups(const std::vector<RsGxsGroupId> &grpIds)
     RS_STACK_MUTEX(mDbMutex);
 
     locked_removeGroupEntries(grpIds);
+
+    for(const auto& grpId: grpIds)
+        groupChanged(grpId);
 
     return 1;
 }
@@ -2529,6 +2545,43 @@ void RsDataService::debug_printCacheSize()
 
 
 
+
+void RsDataService::locked_startMsgMetaWarmup()
+{
+    mMsgMetaWarmupStarted = true;
+    mMsgMetaWarmupThread = std::thread([this]()
+    {
+        msgMetaWarmupThreadBody();
+        mMsgMetaWarmupEnded = true;
+    });
+}
+
+void RsDataService::loadAllMsgMetas()
+{
+    mKeepChangedGroups = true;
+
+    RS_STACK_MUTEX(mDbMutex);
+
+    if(!mMsgMetaWarmupStarted)
+        locked_startMsgMetaWarmup();
+}
+
+void RsDataService::groupChanged(const RsGxsGroupId& grpId)
+{
+    if(!mKeepChangedGroups)
+        return;
+
+    RS_STACK_MUTEX(mChangedGroupsMtx);
+    mChangedGroups.insert(grpId);
+}
+
+void RsDataService::takeChangedGroups(std::set<RsGxsGroupId>& grpIds)
+{
+    grpIds.clear();
+
+    RS_STACK_MUTEX(mChangedGroupsMtx);
+    grpIds.swap(mChangedGroups);
+}
 
 std::string RsDataService::getEncryptionKey() const
 {

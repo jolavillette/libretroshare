@@ -1617,6 +1617,18 @@ bool RsGxsDataAccess::getGroupStatistic(GroupStatisticRequest *req)
     return true;
 }
 
+bool RsGxsDataAccess::computeGroupStatistic(const RsGxsGroupId& grpId, GxsGroupStatistic& grpStatistic)
+{
+    GroupStatisticRequest req;
+    req.mGrpId = grpId;
+
+    if(!getGroupStatistic(&req))
+        return false;
+
+    grpStatistic = req.mGroupStatistic;
+    return true;
+}
+
 // potentially very expensive!
 bool RsGxsDataAccess::getServiceStatistic(ServiceStatisticRequest *req)
 {

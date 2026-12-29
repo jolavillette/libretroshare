@@ -85,6 +85,9 @@ virtual void receiveHelperChanges(std::vector<RsGxsNotify*>& changes)
 
 	bool getBoardsServiceStatistics(GxsServiceStatistic& stat) override;
 
+	bool getBoardsCounts(std::map<RsGxsGroupId,GxsGroupStatistic>& counts) override
+	{ return RsGenExchange::getGroupCounts(counts); }
+
 	bool editBoard(RsPostedGroup& board) override;
 
 	bool createBoard(RsPostedGroup& board) override;

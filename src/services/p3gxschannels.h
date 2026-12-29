@@ -161,6 +161,10 @@ protected:
     /// Implementation of @see RsGxsChannels::getChannelStatistics
     bool getChannelStatistics(const RsGxsGroupId& channelId,RsGxsChannelStatistics& stat) override;
 
+    /// Implementation of @see RsGxsChannels::getChannelsCounts
+    bool getChannelsCounts(std::map<RsGxsGroupId,GxsGroupStatistic>& counts) override
+    { return RsGenExchange::getGroupCounts(counts); }
+
     /// Iplementation of @see RsGxsChannels::getChannelServiceStatistics
     bool getChannelServiceStatistics(GxsServiceStatistic& stat) override;
 
@@ -370,6 +374,11 @@ protected:	// made protected because it's all deprecated
     bool createComment(RsGxsComment &comment) override;
 
 protected:
+    /// @see RsGenExchange::countGroupMessages
+    bool countGroupMessages(const RsGxsGroupId& grpId, GxsGroupStatistic& stat) override;
+
+    static void computeChannelStatistics(const std::vector<RsMsgMetaData>& metas, RsGxsChannelStatistics& stat);
+
     // Overloaded from GxsTokenQueue for Request callbacks.
     virtual void handleResponse(uint32_t token, uint32_t req_type
                                 , RsTokenService::GxsRequestStatus status) override;
