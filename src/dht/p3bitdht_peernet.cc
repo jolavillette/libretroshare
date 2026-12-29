@@ -1727,8 +1727,6 @@ int p3BitDht::checkConnectionAllowed(const bdId *peerId, int mode)
 
 	RsStackMutex stack(dhtMtx); /********** LOCKED MUTEX ***************/	
 
-	rstime_t now = time(NULL);
-
 	/* check if they are in our friend list */
 	DhtPeerDetails *dpd = findInternalDhtPeer_locked(&(peerId->id), RsDhtPeerType::FRIEND);
 	if (!dpd)
@@ -1738,36 +1736,6 @@ int p3BitDht::checkConnectionAllowed(const bdId *peerId, int mode)
 		std::cerr << std::endl;
 #endif
 
-		/* store as failed connection attempt */
-		std::map<bdNodeId, DhtPeerDetails>::iterator it;
-		it = mFailedPeers.find(peerId->id);
-		if (it == mFailedPeers.end())
-		{
-			mFailedPeers[peerId->id] = DhtPeerDetails();
-			it = mFailedPeers.find(peerId->id);
-		}
-
-		/* flag as failed */
-		it->second.mDhtId = *peerId;
-		it->second.mDhtState = RsDhtPeerDht::NOT_ACTIVE;
-		it->second.mDhtUpdateTS = now;
-
-		it->second.mPeerType = RsDhtPeerType::OTHER;
-		it->second.mPeerCbMsg = "Denied Non-Friend";
-
-		it->second.mPeerReqStatusMsg = "Denied Non-Friend";
-		it->second.mPeerReqState = RsDhtPeerRequest::STOPPED;
-		it->second.mPeerReqTS = now;
-		it->second.mPeerReqMode = 0;
-		//it->second.mPeerProxyId;
-		it->second.mPeerReqTS = now;
-
-		it->second.mPeerCbMsg = "Denied Non-Friend";
-
-		it->second.mPeerConnectMsg = "Denied Non-Friend";
-		it->second.mPeerConnectState = RsDhtPeerConnectState::DISCONNECTED;
-
-		
 		return 0;
 		//return NOT_FRIEND;
 	}
