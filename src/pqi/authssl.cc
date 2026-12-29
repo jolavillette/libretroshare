@@ -1079,6 +1079,7 @@ X509 *AuthSSLimpl::SignX509ReqWithGPG(X509_REQ *req, long /*days*/)
 	/* XXX CLEANUP */
   err:
         /* cleanup */
+        EVP_MD_CTX_destroy(ctx) ;
         if(buf_in != NULL)
             OPENSSL_free(buf_in) ;
 #ifndef V07_NON_BACKWARD_COMPATIBLE_CHANGE_003
@@ -1124,7 +1125,6 @@ bool AuthSSLimpl::AuthX509WithGPG(X509 *x509,bool verbose, uint32_t& diagnostic)
 
 	uint32_t certificate_version = getX509RetroshareCertificateVersion(x509);
 
-	EVP_MD_CTX* ctx = EVP_MD_CTX_create();
 	int inl = 0;
 
 	const unsigned char* signed_data = nullptr;
@@ -1257,8 +1257,6 @@ bool AuthSSLimpl::AuthX509WithGPG(X509 *x509,bool verbose, uint32_t& diagnostic)
 			         << ", Version " << std::hex << certificate_version << std::dec
 			         << " using PGP key " << pd.fpr << " " << pd.name << std::endl;
 	}
-
-	EVP_MD_CTX_destroy(ctx);
 
 	OPENSSL_free(buf_in);
 
