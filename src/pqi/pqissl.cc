@@ -30,6 +30,9 @@
 
 #include <unistd.h>
 #include <errno.h>
+#ifndef WINDOWS_SYS
+#include <poll.h>
+#endif
 #include <openssl/err.h>
 
 #include "pqi/pqissllistener.h"
@@ -748,14 +751,67 @@ int pqissl::Initiate_Connection()
 }
 
 
+struct SocketState
+{
+	bool canRead = false;
+	bool canWrite = false;
+	bool exception = false;
+};
+
+/// Same meaning and errors (in errno on Unix) as select() for one socket.
+/// @return false on error
+static bool pollSocket(int fd, uint32_t usec, bool forRead, bool forWrite, SocketState& state)
+{
+#ifdef WINDOWS_SYS
+	fd_set readFDs, writeFDs, exceptFDs;
+	FD_ZERO(&readFDs);
+	FD_ZERO(&writeFDs);
+	FD_ZERO(&exceptFDs);
+
+	if (forRead) FD_SET(fd, &readFDs);
+	if (forWrite) FD_SET(fd, &writeFDs);
+	FD_SET(fd, &exceptFDs);
+
+	struct timeval timeout;
+	timeout.tv_sec = 0;
+	timeout.tv_usec = usec;
+
+	if (select(fd + 1, &readFDs, &writeFDs, &exceptFDs, &timeout) < 0) return false;
+
+	state.canRead = FD_ISSET(fd, &readFDs);
+	state.canWrite = FD_ISSET(fd, &writeFDs);
+	state.exception = FD_ISSET(fd, &exceptFDs);
+#else
+	// not select(): FD_SET() writes out of the fd_set when fd >= FD_SETSIZE
+	struct pollfd pfd;
+	pfd.fd = fd;
+	pfd.events = POLLPRI | (forRead ? POLLIN : 0) | (forWrite ? POLLOUT : 0);
+	pfd.revents = 0;
+
+	if (poll(&pfd, 1, (usec + 999) / 1000) < 0) return false;
+	if (pfd.revents & POLLNVAL)
+	{
+		errno = EBADF;
+		return false;
+	}
+
+	// a closed or broken connection is reported by the next read or write
+	const bool closed = pfd.revents & (POLLERR | POLLHUP);
+	state.canRead = forRead && (closed || (pfd.revents & POLLIN));
+	state.canWrite = forWrite && (closed || (pfd.revents & POLLOUT));
+	state.exception = pfd.revents & POLLPRI;
+#endif
+	return true;
+}
+
 /******************************  CHECK SOCKET   *****************************
  * Check the Socket.
  *
- * select() and getsockopt().
+ * pollSocket() and getsockopt().
  *
  * Specifics:
  * TCP / UDP
- * TCP - select()/getsockopt()
+ * TCP - pollSocket()/getsockopt()
  * UDP - tou_error()
  *
  * X509 / XPGP - Same.
@@ -815,30 +871,13 @@ int 	pqissl::Basic_Connection_Complete()
                 return -1;
         }
 
-        // use select on the opened socket.
-	// Interestingly - This code might be portable....
-	
-	fd_set ReadFDs, WriteFDs, ExceptFDs;
-	FD_ZERO(&ReadFDs);
-	FD_ZERO(&WriteFDs);
-	FD_ZERO(&ExceptFDs);
-
-	FD_SET(sockfd, &ReadFDs);
-	FD_SET(sockfd, &WriteFDs);
-	FD_SET(sockfd, &ExceptFDs);
-
-	struct timeval timeout;
-	timeout.tv_sec = 0;
-	timeout.tv_usec = 0;
-
 #ifdef PQISSL_LOG_DEBUG 
   	rslog(RSL_DEBUG_BASIC, pqisslzone, 
 	  "pqissl::Basic_Connection_Complete() Selecting ....");
 #endif
 
-	int sr = 0;
-	if (0 > (sr = select(sockfd + 1, 
-			&ReadFDs, &WriteFDs, &ExceptFDs, &timeout))) 
+	SocketState state;
+	if (!pollSocket(sockfd, 0, true, true, state))
 	{
 		// select error.
   		rslog(RSL_WARNING, pqisslzone, 
@@ -851,16 +890,7 @@ int 	pqissl::Basic_Connection_Complete()
 		return -1;
 	}
 
-#ifdef PQISSL_LOG_DEBUG 
-	{
-		std::string out;
-		rs_sprintf(out, "pqissl::Basic_Connection_Complete() Select returned %d", sr);
-		rslog(RSL_DEBUG_BASIC, pqisslzone, out);
-	}
-#endif
-		
-
-	if (FD_ISSET(sockfd, &ExceptFDs))
+	if (state.exception)
 	{
 		// error - reset socket.
 		// this is a definite bad socket!.
@@ -875,7 +905,7 @@ int 	pqissl::Basic_Connection_Complete()
 		return -1;
 	}
 
-	if (FD_ISSET(sockfd, &WriteFDs))
+	if (state.canWrite)
 	{
 #ifdef PQISSL_LOG_DEBUG 
   		rslog(RSL_DEBUG_BASIC, pqisslzone, 
@@ -892,7 +922,7 @@ int 	pqissl::Basic_Connection_Complete()
 		return 0;
 	}
 
-	if (FD_ISSET(sockfd, &ReadFDs))
+	if (state.canRead)
 	{
 #ifdef PQISSL_LOG_DEBUG 
   		rslog(RSL_DEBUG_BASIC, pqisslzone, 
@@ -1737,20 +1767,8 @@ bool 	pqissl::moretoread(uint32_t usec)
 	   return 0 ;
 	}
 
-	fd_set ReadFDs, WriteFDs, ExceptFDs;
-	FD_ZERO(&ReadFDs);
-	FD_ZERO(&WriteFDs);
-	FD_ZERO(&ExceptFDs);
-
-	FD_SET(sockfd, &ReadFDs);
-	// Dont set WriteFDs.
-	FD_SET(sockfd, &ExceptFDs);
-
-	struct timeval timeout;
-	timeout.tv_sec = 0; 
-	timeout.tv_usec = usec; 
-
-	if (select(sockfd + 1, &ReadFDs, &WriteFDs, &ExceptFDs, &timeout) < 0) 
+	SocketState state;
+	if (!pollSocket(sockfd, usec, true, false, state))
 	{
 		rslog(RSL_ALERT, pqisslzone, 
 			"pqissl::moretoread() Select ERROR!");
@@ -1764,7 +1782,7 @@ bool 	pqissl::moretoread(uint32_t usec)
 		return 0;
 	}
 
-	if (FD_ISSET(sockfd, &ExceptFDs))
+	if (state.exception)
 	{
 		// error - reset socket.
 		rslog(RSL_ALERT, pqisslzone, 
@@ -1778,7 +1796,7 @@ bool 	pqissl::moretoread(uint32_t usec)
 	}
 
 
-	if (FD_ISSET(sockfd, &ReadFDs))
+	if (state.canRead)
 	{
 #ifdef PQISSL_LOG_DEBUG 
 		rslog(RSL_DEBUG_BASIC, pqisslzone, 
@@ -1816,23 +1834,8 @@ bool 	pqissl::cansend(uint32_t usec)
 	   return 0 ;
 	}
 
-	// Interestingly - This code might be portable....
-
-	fd_set ReadFDs, WriteFDs, ExceptFDs;
-	FD_ZERO(&ReadFDs);
-	FD_ZERO(&WriteFDs);
-	FD_ZERO(&ExceptFDs);
-
-	// Dont Set ReadFDs.
-	FD_SET(sockfd, &WriteFDs);
-	FD_SET(sockfd, &ExceptFDs);
-
-	struct timeval timeout;
-	timeout.tv_sec = 0; 
-	timeout.tv_usec = usec; 
-	
-
-	if (select(sockfd + 1, &ReadFDs, &WriteFDs, &ExceptFDs, &timeout) < 0) 
+	SocketState state;
+	if (!pollSocket(sockfd, usec, false, true, state))
 	{
 		// select error.
 		rslog(RSL_ALERT, pqisslzone, 
@@ -1841,7 +1844,7 @@ bool 	pqissl::cansend(uint32_t usec)
 		return 0;
 	}
 
-	if (FD_ISSET(sockfd, &ExceptFDs))
+	if (state.exception)
 	{
 		// error - reset socket.
 		rslog(RSL_ALERT, pqisslzone, 
@@ -1854,7 +1857,7 @@ bool 	pqissl::cansend(uint32_t usec)
 		return 0;
 	}
 
-	if (FD_ISSET(sockfd, &WriteFDs))
+	if (state.canWrite)
 	{
 #ifdef PQISSL_DEBUG 
 		// write can work.
