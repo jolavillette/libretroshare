@@ -24,6 +24,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <memory>
 #include <queue>
 #include "util/rstime.h"
 
@@ -367,6 +368,22 @@ protected:
      * @return true when a count has changed, or when the counts have just become known
      */
     bool updateGroupCounts();
+
+    /*!
+     * Counts the messages of one group, for updateGroupCounts(). Overloaded by the services that have their own rule,
+     * for old versions of the posts for instance. Called in the thread of the service: a token request would never end.
+     */
+    virtual bool countGroupMessages(const RsGxsGroupId& grpId, GxsGroupStatistic& stat);
+
+    /*!
+     * Metas of all messages of a group, read at once, without a token.
+     */
+    bool readGroupMsgMetas(const RsGxsGroupId& grpId, std::vector<RsMsgMetaData>& metas);
+
+    /*!
+     * Group item, read at once from the database, without a token. Null if the group is not known.
+     */
+    std::unique_ptr<RsGxsGrpItem> readGroupItem(const RsGxsGroupId& grpId);
 
 	bool messagePublicationTest(const RsGxsMsgMetaData&) ;
     /*!

@@ -1371,6 +1371,57 @@ bool RsGenExchange::getGroupCounts(std::map<RsGxsGroupId,GxsGroupStatistic>& cou
     return true;
 }
 
+bool RsGenExchange::countGroupMessages(const RsGxsGroupId& grpId, GxsGroupStatistic& stat)
+{
+    return mDataAccess->computeGroupStatistic(grpId, stat);
+}
+
+bool RsGenExchange::readGroupMsgMetas(const RsGxsGroupId& grpId, std::vector<RsMsgMetaData>& metas)
+{
+    metas.clear();
+
+    GxsMsgReq req;
+    req[grpId] = std::set<RsGxsMessageId>();
+    GxsMsgMetaResult result;
+
+    if(!mDataStore->retrieveGxsMsgMetaData(req, result))
+        return false;
+
+    const auto& gxsMetas = result[grpId];
+    metas.reserve(gxsMetas.size());
+
+    for(const auto& m: gxsMetas)
+        metas.push_back(RsMsgMetaData(*m));
+
+    return true;
+}
+
+std::unique_ptr<RsGxsGrpItem> RsGenExchange::readGroupItem(const RsGxsGroupId& grpId)
+{
+    RsNxsGrpDataTemporaryMap grps;
+    grps.insert(std::make_pair(grpId, (RsNxsGrp*)NULL));
+
+    if(!mDataStore->retrieveNxsGrps(grps, true))
+        return nullptr;
+
+    const auto it = grps.find(grpId);
+
+    if(it == grps.end() || !it->second || !it->second->metaData || it->second->grp.bin_len == 0)
+        return nullptr;
+
+    RsItem *item = mSerialiser->deserialise(it->second->grp.bin_data, &it->second->grp.bin_len);
+    RsGxsGrpItem *grpItem = dynamic_cast<RsGxsGrpItem*>(item);
+
+    if(!grpItem)
+    {
+        delete item;
+        return nullptr;
+    }
+
+    grpItem->meta = *it->second->metaData;
+    return std::unique_ptr<RsGxsGrpItem>(grpItem);
+}
+
 bool RsGenExchange::updateGroupCounts()
 {
     static const std::chrono::milliseconds MIN_DELAY(300);	// a sync writes many messages one after the other
@@ -1420,7 +1471,7 @@ bool RsGenExchange::updateGroupCounts()
 
         GxsGroupStatistic stat;
 
-        if(counted && !mDataAccess->computeGroupStatistic(grpId, stat))
+        if(counted && !countGroupMessages(grpId, stat))
         {
             RsWarn() << "GXS service 0x" << std::hex << mServType << std::dec << ": cannot count the messages of group "
                      << grpId << std::endl;

@@ -155,6 +155,7 @@ enum class RsChannelEventCode: uint8_t
     NEW_COMMENT                     = 0x0b, // new comment arrived/published. mChannelThreadId gives the ID of the commented message
     NEW_VOTE                        = 0x0c, // new vote arrived/published. mChannelThreadId gives the ID of the votes message comment
     DELETED_CHANNEL                 = 0x0d, // channel was deleted by auto-cleaning system
+    COUNTS_CHANGED                  = 0x0e, // getChannelsCounts() has new values. No channel is named.
 };
 
 struct RsGxsChannelEvent: RsEvent
@@ -534,6 +535,16 @@ public:
      * \return
      */
     virtual bool getChannelStatistics(const RsGxsGroupId& channelId,RsGxsChannelStatistics& stat) =0;
+
+    /**
+     * \brief The number of posts, unread ones included, of each subscribed or own channel, in the "thread" fields.
+     * Old versions, comments and votes are not counted. Returns at once.
+     * The first call makes the service count the posts, once their metas are all in memory, and keep the counts up
+     * to date. An event COUNTS_CHANGED is sent when they become known and each time one of them changes.
+     * \param[out] counts     Counts of each channel, untouched when they are not known yet
+     * \return false until the counts are known
+     */
+    virtual bool getChannelsCounts(std::map<RsGxsGroupId,GxsGroupStatistic>& counts) =0;
 
 	/// default base URL used for channels links @see exportChannelLink
 	static const std::string DEFAULT_CHANNEL_BASE_URL;

@@ -484,6 +484,13 @@ void	p3GxsChannels::service_tick()
 
 	mCommentService->comment_tick();
 
+	if(updateGroupCounts() && rsEvents)
+	{
+		auto ev = std::make_shared<RsGxsChannelEvent>();
+		ev->mChannelEventCode = RsChannelEventCode::COUNTS_CHANGED;
+		rsEvents->postEvent(ev);
+	}
+
     // Notify distant search results, not more than once per sec. Normally we should
     // rather send one item for all, but that needs another class type
 
@@ -1710,6 +1717,30 @@ bool p3GxsChannels::getChannelStatistics(const RsGxsGroupId& channelId,RsGxsChan
     if(!getContentSummaries(channelId,metas))
         return false;
 
+    computeChannelStatistics(metas,stat);
+    return true;
+}
+
+bool p3GxsChannels::countGroupMessages(const RsGxsGroupId& grpId, GxsGroupStatistic& stat)
+{
+    std::vector<RsMsgMetaData> metas;
+
+    if(!readGroupMsgMetas(grpId,metas))
+        return false;
+
+    RsGxsChannelStatistics s;
+    computeChannelStatistics(metas,s);
+
+    stat.mGrpId = grpId;
+    stat.mNumMsgs = s.mNumberOfPosts;
+    stat.mNumThreadMsgsNew = s.mNumberOfNewPosts;
+    stat.mNumThreadMsgsUnread = s.mNumberOfUnreadPosts;
+
+    return true;
+}
+
+void p3GxsChannels::computeChannelStatistics(const std::vector<RsMsgMetaData>& metas, RsGxsChannelStatistics& stat)
+{
     std::vector<RsMsgMetaData> post_metas;
 
     stat.mNumberOfCommentsAndVotes = 0;
@@ -1743,8 +1774,6 @@ bool p3GxsChannels::getChannelStatistics(const RsGxsGroupId& channelId,RsGxsChan
         if(m.mMsgStatus & GXS_SERV::GXS_MSG_STATUS_GUI_UNREAD)
             ++stat.mNumberOfUnreadPosts;
     }
-
-    return true;
 }
 
 bool p3GxsChannels::getChannelGroupStatistics(const RsGxsGroupId& channelId,GxsGroupStatistic& stat)
