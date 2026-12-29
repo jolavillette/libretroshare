@@ -770,6 +770,9 @@ bool p3GxsForums::createPost(
 		return failure( "Author id: " + authorId.toStdString() + " is not of"
 		                "own identity" );
 
+	if(!parentId.isNull() && parentId == origPostId)
+		return failure("A post cannot be a reply to the post it replaces");
+
 	if(!parentId.isNull())
 	{
 		std::vector<RsGxsForumMsg> msgs;
@@ -1438,6 +1441,27 @@ void p3GxsForums::removeOldPostVersions(std::map<RsGxsMessageId,RsMsgMetaData>& 
 #ifdef DEBUG_FORUMS
         std::cerr << "   most recent version " << (*it)[0].first << "  " << (*it)[0].second << std::endl;
 #endif
+        // A new version may have been sent as a reply to one of the versions it replaces. It would then be its own
+        // parent, and be nowhere in the hierarchy: it takes the parent of the oldest version that has another one.
+
+        std::set<RsGxsMessageId> versionIds;
+        for(const auto& version: it->second)
+            versionIds.insert(version.second);
+
+        auto newest = msgs.find(it->second[0].second);
+
+        if(newest != msgs.end() && versionIds.find(newest->second.mParentId) != versionIds.end())
+            for(auto version(it->second.rbegin());version!=it->second.rend();++version)
+            {
+                const auto old = msgs.find(version->second);
+
+                if(old != msgs.end() && versionIds.find(old->second.mParentId) == versionIds.end())
+                {
+                    newest->second.mParentId = old->second.mParentId;
+                    break;
+                }
+            }
+
         for(size_t i=1;i<it->second.size();++i)
         {
             msgs.erase(it->second[i].second) ;
@@ -1770,6 +1794,13 @@ bool p3GxsForums::updateGroup(uint32_t &token, const RsGxsForumGroup &group)
 
 bool p3GxsForums::createMessage(RsGxsForumMsg& message)
 {
+	if(!message.mMeta.mParentId.isNull() && message.mMeta.mParentId == message.mMeta.mOrigMsgId)
+	{
+		RsErr() << __PRETTY_FUNCTION__ << " refused: the post is a reply to the post it replaces, "
+		        << message.mMeta.mOrigMsgId << std::endl;
+		return false;
+	}
+
 	uint32_t token;
 	if( !createMsg(token, message)
 	        || waitToken(token,std::chrono::milliseconds(5000)) != RsTokenService::COMPLETE ) return false;
