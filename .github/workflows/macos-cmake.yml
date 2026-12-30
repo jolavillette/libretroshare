@@ -51,7 +51,7 @@ jobs:
     - name: Fetch the BitDHT combo next to the checkout
       shell: bash
       run: |
-        git clone --depth 1 --branch combo https://github.com/jolavillette/BitDHT.git ../libbitdht
+        git clone --depth 1 --branch bleeding-edge https://github.com/jolavillette/BitDHT.git ../libbitdht
         git -C ../libbitdht log --max-count 1 --oneline
 
     - name: Install Homebrew dependencies
