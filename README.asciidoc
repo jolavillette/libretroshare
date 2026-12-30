@@ -30,7 +30,7 @@ The library is built with the application that uses it:
 
 * desktop application and service, on Linux, macOS and Windows:
 https://github.com/jolavillette/RetroShare/blob/bleeding-edge/BUILD-cmake.md[BUILD-cmake.md] of the main repository;
-* Android and iOS app: https://github.com/jolavillette/retroshare-mobile/tree/combo#build[the page of retroshare-mobile],
+* Android and iOS app: https://github.com/jolavillette/retroshare-mobile/tree/bleeding-edge#build[the page of retroshare-mobile],
 which starts by building this library.
 
 === Developer documentation

@@ -13,7 +13,7 @@ link:../../src/jsonapi/README.adoc[JSON API].
 == Build
 
 The commands, from an empty machine to the installed app, are on
-https://github.com/jolavillette/retroshare-mobile/tree/combo#build[the page of retroshare-mobile].
+https://github.com/jolavillette/retroshare-mobile/tree/bleeding-edge#build[the page of retroshare-mobile].
 The package alone is made by `build.gradle`, at the root of this repository; the options are described at its top.
 `prepare-toolchain-clang.sh`, in this directory, is called by it: it builds the native dependencies (OpenSSL, SQLCipher,
 Xapian...) at fixed versions.
