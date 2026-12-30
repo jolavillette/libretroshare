@@ -50,6 +50,19 @@ class uPnPConfigData
 
 #include "util/rsnet.h"
 
+/* Whether the value returned by UPNP_GetValidIGD() stands for a router. The
+ * function also returns the first UPnP device it finds (a TV, a media player)
+ * when none is a router. */
+static bool isRouter(int igdStatus)
+{
+#if MINIUPNPC_API_VERSION >= 18
+	const int notRouter = 4; /* UPNP_UNKNOWN_DEVICE */
+#else
+	const int notRouter = 3;
+#endif
+	return igdStatus > 0 && igdStatus < notRouter;
+}
+
 bool upnphandler::initUPnPState()
 {
 	/* allocate memory */
@@ -140,13 +153,14 @@ bool upnphandler::initUPnPState()
 				   device->descURL, device->st);
 		}
 		putchar('\n');
-		if(UPNP_GetValidIGD(upcd->devlist, &(upcd->urls),
+		const int igdStatus = UPNP_GetValidIGD(upcd->devlist, &(upcd->urls),
 				&(upcd->data), upcd->lanaddr,
 				sizeof(upcd->lanaddr)
 #if MINIUPNPC_API_VERSION >= 18
 				, upcd->wanaddr, sizeof(upcd->wanaddr)
 #endif
-				))
+				);
+		if(isRouter(igdStatus))
 		{
 			printf("Found valid IGD : %s\n",
 					upcd->urls.controlURL);
@@ -177,6 +191,12 @@ bool upnphandler::initUPnPState()
 		else
 		{
 			fprintf(stderr, "No valid UPNP Internet Gateway Device found.\n");
+			if(igdStatus > 0)
+			{
+				RsInfo() << __PRETTY_FUNCTION__ << " " << upcd->urls.controlURL
+				         << " is not a router: not used" << std::endl;
+				FreeUPNPUrls(&(upcd->urls));
+			}
 		}
 
 
@@ -204,16 +224,15 @@ bool upnphandler::initUPnPState()
 
 bool upnphandler::printUPnPState()
 {
-	std::cerr << "upnphandler::printUPnPState() ... locking";
-	std::cerr << std::endl;
+	uPnPConfigData *config = nullptr;
+	{
+		RS_STACK_MUTEX(dataMtx);
+		/* A router that refused the redirections, or did not answer, has
+		 * nothing to list. */
+		if (upnpState == RS_UPNP_S_ACTIVE) config = upnpConfig;
+	}
 
-	RsStackMutex stack(dataMtx); /* LOCK STACK MUTEX */
-
-	std::cerr << "upnphandler::printUPnPState() ... locked";
-	std::cerr << std::endl;
-
-	uPnPConfigData *config = upnpConfig;
-	if ((upnpState >= RS_UPNP_S_READY) && (config))
+	if (config)
 	{
 		DisplayInfos(&(config -> urls), &(config->data));
 		GetConnectionStatus(&(config -> urls), &(config->data));
@@ -221,7 +240,7 @@ bool upnphandler::printUPnPState()
 	}
 	else
 	{
-		std::cerr << "UPNP not Ready" << std::endl;
+		std::cerr << "UPNP not Active" << std::endl;
 	}
 
 	return 1;
@@ -230,10 +249,19 @@ bool upnphandler::printUPnPState()
 
 bool upnphandler::checkUPnPActive()
 {
-	RsStackMutex stack(dataMtx); /* LOCK STACK MUTEX */
+	RS_STACK_MUTEX(netMtx);
 
-	uPnPConfigData *config = upnpConfig;
-	if ((upnpState > RS_UPNP_S_READY) && (config))
+	uPnPConfigData *config = nullptr;
+	struct sockaddr_in localAddr;
+	unsigned short extPort = 0;
+	{
+		RS_STACK_MUTEX(dataMtx);
+		if (upnpState > RS_UPNP_S_READY) config = upnpConfig;
+		localAddr = upnp_iaddr;
+		extPort = eport_curr;
+	}
+
+	if (config)
 	{
 		char eprot1[] = "TCP";
 		char eprot2[] = "UDP";
@@ -244,7 +272,6 @@ bool upnphandler::checkUPnPActive()
 		char eport1[256];
 		char eport2[256];
 
-		struct sockaddr_in localAddr = upnp_iaddr;
 		uint32_t linaddr = ntohl(localAddr.sin_addr.s_addr);
 
 		snprintf(in_port1, 256, "%d", ntohs(localAddr.sin_port));
@@ -256,8 +283,8 @@ bool upnphandler::checkUPnPActive()
 			((linaddr >> 8) & 0xff),
 			((linaddr >> 0) & 0xff));
 
-		snprintf(eport1, 256, "%d", eport_curr);
-		snprintf(eport2, 256, "%d", eport_curr);
+		snprintf(eport1, 256, "%d", extPort);
+		snprintf(eport2, 256, "%d", extPort);
 
 		std::cerr << "upnphandler::checkUPnPState()";
 		std::cerr << " Checking Redirection: InAddr: " << in_addr;
@@ -277,6 +304,7 @@ bool upnphandler::checkUPnPActive()
 			std::cerr << "upnphandler::checkUPnPState() ... Redirect Expired, restarting";
 			std::cerr << std::endl;
 
+			RS_STACK_MUTEX(dataMtx);
 			toStop = true;
 			toStart = true;
 		}
@@ -303,23 +331,36 @@ extern "C" void* doSetupUPnP(void* p)
 	}
 
 	/* publish it! */
-	if (data -> stop)
-	{
-		data->handler->shutdown_upnp();
-	}
-
-	if (data -> start)
-	{
-		data->handler->initUPnPState();
-		data->handler->start_upnp();
-	}
-
-	data->handler->printUPnPState();
+	data->handler->setup_upnp(data->start, data->stop);
 
 	delete data;
 	pthread_exit(NULL);
 
 	return NULL;
+}
+
+void upnphandler::setup_upnp(bool start, bool stop)
+{
+	RS_STACK_MUTEX(netMtx);
+
+	if (stop)
+	{
+		shutdown_upnp();
+	}
+	else if (start)
+	{
+		/* Another thread may have done it while this one waited for netMtx. */
+		RS_STACK_MUTEX(dataMtx);
+		start = toStart;
+	}
+
+	if (start)
+	{
+		initUPnPState();
+		start_upnp();
+	}
+
+	printUPnPState();
 }
 
 bool upnphandler::background_setup_upnp(bool start, bool stop)
@@ -347,37 +388,49 @@ bool upnphandler::background_setup_upnp(bool start, bool stop)
 
 bool upnphandler::start_upnp()
 {
-	RsStackMutex stack(dataMtx); /* LOCK STACK MUTEX */
-
-	uPnPConfigData *config = upnpConfig;
-	if (!((upnpState >= RS_UPNP_S_READY) && (config)))
+	uPnPConfigData *config = nullptr;
+	struct sockaddr_in localAddr;
+	unsigned short setIport = 0; /* the ports as set when the exchange starts */
+	unsigned short setEport = 0;
+	unsigned short extPort = 0;  /* the external port asked for */
 	{
-		std::cerr << "upnphandler::start_upnp() Not Ready";
-		std::cerr << std::endl;
-		return false;
+		RS_STACK_MUTEX(dataMtx);
+
+		config = upnpConfig;
+		if (!((upnpState >= RS_UPNP_S_READY) && (config)))
+		{
+			std::cerr << "upnphandler::start_upnp() Not Ready";
+			std::cerr << std::endl;
+			return false;
+		}
+
+		/* if we're to load -> load */
+		/* select external ports */
+		setIport = iport;
+		setEport = eport;
+		eport_curr = eport;
+		if (!eport_curr)
+		{
+			/* use local port if eport is zero */
+			eport_curr = iport;
+			std::cerr << "Using LocalPort for extPort!";
+			std::cerr << std::endl;
+		}
+
+		if (!eport_curr)
+		{
+			std::cerr << "Invalid eport ... ";
+			std::cerr << std::endl;
+			return false;
+		}
+
+		extPort = eport_curr;
+		upnp_iaddr.sin_port = htons(iport);
+		localAddr = upnp_iaddr;
 	}
 
 	char eprot1[] = "TCP";
 	char eprot2[] = "UDP";
-
-	/* if we're to load -> load */
-	/* select external ports */
-	eport_curr = eport;
-	if (!eport_curr)
-	{
-		/* use local port if eport is zero */
-		eport_curr = iport;
-		std::cerr << "Using LocalPort for extPort!";
-		std::cerr << std::endl;
-	}
-
-	if (!eport_curr)
-	{
-		std::cerr << "Invalid eport ... ";
-		std::cerr << std::endl;
-		return false;
-	}
-
 
 	/* our port */
 	char in_addr[256];
@@ -386,8 +439,6 @@ bool upnphandler::start_upnp()
 	char eport1[256];
 	char eport2[256];
 
-	upnp_iaddr.sin_port = htons(iport);
-	struct sockaddr_in localAddr = upnp_iaddr;
 	uint32_t linaddr = ntohl(localAddr.sin_addr.s_addr);
 
 	snprintf(in_port1, 256, "%d", ntohs(localAddr.sin_port));
@@ -398,8 +449,8 @@ bool upnphandler::start_upnp()
 		 ((linaddr >> 8) & 0xff),
 		 ((linaddr >> 0) & 0xff));
 
-	snprintf(eport1, 256, "%d", eport_curr);
-	snprintf(eport2, 256, "%d", eport_curr);
+	snprintf(eport1, 256, "%d", extPort);
+	snprintf(eport2, 256, "%d", extPort);
 
 	std::cerr << "Attempting Redirection: InAddr: " << in_addr;
 	std::cerr << " InPort: " << in_port1;
@@ -407,28 +458,25 @@ bool upnphandler::start_upnp()
 	std::cerr << " eProt: " << eprot1;
 	std::cerr << std::endl;
 
+	unsigned int newState = RS_UPNP_S_ACTIVE;
 	if (!SetRedirectAndTest(&(config -> urls), &(config->data),
 	                        in_addr, in_port1, eport1, eprot1,
 	                        NULL /*leaseDuration*/, "RetroShare_TCP" /*description*/,
 	                        0))
 	{
-		upnpState = RS_UPNP_S_TCP_FAILED;
+		newState = RS_UPNP_S_TCP_FAILED;
 	}
 	else if (!SetRedirectAndTest(&(config -> urls), &(config->data),
 	                             in_addr, in_port2, eport2, eprot2,
 	                             NULL /*leaseDuration*/, "RetroShare_UDP" /*description*/,
 		                         0))
 	{
-		upnpState = RS_UPNP_S_UDP_FAILED;
-	}
-	else
-	{
-		upnpState = RS_UPNP_S_ACTIVE;
+		newState = RS_UPNP_S_UDP_FAILED;
 	}
 
 
 	/* now store the external address */
-	char externalIPAddress[32];
+	char externalIPAddress[32] = { 0 }; /* not written when the router does not answer */
 	UPNP_GetExternalIPAddress(config -> urls.controlURL,
 #if MINIUPNPC_API_VERSION >= -2//1.4 2010/12/09
 	                          config->data.first.servicetype,
@@ -441,17 +489,20 @@ bool upnphandler::start_upnp()
 #endif
 	                          externalIPAddress);
 
+	RS_STACK_MUTEX(dataMtx);
+
+	upnpState = newState;
 	sockaddr_clear(&upnp_eaddr);
 
 	if(externalIPAddress[0])
 	{
 		std::cerr << "Stored External address: " << externalIPAddress;
-		std::cerr << ":" << eport_curr;
+		std::cerr << ":" << extPort;
 		std::cerr << std::endl;
 
 		inet_aton(externalIPAddress, &(upnp_eaddr.sin_addr));
 		upnp_eaddr.sin_family = AF_INET;
-		upnp_eaddr.sin_port = htons(eport_curr);
+		upnp_eaddr.sin_port = htons(extPort);
 	}
 	else
 	{
@@ -459,7 +510,9 @@ bool upnphandler::start_upnp()
 		std::cerr << std::endl;
 	}
 
-	toStart = false;
+	/* A port changed during the exchange: these redirections are already out of
+	 * date, start again at the next enable(). */
+	toStart = (iport != setIport) || (eport != setEport);
 
 	return true;
 
@@ -467,26 +520,31 @@ bool upnphandler::start_upnp()
 
 bool upnphandler::shutdown_upnp()
 {
-	RsStackMutex stack(dataMtx); /* LOCK STACK MUTEX */
-
-	uPnPConfigData *config = upnpConfig;
-	if (!((upnpState >= RS_UPNP_S_READY) && (config)))
+	uPnPConfigData *config = nullptr;
+	unsigned short extPort = 0;
 	{
-		return false;
+		RS_STACK_MUTEX(dataMtx);
+
+		config = upnpConfig;
+		if (!((upnpState >= RS_UPNP_S_READY) && (config)))
+		{
+			return false;
+		}
+		extPort = eport_curr;
 	}
 
 	char eprot1[] = "TCP";
 	char eprot2[] = "UDP";
 
 	/* always attempt this (unless no port number) */
-	if (eport_curr > 0)
+	if (extPort > 0)
 	{
 
 		char eport1[256];
 		char eport2[256];
 
-		snprintf(eport1, 256, "%d", eport_curr);
-		snprintf(eport2, 256, "%d", eport_curr);
+		snprintf(eport1, 256, "%d", extPort);
+		snprintf(eport2, 256, "%d", extPort);
 
 		std::cerr << "Attempting To Remove Redirection: port: " << eport1;
 		std::cerr << " Prot: " << eprot1;
@@ -503,6 +561,7 @@ bool upnphandler::shutdown_upnp()
 		RemoveRedirect(&(config -> urls), &(config->data),
 				eport2, eprot2);
 
+		RS_STACK_MUTEX(dataMtx);
 		upnpState = RS_UPNP_S_READY;
 		toStop = false;
 	}
@@ -519,8 +578,9 @@ bool upnphandler::shutdown_upnp()
 
 
 upnphandler::upnphandler()
-	: dataMtx("upnpState"), toEnable(false), toStart(false), toStop(false),
-	eport(0), eport_curr(0),
+	: netMtx("upnpNetwork"), dataMtx("upnpState"),
+	toEnable(false), toStart(false), toStop(false),
+	iport(0), eport(0), eport_curr(0),
 	upnpState(RS_UPNP_S_UNINITIALISED),
 	upnpConfig(NULL)
 {
@@ -568,6 +628,7 @@ void    upnphandler::shutdown()
 {
 	/* blocking call to shutdown upnp */
 
+	RS_STACK_MUTEX(netMtx);
 	shutdown_upnp();
 }
 

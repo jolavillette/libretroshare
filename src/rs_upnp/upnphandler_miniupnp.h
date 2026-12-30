@@ -91,6 +91,12 @@ virtual bool    statusPortForward(const uint32_t /*fwdId*/, PortForwardParams &/
  * but effectively private from rest of RS, as in derived class
  */
 
+/* Stops and/or starts the port forwarding. Blocks for as long as the router
+ * takes to answer. */
+void	setup_upnp(bool start, bool stop);
+
+/* The four functions below talk to the router: call them with netMtx locked and
+ * dataMtx unlocked. */
 bool 	start_upnp();
 bool	shutdown_upnp();
 
@@ -102,7 +108,13 @@ private:
 bool background_setup_upnp(bool, bool);
 bool checkUPnPActive();
 
-	/* Mutex for data below */
+	/* Held during the exchanges with the router, which can last more than a
+	 * minute when it does not answer. Also protects what upnpConfig points to.
+	 * Always locked before dataMtx. */
+	RsMutex netMtx;
+
+	/* Mutex for data below. The GUI and the network manager wait for it: never
+	 * hold it during an exchange with the router. */
 	RsMutex dataMtx;
 
 	bool toEnable;   /* overall on/off switch */
