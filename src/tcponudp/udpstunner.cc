@@ -25,6 +25,7 @@
 
 #include "util/rsrandom.h"
 #include "util/rsprint.h"
+#include "util/rsdebug.h"
 #include "util/rsmemory.h"
 #include "util/rsstring.h"
 
@@ -47,7 +48,8 @@ const uint32_t TOU_STUN_MAX_RECV_RATE = 25; /* every 25 seconds */
 const int32_t TOU_STUN_DEFAULT_TARGET_RATE  = 15; /* 20 secs is minimum to keep a NAT UDP port open */
 const double  TOU_SUCCESS_LPF_FACTOR = 0.90;
 
-#define EXCLUSIVE_MODE_TIMEOUT	300
+#define EXCLUSIVE_MODE_TIMEOUT	300	/* another attempt can take it */
+#define EXCLUSIVE_MODE_MAX_DURATION	1800
 
 UdpStunner::UdpStunner(UdpPublisher *pub)
 	:UdpSubReceiver(pub), stunMtx("UdpSubReceiver"), eaddrKnown(false), eaddrStable(false),
@@ -178,6 +180,11 @@ int	UdpStunner::releaseExclusiveMode(std::string holder, bool forceStun)
 {
         RsStackMutex stack(stunMtx);   /********** LOCK MUTEX *********/
 
+	if (forceStun)
+	{
+		mForceRestun = true;
+	}
+
 	if (!mExclusiveMode)
 	{
 #ifdef DEBUG_UDP_STUNNER_FILTER
@@ -187,11 +194,14 @@ int	UdpStunner::releaseExclusiveMode(std::string holder, bool forceStun)
 		return 0;
 	}
 
-	mExclusiveMode = false;
-	if (forceStun)
+	if (mExclusiveHolder != holder)
 	{
-		mForceRestun = true;
+		/* held too long by this one, then taken by another */
+		RsWarn() << "UdpStunner::releaseExclusiveMode() Not released: held by " << mExclusiveHolder << ", not by " << holder;
+		return 0;
 	}
+
+	mExclusiveMode = false;
 
 #ifdef UDPSTUN_ALLOW_LOCALNET	
 	/* if we are simulating an exclusive NAT, then immediately after we release - it'll become unstable. 
@@ -204,16 +214,6 @@ int	UdpStunner::releaseExclusiveMode(std::string holder, bool forceStun)
 		mSimUnstableExt = true;
 	}
 #endif
-
-	if (mExclusiveHolder != holder)
-	{
-		std::cerr << "UdpStunner::cancelExclusiveMode() ERROR release MisMatch: ";
-		std::cerr << " Original Grabber: ";
-		std::cerr << mExclusiveHolder;
-		std::cerr << " Releaser: ";
-		std::cerr << holder;
-		std::cerr << std::endl;
-	}
 
 #ifdef DEBUG_UDP_STUNNER_FILTER
 	rstime_t now = time(nullptr);
@@ -392,9 +392,10 @@ bool    UdpStunner::externalAddr(struct sockaddr_in &external, uint8_t &stable)
 		}
 		
 		/* Force Restun is triggered after an Exclusive Mode... as Ext Address is likely to have changed
-		 * Until the Restun has got an address - we act as if we don't have an external address
+		 * Until the Restun has got an address - we act as if we don't have an external address.
+		 * In Exclusive Mode it is not sent yet: the address is kept.
 		 */
-		if (mForceRestun)
+		if (mForceRestun && !mExclusiveMode)
 		{
 			return false;
 		}
@@ -758,6 +759,19 @@ bool    UdpStunner::checkStunDesired()
 	rstime_t now;
 	{
           RsStackMutex stack(stunMtx);   /********** LOCK MUTEX *********/
+
+	  now = time(NULL);
+	  if (mExclusiveMode && (now < mExclusiveModeTS))
+	  {
+		/* the clock was set back */
+		mExclusiveModeTS = now;
+	  }
+	  if (mExclusiveMode && (now - mExclusiveModeTS > EXCLUSIVE_MODE_MAX_DURATION))
+	  {
+		/* the holder never released it */
+		mExclusiveMode = false;
+		mForceRestun = true;
+	  }
 
 	  if (mPassiveStunMode)
 	  {
