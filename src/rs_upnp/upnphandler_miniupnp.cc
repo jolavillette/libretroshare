@@ -51,7 +51,7 @@ class uPnPConfigData
 #include <string>
 
 #ifndef WINDOWS_SYS
-#include <sys/select.h>
+#include <poll.h>
 #endif
 
 #include "pqi/pqinetwork.h"
@@ -88,10 +88,19 @@ static bool igdAnswers(const char *controlURL, int timeoutMs)
 	const int fd = unix_socket(AF_INET, SOCK_STREAM, 0);
 	if (fd < 0) return true;
 	unix_fcntl_nonblock(fd);
-	/* The result shows in select() and SO_ERROR, whatever connect() returns. */
-	(void) connect(fd, reinterpret_cast<const sockaddr *>(&addr),
-	               sizeof(sockaddr_in));
+	if (connect(fd, reinterpret_cast<const sockaddr *>(&addr),
+	            sizeof(sockaddr_in)) != 0)
+	{
+		const int err = rs_socket_error();
+		if (err != EINPROGRESS && err != EWOULDBLOCK)
+		{
+			unix_close(fd); /* no route to it, for instance */
+			return false;
+		}
+	}
+	/* The result shows below and in SO_ERROR. */
 
+#ifdef WINDOWS_SYS
 	fd_set writeSet, errorSet;
 	FD_ZERO(&writeSet);
 	FD_ZERO(&errorSet);
@@ -101,8 +110,18 @@ static bool igdAnswers(const char *controlURL, int timeoutMs)
 	timeout.tv_sec = timeoutMs / 1000;
 	timeout.tv_usec = (timeoutMs % 1000) * 1000;
 
+	const bool ready = select(fd + 1, nullptr, &writeSet, &errorSet, &timeout) > 0;
+#else
+	/* not select(): FD_SET() writes out of the fd_set when fd >= FD_SETSIZE */
+	struct pollfd pfd;
+	pfd.fd = fd;
+	pfd.events = POLLOUT;
+	pfd.revents = 0;
+	const bool ready = poll(&pfd, 1, timeoutMs) > 0;
+#endif
+
 	bool answered = false;
-	if (select(fd + 1, nullptr, &writeSet, &errorSet, &timeout) > 0)
+	if (ready)
 	{
 		int err = 1;
 		answered = unix_getsockopt_error(fd, &err) == 0 && err == 0;
