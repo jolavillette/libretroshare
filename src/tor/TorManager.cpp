@@ -44,6 +44,10 @@
 #ifdef __linux__
 #include <sys/syscall.h>
 #endif
+#ifndef WINDOWS_SYS
+#include <fcntl.h>
+#include <sys/stat.h>
+#endif
 
 #include "TorManager.h"
 #include "TorProcess.h"
@@ -186,6 +190,22 @@ void TorManager::setHiddenServiceDirectory(const std::string &path)
         d->hiddenServiceDir += '/';
 }
 
+// The key of the hidden service is stored in clear: whoever reads it can take the onion address of the node.
+static void setOwnerOnly(const std::string& path)
+{
+#ifndef WINDOWS_SYS	// there, the rights come from the folder
+    // Created here, the file never has the default rights.
+    const int fd = open(path.c_str(), O_CREAT | O_WRONLY, S_IRUSR | S_IWUSR);
+    if(fd >= 0)
+        close(fd);
+
+    if(chmod(path.c_str(), S_IRUSR | S_IWUSR))
+        RsWarn() << "Cannot restrict the access to " << path << ": errno=" << errno ;
+#else
+    (void) path;
+#endif
+}
+
 static bool test_listening_port(const std::string& /*address*/,uint16_t port)
 {
     int sockfd;
@@ -245,6 +265,8 @@ bool TorManager::setupHiddenService()
     if (!legacyDir.empty() && RsDirUtil::fileExists(key_path))
     {
         RsInfo() << "  Attempting to load key from legacy filesystem format from file \"" << key_path << "\"" ;
+
+        setOwnerOnly(key_path);	// written by a previous version, maybe
 
         d->hiddenService = new Tor::HiddenService(this,legacyDir);
 
@@ -332,6 +354,7 @@ void TorManager::hiddenServicePrivateKeyChanged()
 //    {
 //        RsDbg() << "Private key file not present. Saving it to " << key_path;
 
+        setOwnerOnly(d->hiddenServiceDir + "/private_key");	// before the key is in it
         std::ofstream s(d->hiddenServiceDir + "/private_key");
         s << key ;
         s.close();
