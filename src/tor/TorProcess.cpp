@@ -308,6 +308,7 @@ void TorProcess::start()
 
     mControlPort = 0;
     mControlHost.clear();
+    mControlPortReadNbTries = 0;
 
     // Launch the process
 
@@ -387,6 +388,7 @@ void TorProcess::tick()
     if(mControlPortReadNbTries <= 10 && (mControlPort==0 || mControlHost.empty()) && mLastTryReadControlPort + INTERVAL_BETWEEN_CONTROL_PORT_READ_TRIES < now)
     {
         mLastTryReadControlPort = now;
+        ++mControlPortReadNbTries;
 
         if(tryReadControlPort())
         {
@@ -395,7 +397,17 @@ void TorProcess::tick()
         }
         else if(mControlPortReadNbTries > 10)
         {
+            /* Tor is still running: stop it here, stop() does nothing once
+             * the state is Failed. Left running, it keeps its data directory
+             * locked and the next start (maybe with another tor) fails. */
+#ifdef WINDOWS_SYS
+            TerminateProcess(mTorProcessId, 0);
+#else
+            kill(mTorProcessId, SIGTERM);
+#endif
+            mErrorMessage = "Tor did not open its control port.";
             mState = Failed;
+            m_client->processErrorChanged(mErrorMessage);
             m_client->processStateChanged(mState);// stateChanged(mState);
         }
     }
