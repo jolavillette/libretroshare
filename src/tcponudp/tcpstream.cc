@@ -836,8 +836,18 @@ void 	TcpStream::recvPkt(void *data, int size)
 	TcpPacket *pkt = new TcpPacket();
 	if (0 < pkt -> readPacket(input, size))
 	{
+		const double previousIncomingPkt = lastIncomingPkt;
 		lastIncomingPkt = getCurrentTS();
-		handleIncoming(pkt);
+
+		/* in the window, or sent again: older by one window at most */
+		const bool known = (state < TCP_ESTABLISHED) ||
+			(!isOldSequence(pkt->seqno, inAckno - maxWinSize - 1) && isOldSequence(pkt->seqno, inAckno + maxWinSize));
+
+		/* pkt cannot be used after this */
+		if ((handleIncoming(pkt) < 0) || !known)	/* it does not show that the peer is alive */
+		{
+			lastIncomingPkt = previousIncomingPkt;
+		}
 	}
 	else
 	{
