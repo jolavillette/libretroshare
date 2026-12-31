@@ -2604,17 +2604,7 @@ bool 	TcpStream::isOldSequence(uint32 tst, uint32 curr)
 // Little fn to get current timestamp in an independent manner.
 static double getCurrentTS()
 {
-
-#ifndef WINDOWS_SYS
-        struct timeval cts_tmp;
-	gettimeofday(&cts_tmp, NULL);
-	double cts =  (cts_tmp.tv_sec) + ((double) cts_tmp.tv_usec) / 1000000.0;
-#else
-        struct _timeb timebuf;
-        _ftime( &timebuf);
-	double cts =  (timebuf.time) + ((double) timebuf.millitm) / 1000.0;
-#endif
-	return cts;
+	return rstime::elapsedTime();
 }
 
 

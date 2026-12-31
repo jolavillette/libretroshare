@@ -21,7 +21,6 @@
  *******************************************************************************/
 #include "pqi/pqistreamer.h"
 
-#include <sys/time.h>             // for gettimeofday
 #include <stdlib.h>               // for free, realloc, exit
 #include <string.h>               // for memcpy, memset, memcmp
 #include "util/rstime.h"                 // for NULL, time, rstime_t
@@ -83,16 +82,7 @@ static uint8_t PACKET_SLICING_PROBE_BYTES[8] =  { 0x02, 0xaa, 0xbb, 0xcc, 0x00, 
 
 static double getCurrentTS()
 {
-#ifndef WINDOWS_SYS
-        struct timeval cts_tmp;
-        gettimeofday(&cts_tmp, NULL);
-        double cts =  (cts_tmp.tv_sec) + ((double) cts_tmp.tv_usec) / 1000000.0;
-#else
-        struct _timeb timebuf;
-        _ftime( &timebuf);
-        double cts =  (timebuf.time) + ((double) timebuf.millitm) / 1000.0;
-#endif
-        return cts;
+	return rstime::elapsedTime();
 }
 
 pqistreamer::pqistreamer(RsSerialiser *rss, const RsPeerId& id, BinInterface *bio_in, int bio_flags_in)
@@ -476,7 +466,7 @@ void pqistreamer::locked_addTrafficClue(const RsItem *pqi,uint32_t pktsize,std::
 {
     rstime_t now = time(NULL) ;
 
-    if(now > mStatisticsTimeStamp)	// new chunk => get rid of oldest, replace old list by current list, clear current list.
+    if(now != mStatisticsTimeStamp)	// new chunk => get rid of oldest, replace old list by current list, clear current list.
     {
 	    mPreviousStatsChunk_Out = mCurrentStatsChunk_Out ;
 	    mPreviousStatsChunk_In = mCurrentStatsChunk_In ;

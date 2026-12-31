@@ -19,6 +19,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.       *
  *                                                                             *
  *******************************************************************************/
+#include <chrono>
 #include <iostream>
 #include <thread>
 #include <sys/time.h>
@@ -42,6 +43,18 @@ int rs_usleep(uint32_t micro_seconds)
 	usleep(micro_seconds) ;
 
 	return 0 ;
+}
+
+double elapsedTime()
+{
+#ifdef CLOCK_BOOTTIME
+	// steady_clock stops while the computer sleeps on Linux and Android
+	struct timespec ts;
+	if(clock_gettime(CLOCK_BOOTTIME, &ts) == 0)
+		return static_cast<double>(ts.tv_sec) + ts.tv_nsec / 1000000000.0;
+#endif
+	return std::chrono::duration<double>(
+	            std::chrono::steady_clock::now().time_since_epoch() ).count();
 }
 
 RsScopeTimer::RsScopeTimer(const std::string& name)

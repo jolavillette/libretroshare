@@ -58,6 +58,13 @@ namespace rstime {
 RS_DEPRECATED_FOR("std::this_thread::sleep_for")
 int rs_usleep(uint32_t micro_seconds);
 
+/**
+ * @brief Seconds since a fixed point in the past, for measuring intervals.
+ * Setting the clock of the computer has no effect on it. The time the computer
+ * sleeps is counted.
+ */
+double elapsedTime();
+
 	/* Use this class to measure and display time duration of a given environment:
 
 	 {
