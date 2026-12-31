@@ -180,6 +180,15 @@ void p3discovery2::addFriend(const RsPeerId &sslId)
 	}
 }
 
+/* The dates come from the sender, whose clock can be wrong. One more than a
+ * day ahead says nothing: the address is kept as the oldest one. */
+static void dropFutureSeenTimes(RsTlvIpAddrSet& addrs)
+{
+	const uint64_t limit = static_cast<uint64_t>(time(nullptr)) + 24*3600;
+	for(RsTlvIpAddressInfo& a: addrs.mList)
+		if(a.seenTime > limit) a.seenTime = 0;
+}
+
 void p3discovery2::removeFriend(const RsPeerId &sslId)
 {
 	RsPgpId pgpId = getPGPId(sslId);
@@ -264,6 +273,9 @@ int p3discovery2::handleIncoming()
 
 		if((contact = dynamic_cast<RsDiscContactItem *>(item)) != nullptr)
 		{
+			dropFutureSeenTimes(contact->localAddrList);
+			dropFutureSeenTimes(contact->extAddrList);
+
 			if (item->PeerId() == contact->sslId)
 				recvOwnContactInfo(item->PeerId(), contact);
 			else
