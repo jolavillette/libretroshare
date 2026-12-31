@@ -38,7 +38,10 @@
 static struct RsLog::logInfo pqissllistenzoneInfo = {RsLog::Default, "p3peermgr"};
 #define pqissllistenzone &pqissllistenzoneInfo
 
-static const rstime_t STALLED_CONNEXION_DELAY = 10;	// kill hanging connexions after 15 seconds.
+static const rstime_t STALLED_CONNEXION_DELAY = 10;	// kill hanging connexions after 10 seconds.
+/* Safety bound: connections are accepted one per tick, so there are usually far fewer of them. */
+static const uint32_t MAX_PENDING_HANDSHAKES = 200;
+static const uint32_t MAX_PENDING_HANDSHAKES_PER_ADDRESS = 20;
 
 /* NB: This #define makes the listener open 0.0.0.0:X port instead
  * of a specific port - this might help retroshare work on PCs with
@@ -323,6 +326,33 @@ int	pqissllistenbase::resetlisten()
 }
 
 
+/// One host usually has a whole /64 network in IPv6.
+static bool sameHost(sockaddr_storage a, sockaddr_storage b)
+{
+	sockaddr_storage_ipv6_to_ipv4(a);
+	sockaddr_storage_ipv6_to_ipv4(b);
+
+	if(a.ss_family == AF_INET6 && b.ss_family == AF_INET6)
+		return !memcmp( &reinterpret_cast<const sockaddr_in6&>(a).sin6_addr,
+		                &reinterpret_cast<const sockaddr_in6&>(b).sin6_addr, 8 );
+
+	return sockaddr_storage_sameip(a, b);
+}
+
+bool pqissllistenbase::tooManyPendingHandshakes(const sockaddr_storage& addr) const
+{
+	if(incoming_ssl.size() >= MAX_PENDING_HANDSHAKES) return true;
+
+	// connections forwarded by Tor or I2P all have the same address
+	if(sockaddr_storage_isLoopbackNet(addr) || mPeerMgr->isHidden()) return false;
+
+	uint32_t count = 0;
+	for(const IncomingSSLInfo& info: incoming_ssl)
+		if(sameHost(info.addr, addr)) ++count;
+
+	return count >= MAX_PENDING_HANDSHAKES_PER_ADDRESS;
+}
+
 int	pqissllistenbase::acceptconnection()
 {
 	if (!active)
@@ -412,7 +442,19 @@ int	pqissllistenbase::acceptconnection()
                       << "). Deferring decision to certificate authentication." << std::endl;
         else
             std::cerr << " => Accepted (i.e. whitelisted, or not blacklisted)." << std::endl;
-        
+
+	if(tooManyPendingHandshakes(remote_addr))
+	{
+		RsWarn() << "Dropping connection from " << sockaddr_storage_iptostring(remote_addr)
+		         << ": too many handshakes in progress." << std::endl;
+#ifndef WINDOWS_SYS
+		close(fd);
+#else
+		closesocket(fd);
+#endif
+		return 0;
+	}
+
     {
       std::string out;
       out += "Accepted Connection from ";

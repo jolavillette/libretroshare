@@ -169,6 +169,8 @@ private:
 	bool active;
 	int lsock;
 	std::list<IncomingSSLInfo> incoming_ssl ;
+
+	bool tooManyPendingHandshakes(const sockaddr_storage& addr) const;
 };
 
 
