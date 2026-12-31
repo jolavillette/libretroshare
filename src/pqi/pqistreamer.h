@@ -132,6 +132,9 @@ class pqistreamer: public PQInterface
         		// cleans up everything that's pending / half finished.
 		void free_pend();
 
+		// forgets the packet that was being read
+		void dropPartialInput();
+
 		// RsSerialiser - determines which packets can be serialised.
 		RsSerialiser *mRsSerialiser;
 

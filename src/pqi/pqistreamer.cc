@@ -315,6 +315,12 @@ int 	pqistreamer::tick_recv(uint32_t timeout)
 		return 0;
 	}
 
+	if (mBio->takeNewLink())
+	{
+		RsStackMutex stack(mStreamerMtx);
+		dropPartialInput();
+	}
+
 	int readbytes = 0;
 	if (mBio->moretoread(timeout))
 	{
@@ -1397,17 +1403,36 @@ int pqistreamer::reset()
     return 1 ;
 }
 
-void pqistreamer::free_pend()
+void pqistreamer::dropPartialInput()
 {
 	if(mPkt_rpending)
 	{
 #ifdef DEBUG_PQISTREAMER
-        		std::cerr << "pqistreamer::free_pend(): pending input packet buffer" << std::endl;
+        		std::cerr << "pqistreamer::dropPartialInput(): pending input packet buffer" << std::endl;
 #endif
 		free(mPkt_rpending);
 		mPkt_rpending = 0;
 	}
 	mPkt_rpend_size = 0;
+
+	// Without its header, the rest of a packet cannot be read.
+	mReading_state = reading_state_initial;
+	mFailed_read_attempts = 0;
+
+#ifdef DEBUG_PQISTREAMER
+    if(!mPartialPackets.empty())
+        		std::cerr << "pqistreamer::dropPartialInput(): " << mPartialPackets.size() << " pending input partial packets" << std::endl;
+#endif
+	// also delete any incoming partial packet
+	for(std::map<uint32_t,PartialPacketRecord>::iterator it(mPartialPackets.begin());it!=mPartialPackets.end();++it)
+		free(it->second.mem) ;
+
+	mPartialPackets.clear() ;
+}
+
+void pqistreamer::free_pend()
+{
+	dropPartialInput();
 
 	if (mPkt_wpending)
 	{
@@ -1419,16 +1444,6 @@ void pqistreamer::free_pend()
 	}
 	mPkt_wpending_size = 0 ;
 
-#ifdef DEBUG_PQISTREAMER
-    if(!mPartialPackets.empty())
-        		std::cerr << "pqistreamer::free_pend(): " << mPartialPackets.size() << " pending input partial packets" << std::endl;
-#endif
-	// also delete any incoming partial packet
-	for(std::map<uint32_t,PartialPacketRecord>::iterator it(mPartialPackets.begin());it!=mPartialPackets.end();++it)
-		free(it->second.mem) ;
-
-	mPartialPackets.clear() ;
-    
 	// clean up outgoing. (cntrl packets)
 	locked_clear_out_queue() ;
 }
