@@ -23,6 +23,8 @@
 //this file uses miniupnp
 //From https://github.com/miniupnp/miniupnp/blob/master/miniupnpc/upnpc.c
 
+#include <chrono>
+
 #include "rs_upnp/upnputil.h"
 
 #if MINIUPNPC_API_VERSION >= -4//1.0 2008/02/18
@@ -52,12 +54,12 @@ const char * protofix(const char * proto)
 void DisplayInfos(struct UPNPUrls * urls,
                          struct IGDdatas * data)
 {
-	char externalIPAddress[40];
-	char connectionType[64];
-	char status[64];
-	char lastconnerr[64];
-	unsigned int uptime;
-	unsigned int brUp, brDown;
+	char externalIPAddress[40] = { 0 }; /* not written when the router does not answer */
+	char connectionType[64] = { 0 };
+	char status[64] = { 0 };
+	char lastconnerr[64] = { 0 };
+	unsigned int uptime = 0;
+	unsigned int brUp = 0, brDown = 0;
 	time_t timenow, timestarted;  // Don't use rstime_t here or ctime break on windows
 	int r;
 #if MINIUPNPC_API_VERSION >= -2//1.4 2010/12/09
@@ -182,17 +184,20 @@ void GetConnectionStatus(struct UPNPUrls * urls,
 void ListRedirections(struct UPNPUrls * urls,
                              struct IGDdatas * data)
 {
+	/* The router says when the list ends, or not. Each entry is an exchange with it. */
+	const int MAX_LISTED = 200;
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
 	int r;
 	int i = 0;
 	char index[6];
-	char intClient[40];
-	char intPort[6];
+	char intClient[40] = { 0 };
+	char intPort[6] = { 0 };
 	char extPort[6];
-	char protocol[4];
+	char protocol[4] = { 0 };
 	char desc[80];
 	char enabled[6];
 	char rHost[64];
-	char duration[16];
+	char duration[16] = { 0 };
 #if MINIUPNPC_API_VERSION >= -2//1.4 2010/12/09
 	const char * servicetype = data->first.servicetype;
 #else
@@ -210,7 +215,7 @@ void ListRedirections(struct UPNPUrls * urls,
 		snprintf(index, 6, "%d", i);
 		rHost[0] = '\0'; enabled[0] = '\0';
 		duration[0] = '\0'; desc[0] = '\0';
-		extPort[0] = '\0'; intPort[0] = '\0'; intClient[0] = '\0';
+		protocol[0] = '\0'; extPort[0] = '\0'; intPort[0] = '\0'; intClient[0] = '\0';
 		r = UPNP_GetGenericPortMappingEntry(urls->controlURL,
 		                                    servicetype,
 		                                    index,
@@ -228,7 +233,7 @@ void ListRedirections(struct UPNPUrls * urls,
 			printf("GetGenericPortMappingEntry() returned %d (%s)\n",
 			       r, strupnperror(r));
 		i++;
-	} while(r==0);
+	} while(r==0 && i<MAX_LISTED && std::chrono::steady_clock::now() < deadline);
 }
 
 /* Test function 
@@ -246,11 +251,11 @@ int SetRedirectAndTest(struct UPNPUrls * urls,
                                const char * description,
                                int addAny)
 {
-	char externalIPAddress[40];
-	char intClient[40];
-	char intPort[6];
-	char reservedPort[6];
-	char duration[16];
+	char externalIPAddress[40] = { 0 }; /* not written when the router does not answer */
+	char intClient[40] = { 0 };
+	char intPort[6] = { 0 };
+	char reservedPort[6] = { 0 };
+	char duration[16] = { 0 };
 	int r;
 	int ok = 1;
 #if MINIUPNPC_API_VERSION >= -2//1.4 2010/12/09
@@ -465,10 +470,10 @@ int TestRedirect(struct UPNPUrls * urls,
                  const char * eport,
                  const char * proto)
 {
-	char externalIPAddress[40];
-	char intClient[40];
-	char intPort[6];
-	char duration[16];
+	char externalIPAddress[40] = { 0 }; /* not written when the router does not answer */
+	char intClient[40] = { 0 };
+	char intPort[6] = { 0 };
+	char duration[16] = { 0 };
 	int r = 0;
 	int ok = 1;
 
