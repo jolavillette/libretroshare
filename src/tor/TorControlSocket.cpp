@@ -127,7 +127,7 @@ ByteArray TorControlSocket::readline(int s)
 void TorControlSocket::process()
 {
     for (;;) {
-        if (!moretoread(0))
+        if (shouldStop() || !moretoread(0))
             return;
 
         ByteArray line = readline(5120);
