@@ -798,6 +798,7 @@ bool p3LinkMgrIMPL::connectResult(const RsPeerId &id, bool success, bool isIncom
 	bool doDhtAssist = false ;
 	bool updatePeerAddr = false;
 	bool updateLastContact = false;
+	bool otherLinkUp = false;
 
 #ifdef LINKMGR_DEBUG
     std::cerr << "Connection result with peer " << id << ": " << success << ". Is incoming: " << isIncomingConnection << ", remote addr: " << sockaddr_storage_tostring(remote_peer_address) << std::endl;
@@ -907,6 +908,13 @@ bool p3LinkMgrIMPL::connectResult(const RsPeerId &id, bool success, bool isIncom
 			it->second.inConnAttempt = false;
 			it->second.connAddrs.clear();
 			mStatusChanged = true;
+		}
+		else if ( (it->second.state & RS_PEER_S_CONNECTED) &&
+		          it->second.connecttype != flags )
+		{
+			/* The peer is connected over the other transport: this is only the
+			 * end of a parallel attempt, or of the link that one replaced. */
+			otherLinkUp = true;
 		}
 		else
 		{
@@ -1028,7 +1036,7 @@ bool p3LinkMgrIMPL::connectResult(const RsPeerId &id, bool success, bool isIncom
 				NETASSIST_KNOWN_PEER_FRIEND | NETASSIST_KNOWN_PEER_ONLINE);
 		}
 	}
-	else
+	else if (!otherLinkUp)
 	{
 		if (doDhtAssist)
 		{
