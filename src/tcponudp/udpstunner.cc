@@ -674,6 +674,27 @@ bool    UdpStunner::storeStunPeer(const struct sockaddr_in &remote, const char *
 		}
 	}
 
+	/* two entries per host: another port replaces one that did not answer its last request */
+	const rstime_t now = time(NULL);
+	std::list<TouStunPeer>::iterator silent = mStunList.end();
+	int sameHost = 0;
+	for(it = mStunList.begin(); it != mStunList.end(); ++it)
+	{
+		if (remote.sin_addr.s_addr == it->remote.sin_addr.s_addr)
+		{
+			sameHost++;
+			if ((silent == mStunList.end()) && (it->failCount >= 1)
+				&& (now - it->lastsend >= TOU_STUN_MAX_SEND_RATE))
+				silent = it;
+		}
+	}
+	if (sameHost >= 2)
+	{
+		if (silent == mStunList.end())
+			return false;
+		mStunList.erase(silent);
+	}
+
 	std::string peerstring;
 	if (peerid)
 	{
@@ -867,7 +888,7 @@ bool    UdpStunner::attemptStun()
 		else
 		{
 			// Peer Okay, check last send time.
-			if (now - peer.lastsend < TOU_STUN_MAX_SEND_RATE) 
+			if ((now >= peer.lastsend) && (now - peer.lastsend < TOU_STUN_MAX_SEND_RATE))
 			{
 #ifdef DEBUG_UDP_STUNNER
 				std::cerr << "UdpStunner::attemptStun() Peer was sent to Too Recently, pushing back";
