@@ -32,6 +32,8 @@
 
 #pragma once
 
+#include <mutex>
+
 #include "pqi/rstcpsocket.h"
 #include "bytearray.h"
 
@@ -75,6 +77,7 @@ public:
     void clear();
 
 private:
+    std::mutex mQueueMtx;	// commands are sent by the TorManager thread too. Not held during a callback.
     std::list<TorControlCommand*> commandQueue;
     std::map<ByteArray,TorControlCommand*> eventCommands;
     std::string m_errorMessage;

@@ -75,8 +75,13 @@ void TorControlSocket::sendCommand(TorControlCommand *command, const ByteArray& 
 {
     assert(data.endsWith(ByteArray("\r\n")));
 
-    commandQueue.push_back(command);
-    senddata((void*)data.data(),data.size());
+    {
+        // The answers come in the order of the data sent.
+        std::lock_guard<std::mutex> lock(mQueueMtx);
+
+        commandQueue.push_back(command);
+        senddata((void*)data.data(),data.size());
+    }
 
     if(mVerbose)
         RsInfo() << "[TOR CTRL] Sent: \"" << data.trimmed().toString() << "\"" ;
@@ -99,8 +104,12 @@ void TorControlSocket::registerEvent(const ByteArray &event, TorControlCommand *
 
 void TorControlSocket::clear()
 {
-    for(auto cmd:commandQueue) delete cmd;
-    commandQueue.clear();
+    {
+        std::lock_guard<std::mutex> lock(mQueueMtx);
+
+        for(auto cmd:commandQueue) delete cmd;
+        commandQueue.clear();
+    }
 
     for(auto cmd:eventCommands) delete cmd.second;
     eventCommands.clear();
@@ -216,19 +225,31 @@ void TorControlSocket::process()
             continue;
         }
 
-        if (commandQueue.empty()) {
+        bool expected;
+        TorControlCommand *command = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(mQueueMtx);
+
+            expected = !commandQueue.empty();
+            if (expected)
+                command = commandQueue.front();
+        }
+
+        if (!expected) {
             RsWarn() << "torctrl: Received unexpected data";
             continue;
         }
 
-        TorControlCommand *command = commandQueue.front();
         if (command)
             command->onReply(statusCode, line);
 
         if (inDataReply) {
             currentCommand = command;
         } else if (isFinalReply) {
-            commandQueue.pop_front();
+            {
+                std::lock_guard<std::mutex> lock(mQueueMtx);
+                commandQueue.pop_front();
+            }
             if (command) {
                 command->onFinished(statusCode);
                 delete command;		// should we "delete later" ?

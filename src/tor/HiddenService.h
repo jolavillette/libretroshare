@@ -32,6 +32,8 @@
 
 #pragma once
 
+#include <atomic>
+#include <mutex>
 #include "CryptoKey.h"
 #include "bytearray.h"
 
@@ -74,8 +76,8 @@ public:
 
     Status status() const { return m_status; }
 
-    const std::string& hostname() const { return m_hostname; }
-    const std::string  serviceId() const { return m_service_id.toString(); }
+    std::string hostname() const { std::lock_guard<std::mutex> lock(mNameMtx); return m_hostname; }
+    std::string serviceId() const { std::lock_guard<std::mutex> lock(mNameMtx); return m_service_id.toString(); }
     const std::string& dataPath() const { return m_dataPath; }
 
     CryptoKey privateKey() { return m_privateKey; }
@@ -91,8 +93,9 @@ public:
 private:
     std::string m_dataPath;
     std::list<Target> m_targets;
+    mutable std::mutex mNameMtx;	// guards m_hostname and m_service_id, written by the thread of the control socket
     std::string m_hostname;
-    Status m_status;
+    std::atomic<Status> m_status;
     CryptoKey m_privateKey;
     ByteArray m_service_id;
 

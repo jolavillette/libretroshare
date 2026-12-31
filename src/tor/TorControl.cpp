@@ -96,7 +96,10 @@ void TorControl::setStatus(TorControl::Status n)
     mStatus = n;
 
     if (old == TorControl::Error)
+    {
+        std::lock_guard<std::mutex> lock(mStateMtx);
         mErrorMessage.clear();
+    }
 
     if(rsEvents)
     {
@@ -133,10 +136,13 @@ void TorControl::setTorStatus(TorControl::TorStatus n)
 
 void TorControl::setError(const std::string &message)
 {
-    mErrorMessage = message;
+    {
+        std::lock_guard<std::mutex> lock(mStateMtx);
+        mErrorMessage = message;
+    }
     setStatus(TorControl::Error);
 
-    RsWarn() << "torctrl: Error:" << mErrorMessage;
+    RsWarn() << "torctrl: Error:" << message;
 }
 
 TorControl::Status TorControl::status() const
@@ -156,31 +162,36 @@ std::string TorControl::torVersion() const
 
 std::string TorControl::errorMessage() const
 {
+    std::lock_guard<std::mutex> lock(mStateMtx);
     return mErrorMessage;
 }
 
 bool TorControl::hasConnectivity() const
 {
-    return torStatus() == TorReady && !mSocksAddress.empty();
+    return torStatus() == TorReady && !socksAddress().empty();
 }
 
 std::string TorControl::socksAddress() const
 {
+    std::lock_guard<std::mutex> lock(mStateMtx);
     return mSocksAddress;
 }
 
 uint16_t TorControl::socksPort() const
 {
+    std::lock_guard<std::mutex> lock(mStateMtx);
     return mSocksPort;
 }
 
 std::list<HiddenService*> TorControl::hiddenServices() const
 {
+    std::lock_guard<std::mutex> lock(mStateMtx);
     return mServices;
 }
 
 std::map<std::string,std::string> TorControl::bootstrapStatus() const
 {
+    std::lock_guard<std::mutex> lock(mStateMtx);
     return mBootstrapStatus;
 }
 
@@ -421,8 +432,11 @@ void TorControl::getTorInfoReply(TorControlCommand *sender)
          * just use the first address and rely on the user to reconfigure if necessary (not a problem;
          * their setup is already very customized) */
         if (mSocksAddress.empty() || address == mSocket->peerAddress()) {
-            mSocksAddress = address;
-            mSocksPort = port;
+            {
+                std::lock_guard<std::mutex> lock(mStateMtx);
+                mSocksAddress = address;
+                mSocksPort = port;
+            }
             if (address == mSocket->peerAddress())
                 break;
         }
@@ -460,6 +474,8 @@ void TorControl::getTorInfoReply(TorControlCommand *sender)
 
 void TorControl::addHiddenService(HiddenService *service)
 {
+    std::lock_guard<std::mutex> lock(mStateMtx);
+
     if (std::find(mServices.begin(),mServices.end(),service) != mServices.end())
         return;
 
@@ -471,14 +487,16 @@ void TorControl::publishServices()
     RsInfo() << "Publishing Services... " ;
 
     assert(isConnected());
-    if (mServices.empty())
+    const auto services = hiddenServices();
+
+    if (services.empty())
 	{
         RsErr() << "  No service registered!" ;
         return;
 	}
 
     if (torVersion().empty() || torVersionAsNewAs("0.2.7")) {
-        for(HiddenService *service: mServices)
+        for(HiddenService *service: services)
         {
             if (service->hostname().empty())
                 RsInfo() << "  Creating a new hidden service" ;
@@ -494,7 +512,7 @@ void TorControl::publishServices()
         SetConfCommand *command = new SetConfCommand;
         std::list<std::pair<std::string,std::string> > torConfig;
 
-        for(HiddenService *service: mServices)
+        for(HiddenService *service: services)
         {
             if (service->dataPath().empty())
                 continue;
@@ -590,9 +608,10 @@ void TorControl::updateBootstrap(const std::list<ByteArray> &data)
     if(data.empty())
         return;
 
-    mBootstrapStatus.clear();
+    std::map<std::string,std::string> status;
+
     // WARN or NOTICE
-    mBootstrapStatus["severity"] = (*data.begin()).toString();
+    status["severity"] = (*data.begin()).toString();
 
     auto dat = data.begin();
     ++dat;
@@ -605,7 +624,12 @@ void TorControl::updateBootstrap(const std::list<ByteArray> &data)
         if (equals >= 0)
             value = unquotedString((*dat).mid(equals + 1));
 
-        mBootstrapStatus[key.toLower().toString()] = value.toString();
+        status[key.toLower().toString()] = value.toString();
+    }
+
+    {
+        std::lock_guard<std::mutex> lock(mStateMtx);
+        mBootstrapStatus.swap(status);
     }
 
     if(rsEvents)

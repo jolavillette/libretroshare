@@ -37,6 +37,8 @@
 
 #include "util/rsdir.h"
 #include "retroshare/rsinit.h"
+#include <atomic>
+#include <mutex>
 #include <thread>
 #if !defined(_WIN32) && !defined(__MINGW32__)
 #include <unistd.h>
@@ -69,9 +71,10 @@ public:
     TorControl *control;
     std::string dataDir;
     std::string hiddenServiceDir;
+    mutable std::mutex mMessagesMtx;	// guards logMessages and errorMessage, written by the TorManager thread and read by the others
     std::list<std::string> logMessages;
     std::string errorMessage;
-    bool configNeeded;
+    std::atomic<bool> configNeeded;
     bool mVerbose;
     std::string userProvidedTorExecutablePath;
 
@@ -371,24 +374,28 @@ std::string TorManager::torExecutablePath() const
     return (d==nullptr)?(std::string()):(d->torExecutablePath());
 }
 
-const std::list<std::string>& TorManager::logMessages() const
+std::list<std::string> TorManager::logMessages() const
 {
+    std::lock_guard<std::mutex> lock(d->mMessagesMtx);
     return d->logMessages;
 }
 
 bool TorManager::hasError() const
 {
+    std::lock_guard<std::mutex> lock(d->mMessagesMtx);
     return !d->errorMessage.empty();
 }
 
 std::string TorManager::errorMessage() const
 {
+    std::lock_guard<std::mutex> lock(d->mMessagesMtx);
     return d->errorMessage;
 }
 
 bool TorManager::startTorManager()
 {
-    if (!d->errorMessage.empty()) {
+    {
+        std::lock_guard<std::mutex> lock(d->mMessagesMtx);
         d->errorMessage.clear();
 
         //emit errorChanged(); // not needed because there's no error to handle
@@ -638,14 +645,16 @@ void TorManagerPrivate::processErrorChanged(const std::string &errorMessage)
 
 void TorManagerPrivate::processLogMessage(const std::string &message)
 {
-    if (logMessages.size() >= 50)
-        logMessages.pop_front();
-
     auto p = message.find_first_of('\n');
     auto msg = (p==std::string::npos)?message:message.substr(0,p);
 
     if(mVerbose)
         RsInfo() << "tor:" << msg ;
+
+    std::lock_guard<std::mutex> lock(mMessagesMtx);
+
+    if (logMessages.size() >= 50)
+        logMessages.pop_front();
 
     logMessages.push_back(msg);
 }
@@ -782,7 +791,10 @@ bool TorManagerPrivate::createDefaultTorrc(const std::string &path)
 
 void TorManagerPrivate::setError(const std::string &message)
 {
-    errorMessage = message;
+    {
+        std::lock_guard<std::mutex> lock(mMessagesMtx);
+        errorMessage = message;
+    }
 
     if(rsEvents)
     {
