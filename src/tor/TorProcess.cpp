@@ -232,8 +232,7 @@ int popen3(int fd[3],const std::vector<std::string>& args,TorProcessHandle& pid)
         }
         else
         {
-            RsInfo() << "  Launching sub-process..." ;
-            // child
+            // child. Other threads may have held any lock at the time of the fork: only plain system calls here.
             dup2(p[STDIN_FILENO][0],STDIN_FILENO);
             close(p[STDIN_FILENO][1]);
             dup2(p[STDOUT_FILENO][1],STDOUT_FILENO);
@@ -245,9 +244,11 @@ int popen3(int fd[3],const std::vector<std::string>& args,TorProcessHandle& pid)
 
             execv(*arguments,const_cast<char*const*>(arguments));
 
-            // if we are there, then we failed to launch our program
-            perror("Could not launch");
-            fprintf(stderr," \"%s\"\n",*arguments);
+            // if we are there, then we failed to launch our program. This process is a copy of RetroShare: it stops here.
+            static const char msg[] = "[err] Could not launch the Tor executable\n";
+
+            if(write(STDERR_FILENO,msg,sizeof(msg)-1) < 0) {}
+            _exit(127);
         }
     }
 #endif
