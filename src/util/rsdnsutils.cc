@@ -22,9 +22,12 @@
 
 //#define DEBUG_SPEC_DNS 1
 
+#include <vector>
+
 #include "util/rsnet.h"
 
 #include "util/rsdebug.h"
+#include "util/rsrandom.h"
 #include "util/rsthreads.h"
 #include "util/rsstring.h"
 
@@ -185,7 +188,8 @@ bool rsGetRecordByNameSpecDNS(const std::string& servername, unsigned short serv
 	//Set the DNS structure to standard queries
 	unsigned char buf[65536];
 	struct DNS_HEADER* dns = (struct DNS_HEADER *)&buf;
-	dns->id = static_cast<unsigned short>(htons(getpid())); //Transaction Id
+	const unsigned short queryId = static_cast<unsigned short>(RsRandom::random_u32());
+	dns->id = queryId; //Transaction Id
 	//dns flags = 0x0100 Standard Query
     dns->rd = 1;     //Recursion Desired: Do query recursively
     dns->tc = 0;     //TrunCated: Message is not truncated
@@ -244,6 +248,9 @@ bool rsGetRecordByNameSpecDNS(const std::string& servername, unsigned short serv
 	qinfo->qclass = htons(DNSC_IN); //Class: IN
 	curSendSize += sizeof(struct QUESTION);
 
+	//The answer is received in the same buffer: keep the question to compare it
+	const std::vector<unsigned char> sentQuestion(qname, &buf[curSendSize]);
+
 #ifdef DEBUG_SPEC_DNS
 	RS_DBG("Sending Packet:\n", hexDump(buf, curSendSize));
 #endif
@@ -257,11 +264,13 @@ bool rsGetRecordByNameSpecDNS(const std::string& servername, unsigned short serv
 	if (timeout_s > -1)
 		rs_setSockTimeout(s, true, timeout_s);
 
-	ssize_t send_size = sendto( s, (char*)buf, curSendSize, 0
-	                          , (struct sockaddr*)&serverAddr
-	                          , isIPV4 ? sizeof(sockaddr_in)
-	                                   : sizeof(sockaddr_in6)
-	                          );
+	//Once connected, the socket only receives what comes from this server
+	ssize_t send_size = connect( s, (struct sockaddr*)&serverAddr
+	                           , isIPV4 ? sizeof(sockaddr_in)
+	                                    : sizeof(sockaddr_in6)
+	                           );
+	if( send_size == 0)
+		send_size = send(s, (char*)buf, curSendSize, 0);
 	if( send_size < 0)
 	{
 		RS_ERR("Send Failed with size = ", send_size);
@@ -279,13 +288,7 @@ bool rsGetRecordByNameSpecDNS(const std::string& servername, unsigned short serv
 	//****************************************************************************************//
 	//---                          Receive the answer                                      ---//
 	//****************************************************************************************//
-	socklen_t sa_size = static_cast<socklen_t>(isIPV4 ? sizeof(sockaddr_in)
-	                                                  : sizeof(sockaddr_in6)
-	                                          );
-	ssize_t rec_size=recvfrom( s,(char*)buf , 65536 , 0
-	                         , (struct sockaddr*)&serverAddr
-	                         , &sa_size
-	                         );
+	ssize_t rec_size=recv(s,(char*)buf , 65536 , 0);
 	#ifndef WINDOWS_SYS
 	close(s); // No more need of this socket, close it.
 	#else
@@ -315,22 +318,27 @@ bool rsGetRecordByNameSpecDNS(const std::string& servername, unsigned short serv
 	       ,ntohs(dns->auth_count) , " Authoritative Servers.\n"
 	       ,ntohs(dns->add_count)  , " Additional records.");
 #endif
+	if (dns->id != queryId || !dns->qr)
+	{
+		RS_ERR("Received something else than the answer to the request.");
+		return false;
+	}
 	size_t curRecSize = sizeof(struct DNS_HEADER);
 
 
-	if (rec_size< static_cast<ssize_t>(curRecSize + 1 + sizeof(struct QUESTION)) )
+	if (rec_size< static_cast<ssize_t>(curRecSize + sentQuestion.size()) )
 	{
 		RS_ERR("Request received too small to get Question return.");
 		return false;
 	}
 	//Point to the query portion
 	unsigned char* qnameRecv =static_cast<unsigned char*>(&buf[curRecSize]);
-	if (memcmp(qname,qnameRecv,qnameSize + 1 + sizeof(struct QUESTION)) )
+	if (memcmp(sentQuestion.data(),qnameRecv,sentQuestion.size()) )
 	{
 		RS_ERR("Request received different from that sent.");
 		return false;
 	}
-	curRecSize += qnameSize + 1 + sizeof(struct QUESTION);
+	curRecSize += sentQuestion.size();
 
 	for(int i=0; i<ntohs(dns->ans_count); i++)
 	{
