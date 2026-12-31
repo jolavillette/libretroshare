@@ -25,6 +25,7 @@
 // operating system specific network header.
 #include "pqi/pqinetwork.h"
 
+#include <atomic>
 #include <string>
 #include <map>
 
@@ -247,6 +248,7 @@ bool  	CheckConnectionTimeout();
 
 	SSL *ssl_connection;
 	int sockfd;
+	std::atomic<bool> mActAsServer{false}; // of the last link that came up
 
 	struct sockaddr_storage remote_addr;
 
