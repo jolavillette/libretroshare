@@ -1487,6 +1487,9 @@ int AuthSSLimpl::VerifyX509Callback(int /*preverify_ok*/, X509_STORE_CTX* ctx)
 		return verificationFailed;
 	}
 
+	// The recorded profile can be wrong
+	if(!isSslOnlyFriend) rsPeers->setNodeProfile(sslId, pgpId);
+
     LocalStoreCert(x509Cert);
 
 	RsInfo() << __PRETTY_FUNCTION__ << " authentication successfull for "
