@@ -886,7 +886,8 @@ continue_packet:
 	    std::cerr << "[" << (void*)pthread_self() << "] " << "continuing packet state=" << mReading_state << std::endl ;
 	    std::cerr << "[" << (void*)pthread_self() << "] " << "block 1 : " << RsUtil::BinToHex((unsigned char*)block,8) << std::endl;
 #endif
-	    if (extralen + (uint32_t)blen > maxlen)
+	    // a size smaller than the header makes extralen wrap around
+	    if (extralen > maxlen - (uint32_t)blen)
 	    {
 		    pqioutput(PQL_ALERT, pqistreamerzone, "ERROR: Read Packet too Big!");
 
@@ -1098,6 +1099,19 @@ RsItem *pqistreamer::addPartialPacket(const void *block, uint32_t len, uint32_t 
     unsigned char *slice_data = &((unsigned char*)block)[PQISTREAM_PARTIAL_PACKET_HEADER_SIZE] ;
 
     std::map<uint32_t,PartialPacketRecord>::iterator it = mPartialPackets.find(slice_packet_id) ;
+
+    // Never sent by pqiQoS, and not a valid size for rs_malloc() and realloc().
+    if(slice_length == 0)
+    {
+	    RsWarn() << "pqistreamer: peer " << PeerId() << " sent an empty slice. Dropping the packet.";
+
+	    if(it != mPartialPackets.end())
+	    {
+		    free(it->second.mem) ;
+		    mPartialPackets.erase(it) ;
+	    }
+	    return NULL ;
+    }
 
     if(it == mPartialPackets.end())
     {
