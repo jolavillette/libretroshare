@@ -76,7 +76,6 @@ bool p3I2pSam3::initialSetup(std::string &addr, uint16_t &/*port*/)
 		i2p::getKeyTypes(mSetting.address.publicKey, s, c);
 		RS_INFO("received key ", s, " ", c);
 		RS_INFO("public key:      ", mSetting.address.publicKey);
-		RS_INFO("private key:     ", mSetting.address.privateKey);
 		RS_INFO("address:         ", i2p::keyToBase32Addr(mSetting.address.publicKey));
 
 		// sanity check
@@ -538,7 +537,6 @@ bool p3I2pSam3::startSession()
 
 	RS_DBG1("nick: ", nick, " address: ", mSetting.address.base32);
 	RS_DBG2("  myDestination.pub  ", mSetting.address.publicKey);
-	RS_DBG2("  myDestination.priv ", mSetting.address.privateKey);
 	return true;
 }
 
@@ -639,7 +637,6 @@ bool p3I2pSam3::generateKey(std::string &pub, std::string &priv)
 	}
 
 	RS_DBG2("publuc key / address ", pub);
-	RS_DBG2("private key ", priv);
 
 	return true;
 }

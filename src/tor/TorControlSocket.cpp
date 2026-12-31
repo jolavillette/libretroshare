@@ -73,7 +73,12 @@ void TorControlSocket::sendCommand(TorControlCommand *command, const ByteArray& 
     senddata((void*)data.data(),data.size());
 
     if(mVerbose)
-        RsInfo() << "[TOR CTRL] Sent: \"" << data.trimmed().toString() << "\"" ;
+    {
+        // The arguments of these two are the password and the private key of the hidden service.
+        const bool secret = data.startsWith("AUTHENTICATE") || data.startsWith("ADD_ONION");
+
+        RsInfo() << "[TOR CTRL] Sent: \"" << (secret ? data.left(data.indexOf(' ')) : data).trimmed().toString() << "\"" ;
+    }
 }
 
 void TorControlSocket::registerEvent(const ByteArray &event, TorControlCommand *command)

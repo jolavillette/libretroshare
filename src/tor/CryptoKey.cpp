@@ -98,7 +98,7 @@ bool CryptoKey::loadFromFile(const std::string& path)
         data = ByteArray("RSA1024:")+data;
     }
 
-    RsInfo() << "  Have read the following key: " << data.toString() ;
+    RsInfo() << "  Have read a key of " << data.size() << " bytes" ;
 
     key_data = data;
 
@@ -117,7 +117,7 @@ bool CryptoKey::loadFromTorMessage(const ByteArray& b)
         RsInfo() << "  type: ED25519-V3 (Tor v3)" ;
     else if(b.indexOf(':'))
     {
-        RsInfo() << "  unknown type, or bad syntax in key: \"" << b.left(b.indexOf(':')).toString() << "\". Not accepted." << std::endl;
+        RsInfo() << "  unknown type, or bad syntax in key. Not accepted." ;
         return false;
     }
 
