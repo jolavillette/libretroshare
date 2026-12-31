@@ -273,6 +273,8 @@ int     pqihandler::ExtractTrafficInfo(std::list<RSTrafficClue>& out_lst,std::li
     in_lst.clear() ;
     out_lst.clear() ;
 
+    RS_STACK_MUTEX(coreMtx); // a peer can be removed meanwhile
+
     for( std::map<RsPeerId, SearchModule *>::iterator it = mods.begin(); it != mods.end(); ++it)
     {
         std::list<RSTrafficClue> ilst,olst ;
