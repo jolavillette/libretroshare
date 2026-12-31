@@ -1176,6 +1176,7 @@ bool p3PeerMgrIMPL::addSslOnlyFriend( const RsPeerId& sslId, const RsPgpId& pgp_
 		}
 	}
 	pstate.hiddenNode = dt.isHiddenNode;
+	if(dt.isHiddenNode) pstate.netMode = RS_NET_MODE_HIDDEN; // its hidden address is saved with this mode only
 	if(!dt.hiddenNodeAddress.empty())
 		pstate.hiddenDomain = dt.hiddenNodeAddress;
 	if(dt.hiddenNodePort)    pstate.hiddenPort = dt.hiddenNodePort;
@@ -1201,7 +1202,7 @@ bool p3PeerMgrIMPL::addSslOnlyFriend( const RsPeerId& sslId, const RsPgpId& pgp_
 	} // RS_STACK_MUTEX(mPeerMtx);
 
     IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
-	mLinkMgr->addFriend(sslId, dt.vs_dht != RS_VS_DHT_OFF);
+	mLinkMgr->addFriend(sslId, pstate.vs_dht != RS_VS_DHT_OFF && !pstate.hiddenNode);
 
 	/* To update IP addresses is much more confortable to use locators, beside
 	 * of the easy to use another benefit is that this way we don't loose
@@ -2173,7 +2174,7 @@ bool    p3PeerMgrIMPL::setVisState(const RsPeerId &id, uint16_t vs_disc, uint16_
 		}
 
 		/* "it" points to peer */
-		if ((it->second.vs_disc != vs_disc) || (it->second.vs_dht = vs_dht))
+		if ((it->second.vs_disc != vs_disc) || (it->second.vs_dht != vs_dht))
 		{
 			it->second.vs_disc = vs_disc;
 			it->second.vs_dht = vs_dht;
@@ -2549,6 +2550,9 @@ bool  p3PeerMgrIMPL::loadList(std::list<RsItem *>& load)
 
 					RsInfo() << __PRETTY_FUNCTION__ << " loading SSL-only " << "friend: " << peer_id << " " << pitem->location << std::endl;
 					addSslOnlyFriend(peer_id,peer_pgp_id);
+					setNetworkMode(peer_id, pitem->netMode);
+					setVisState(peer_id, pitem->vs_disc, pitem->vs_dht);
+					if(pitem->netMode == RS_NET_MODE_HIDDEN) mLinkMgr->setFriendVisibility(peer_id, false);
                 }
                 else if(!addFriend( peer_id, peer_pgp_id, pitem->netMode, pitem->vs_disc, pitem->vs_dht, pitem->lastContact, RS_NODE_PERM_ALL ))
 				{
