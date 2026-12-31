@@ -715,12 +715,14 @@ void UdpRelayReceiver::getDataTransferred(uint32_t &read, uint32_t &write, uint3
 
 #define UDP_RELAY_HEADER_SIZE 16
 
+static bool sameUdpAddress(const struct sockaddr_in &a, const struct sockaddr_in &b)
+{
+	return a.sin_addr.s_addr == b.sin_addr.s_addr && a.sin_port == b.sin_port;
+}
+
 /* higher level interface */
 int UdpRelayReceiver::recvPkt(void *data, int size, struct sockaddr_in &from)
 {
-	/* remove unused parameter warnings */
-	(void) from;
-
 	/* print packet information */
 #ifdef DEBUG_UDP_RELAY_PKTS
 	std::cerr << "UdpRelayReceiver::recvPkt(" << size << ") from: " << from;
@@ -757,7 +759,19 @@ int UdpRelayReceiver::recvPkt(void *data, int size, struct sockaddr_in &from)
 		std::map<UdpRelayAddrSet, UdpRelayProxy>::iterator rit = mRelays.find(addrSet);
 		if (rit != mRelays.end())
 		{
-			/* we are the relay */
+			/* We are the relay. The relay was installed with the addresses the DHT
+			 * saw for both ends, on this same socket: a packet coming from anywhere
+			 * else was not sent by the end named in the header.
+			 */
+			if (!sameUdpAddress(from, rit->first.mSrcAddr))
+			{
+#ifdef DEBUG_UDP_RELAY_ERRORS
+				std::cerr << "UdpRelayReceiver::recvPkt() ERROR: relay packet from unexpected address: " << from;
+				std::cerr << std::endl;
+#endif
+				return 1; /* dropped: it is of no use to the other receivers */
+			}
+
 #ifdef DEBUG_UDP_RELAY_PKTS
 			std::cerr << "UdpRelayReceiver::recvPkt() We are the Relay. Passing onto: ";
 			std::cerr << rit->first.mDestAddr;
@@ -771,6 +785,17 @@ int UdpRelayReceiver::recvPkt(void *data, int size, struct sockaddr_in &from)
 	
 			mPublisher->sendPkt(data, size, rit->first.mDestAddr, STD_RELAY_TTL);
 			return 1;
+		}
+
+		/* We may be the end point: the packet must come from the relay used for this peer. */
+		std::map<struct sockaddr_in, UdpRelayEnd>::iterator sit = mStreams.find(addrSet.mSrcAddr);
+		if (sit != mStreams.end() && !sameUdpAddress(from, sit->second.mProxyAddr))
+		{
+#ifdef DEBUG_UDP_RELAY_ERRORS
+			std::cerr << "UdpRelayReceiver::recvPkt() ERROR: packet for a relayed peer not coming from its relay: " << from;
+			std::cerr << std::endl;
+#endif
+			return 1; /* dropped: it is of no use to the other receivers */
 		}
 	}
 
