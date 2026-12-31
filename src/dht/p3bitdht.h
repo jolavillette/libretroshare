@@ -407,7 +407,6 @@ private:
     std::map<bdNodeId, RsPeerId> mTransToRsId;
 
     std::map<bdNodeId, DhtPeerDetails> mPeers;
-    std::map<bdNodeId, DhtPeerDetails> mFailedPeers;
 
     /* Connection Action Queue */
     std::list<PeerAction> mActions;
