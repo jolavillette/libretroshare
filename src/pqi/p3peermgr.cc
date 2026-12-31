@@ -301,8 +301,25 @@ bool p3PeerMgrIMPL::setOwnVisState(uint16_t vs_disc, uint16_t vs_dht)
 }
 
 
+/* Seconds between two changes of our external address that a single profile reports. */
+static const rstime_t LONE_ADDRESS_REPORT_MIN_PERIOD = 1800;
+
+static bool loneAddressReportTooEarly(rstime_t last)
+{
+    const rstime_t now = time(nullptr) ;
+    return last <= now && now < last + LONE_ADDRESS_REPORT_MIN_PERIOD ;
+}
+
 void p3PeerMgrIMPL::tick()
 {
+    bool reportWaits ;
+    {
+        RS_STACK_MUTEX(mPeerMtx);
+        reportWaits = mLoneAddressReportWaits && !loneAddressReportTooEarly(mLoneAddressReportTS);
+        if(reportWaits) mLoneAddressReportWaits = false ;
+    }
+    if(reportWaits) applyReportedOwnAddress() ;
+
     static const rstime_t INTERVAL_BETWEEN_LOCATION_CLEANING = 300 ; // Remove unused locations and clean IPs every 10 minutes.
 
     static rstime_t last_friends_check = time(NULL) ; // first cleaning after 1 hour.
@@ -1781,6 +1798,52 @@ struct ZeroedInt
 
 }
 
+bool p3PeerMgrIMPL::applyReportedOwnAddress()
+{
+    sockaddr_storage current_best_ext_address_guess ;
+    {
+	    RS_STACK_MUTEX(mPeerMtx);
+
+	    for(auto it(mReportedOwnAddresses.begin());it!=mReportedOwnAddresses.end();)
+		    if(!mLinkMgr->isOnline(it->first))
+			    it = mReportedOwnAddresses.erase(it) ;
+		    else
+			    ++it ;
+
+	    uint32_t count ;
+
+	    if(!locked_computeCurrentBestOwnExtAddressCandidate(current_best_ext_address_guess,count))
+		    return true ;
+
+	    std::cerr << "p3PeerMgr::  Current external address is calculated to be: " << sockaddr_storage_iptostring(current_best_ext_address_guess) << " (simultaneously reported by " << count << " profiles)." << std::endl;
+
+	    // Each change resets the network: a single profile cannot ask for one with every message.
+
+	    sockaddr_storage best(current_best_ext_address_guess) ;
+	    sockaddr_storage_ipv6_to_ipv4(best) ;
+
+	    // Not passed on when it is the known one: it has no port, which would count as a change.
+	    const bool known = sockaddr_storage_sameip(best, mOwnState.serveraddr) ;
+
+	    if(!known && count < 2)
+	    {
+		    if(loneAddressReportTooEarly(mLoneAddressReportTS))
+		    {
+			    mLoneAddressReportWaits = true ;
+			    return false ;
+		    }
+		    mLoneAddressReportTS = time(nullptr) ;
+	    }
+	    mLoneAddressReportWaits = false ;
+
+	    if(known)
+		    return true ;
+    }
+
+    mNetMgr->setExtAddress(current_best_ext_address_guess);	// setExtAddress will only send an event if the address actually changed.
+    return true ;
+}
+
 bool p3PeerMgrIMPL::addCandidateForOwnExternalAddress(const RsPeerId &from, const sockaddr_storage &addr)
 {
     // The algorithm is the following:
@@ -1809,35 +1872,13 @@ bool p3PeerMgrIMPL::addCandidateForOwnExternalAddress(const RsPeerId &from, cons
     //	- remove old values for that same peer
     //	- remove values for non connected peers
 
-    sockaddr_storage current_best_ext_address_guess ;
-    bool have_ext_address = false;
-
     {
 	    RsStackMutex stack(mPeerMtx); /****** STACK LOCK MUTEX *******/
-
 	    mReportedOwnAddresses[from] = addr_filtered ;
-
-	    for(std::map<RsPeerId,sockaddr_storage>::iterator it(mReportedOwnAddresses.begin());it!=mReportedOwnAddresses.end();)
-		    if(!mLinkMgr->isOnline(it->first))
-		    {
-			    std::map<RsPeerId,sockaddr_storage>::iterator tmp(it) ;
-			    ++tmp ;
-			    mReportedOwnAddresses.erase(it) ;
-			    it=tmp ;
-		    }
-	    else
-		    ++it ;
-
-	    uint32_t count ;
-
-        if(locked_computeCurrentBestOwnExtAddressCandidate(current_best_ext_address_guess,count))
-            have_ext_address = true;
-
-	    std::cerr << "p3PeerMgr::  Current external address is calculated to be: " << sockaddr_storage_iptostring(current_best_ext_address_guess) << " (simultaneously reported by " << count << " peers)." << std::endl;
     }
 
-    if(have_ext_address)
-        mNetMgr->setExtAddress(current_best_ext_address_guess);	// setExtAddress will only send an event if the address actually changed.
+    if(!applyReportedOwnAddress())
+	    return false ;
 
     // now current
 
@@ -1885,8 +1926,18 @@ bool p3PeerMgrIMPL::locked_computeCurrentBestOwnExtAddressCandidate(sockaddr_sto
 	sockaddr_storage_clear(addr);
     std::map<sockaddr_storage, pqi::ZeroedInt> addr_counts ;
 
+    // One vote per profile, however many nodes it has, except ours.
+    std::set<std::pair<sockaddr_storage, RsPgpId> > votes ;
+
     for(std::map<RsPeerId,sockaddr_storage>::iterator it(mReportedOwnAddresses.begin());it!=mReportedOwnAddresses.end();++it)
-	    ++addr_counts[it->second].n ;
+    {
+	    auto fit = mFriendList.find(it->first) ;
+	    if(fit == mFriendList.end())
+		    continue ;
+
+	    if(fit->second.gpg_id == mOwnState.gpg_id || votes.insert(std::make_pair(it->second, fit->second.gpg_id)).second)
+		    ++addr_counts[it->second].n ;
+    }
 
 #ifdef PEER_DEBUG
     std::cerr << "Current ext addr statistics:" << std::endl;
@@ -1896,7 +1947,11 @@ bool p3PeerMgrIMPL::locked_computeCurrentBestOwnExtAddressCandidate(sockaddr_sto
 
     for(std::map<sockaddr_storage, pqi::ZeroedInt>::const_iterator it(addr_counts.begin());it!=addr_counts.end();++it)
     {
-        if(uint32_t(it->second.n) > count)
+        // on equal votes, the address we already have
+        sockaddr_storage candidate(it->first) ;
+        sockaddr_storage_ipv6_to_ipv4(candidate) ;
+
+        if(uint32_t(it->second.n) > count || (uint32_t(it->second.n) == count && sockaddr_storage_sameip(candidate, mOwnState.serveraddr)))
         {
             addr = it->first ;
             count = it->second.n ;
