@@ -1364,6 +1364,13 @@ int TcpStream::incoming_SynRcvd(TcpPacket *pkt)
 	 */
 	if (pkt -> hasRst())
 	{
+		if (pkt->seqno != inAckno)
+		{
+			/* not from the current connection attempt */
+			delete pkt;
+			return -1;
+		}
+
 		/* trouble */
 		state = TCP_CLOSED;
 #ifdef DEBUG_TCP_STREAM
@@ -1486,6 +1493,16 @@ int TcpStream::incoming_Established(TcpPacket *pkt)
 #endif
 		if (pkt->hasAck())
 		{
+			if (!isAcceptableAck(pkt->ackno))
+			{
+#ifdef DEBUG_TCP_STREAM
+				std::cerr << "TcpStream::incoming_Established() Ackno out of range, dropping Packet";
+				std::cerr << std::endl;
+#endif
+				delete pkt;
+				return -1;
+			}
+
 #ifdef DEBUG_TCP_STREAM
 			if (outAcked != pkt->ackno)
 			{
@@ -1495,10 +1512,13 @@ int TcpStream::incoming_Established(TcpPacket *pkt)
 				std::cerr << std::endl;
 			}
 #endif
-			outAcked = pkt->ackno;
+			/* packets can arrive out of order: an older ackno does not replace a newer one */
+			if (!isOldSequence(pkt->ackno, outAcked))
+			{
+				outAcked = pkt->ackno;
+				outWinSize = pkt->winsize;
+			}
 		}
-
-		outWinSize = pkt->winsize;
 
 #ifdef DEBUG_TCP_STREAM
 		std::cerr << "\tUpdating OutWinSize to: " << outWinSize;
@@ -1532,6 +1552,10 @@ int TcpStream::incoming_Established(TcpPacket *pkt)
 #endif
 
 		sendAck();
+
+		/* old packets were already used, packets beyond the window cannot be */
+		delete pkt;
+		return 1;
 	}
 
 
@@ -1605,6 +1629,19 @@ int TcpStream::check_InPkts()
 		}
 		if (found)
 		{
+			/* The window we advertise never lets the peer send more than this
+			 * ahead of the reader (see UpdateInWinSize()). A dropped packet is
+			 * not acknowledged, so it can be sent again later.
+			 */
+			if (pkt->datasize > 0 && int_read_pending() + pkt->datasize > 2 * (int) maxWinSize + 2 * MAX_SEG)
+			{
+#ifdef DEBUG_TCP_STREAM
+				std::cerr << "TcpStream::check_inPkts() Peer ignores our window, dropping Packet";
+				std::cerr << std::endl;
+#endif
+				delete pkt;
+				return 1;
+			}
 
 #ifdef DEBUG_TCP_STREAM_EXTRA
 			if (pkt->datasize)
@@ -1702,11 +1739,13 @@ int TcpStream::check_InPkts()
 
 				/* any big chunks that will take up a full dataBuffer */
 				int remData = pkt->datasize - remSpace;
+				int copied = remSpace;
 				while(remData >= MAX_SEG)
 				{
 					db = new dataBuffer();
-					memcpy((void *) db->data,  (void *) &(pkt->data[remSpace]), MAX_SEG);
+					memcpy((void *) db->data,  (void *) &(pkt->data[copied]), MAX_SEG);
 
+					copied += MAX_SEG;
 					remData -= MAX_SEG;
 					outQueue.push_back(db);
 				}
@@ -2570,6 +2609,15 @@ uint32 TcpStream::genSequenceNo()
 
 }
 
+
+/* An acknowledgement cannot be for data that was never sent, nor be older than
+ * the packets that can still be on their way.
+ */
+bool 	TcpStream::isAcceptableAck(uint32 ackno)
+{
+	return (!isOldSequence(outSeqno, ackno)) &&
+		(!isOldSequence(ackno, outAcked - maxWinSize));
+}
 
 bool 	TcpStream::isOldSequence(uint32 tst, uint32 curr)
 {
