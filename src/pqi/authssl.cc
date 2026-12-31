@@ -23,6 +23,8 @@
 
 #include <iomanip>
 #include <chrono>
+#include <map>
+#include <set>
 
 #ifdef WINDOWS_SYS
 #include "util/rswin.h"
@@ -376,6 +378,58 @@ std::string RsX509Cert::getCertOrg(const X509& x509)
 #else
 	return RsPgpId(getX509CNString(X509_get_issuer_name(&x509)));
 #endif
+}
+
+/// Cut a string without leaving half of an UTF-8 character at its end.
+static void truncateUtf8(std::string& s, size_t maxSize)
+{
+	if(s.size() <= maxSize) return;
+
+	while(maxSize > 0 && (static_cast<uint8_t>(s[maxSize]) & 0xC0) == 0x80) --maxSize;
+	s.resize(maxSize);
+}
+
+/*static*/ void AuthSSL::postRefusedConnection(
+        std::shared_ptr<RsAuthSslConnectionAutenticationEvent> ev )
+{
+	static const rstime_t PERIOD = 60;
+	static const size_t MAX_PEERS_PER_ERROR = 10;
+	static const size_t MAX_STRING_SIZE = 512;
+
+	static RsMutex mtx("AuthSSL refused connections");
+	static rstime_t periodStart = 0;
+	// callers already notified in this period
+	static std::map<RsAuthSslError, std::set<std::string> > notified;
+
+	if(!rsEvents) return;
+
+	{
+		RS_STACK_MUTEX(mtx);
+		const rstime_t now = time(nullptr);
+
+		if(now < periodStart || now >= periodStart + PERIOD)
+		{
+			periodStart = now;
+			notified.clear();
+		}
+
+		std::set<std::string>& callers = notified[ev->mErrorCode];
+		if(callers.size() >= MAX_PEERS_PER_ERROR) return;
+
+		const std::string caller = ev->mSslId.isNull() ?
+		            ev->mLocator.host() : ev->mSslId.toStdString();
+		if(!callers.insert(caller).second) return;
+
+		if(callers.size() == MAX_PEERS_PER_ERROR)
+			RsWarn() << __PRETTY_FUNCTION__ << " many refused connections, the next ones with error "
+			         << static_cast<uint32_t>(ev->mErrorCode) << " are not notified for up to "
+			         << PERIOD << " seconds." << std::endl;
+	}
+
+	truncateUtf8(ev->mSslCn, MAX_STRING_SIZE);
+	truncateUtf8(ev->mErrorMsg, MAX_STRING_SIZE);
+
+	rsEvents->postEvent(ev);
 }
 
 /*static*/ std::string RsX509Cert::getCertIssuerString(const X509& x509)
@@ -1539,7 +1593,7 @@ int AuthSSLimpl::VerifyX509Callback(int /*preverify_ok*/, X509_STORE_CTX* ctx)
             ev->mLocator = getCallersLocator();
 			ev->mErrorCode = RsAuthSslError::MISSING_AUTHENTICATION_INFO;
 
-			rsEvents->postEvent(std::move(ev));
+			postRefusedConnection(std::move(ev));
 		}
 
 		return verificationFailed;
@@ -1560,7 +1614,7 @@ int AuthSSLimpl::VerifyX509Callback(int /*preverify_ok*/, X509_STORE_CTX* ctx)
             ev->mLocator = getCallersLocator();
             ev->mErrorCode = RsAuthSslError::MISSING_AUTHENTICATION_INFO;
 
-			rsEvents->postEvent(std::move(ev));
+			postRefusedConnection(std::move(ev));
 		}
 
 		return verificationFailed;
@@ -1591,7 +1645,7 @@ int AuthSSLimpl::VerifyX509Callback(int /*preverify_ok*/, X509_STORE_CTX* ctx)
                 ev->mLocator = getCallersLocator();
                 ev->mErrorMsg = errorMsg;
 				ev->mErrorCode = RsAuthSslError::MISMATCHED_PGP_ID;
-				rsEvents->postEvent(std::move(ev));
+				postRefusedConnection(std::move(ev));
 			}
 
 			return verificationFailed;
@@ -1631,7 +1685,7 @@ int AuthSSLimpl::VerifyX509Callback(int /*preverify_ok*/, X509_STORE_CTX* ctx)
 			}
 
 			ev->mErrorMsg = errMsg;
-			rsEvents->postEvent(std::move(ev));
+			postRefusedConnection(std::move(ev));
 		}
 
 		if(auth_diagnostic == RS_SSL_HANDSHAKE_DIAGNOSTIC_ISSUER_UNKNOWN)
@@ -1662,7 +1716,7 @@ int AuthSSLimpl::VerifyX509Callback(int /*preverify_ok*/, X509_STORE_CTX* ctx)
             ev->mLocator = getCallersLocator();
             ev->mErrorMsg = errMsg;
 			ev->mErrorCode = RsAuthSslError::NOT_A_FRIEND;
-			rsEvents->postEvent(std::move(ev));
+			postRefusedConnection(std::move(ev));
 		}
 
 		storeRefusedCallerAddress(sslId, ctx);

@@ -552,7 +552,9 @@ int	pqissllistenbase::continueSSL(IncomingSSLInfo& incoming_connexion_info, bool
 			auto ev = std::make_shared<RsAuthSslConnectionAutenticationEvent>();
 			ev->mLocator = RsUrl(incoming_connexion_info.addr);
 			ev->mErrorCode = RsAuthSslError::MISSING_AUTHENTICATION_INFO;
-			rsEvents->postEvent(ev);
+			RsInfo() << "Connection from " << ev->mLocator.toString()
+			         << " refused: no authentication information." << std::endl;
+			AuthSSL::postRefusedConnection(ev);
 		}
 		closeConnection(fd, incoming_connexion_info.ssl);
 
