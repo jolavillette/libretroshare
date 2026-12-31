@@ -578,6 +578,7 @@ void TorManager::threadTick()
 
     case TorControl::Error:
         d->control->shutdown();
+        std::this_thread::sleep_for(std::chrono::seconds(1));	// the error may come back at once
         d->control->reconnect();
         break;
     }

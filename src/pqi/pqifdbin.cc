@@ -259,6 +259,9 @@ void RsFdBinInterface::clean()
 
     in_buffer.clear();
     out_buffer.clear();
+
+    mTotalInBufferBytes = 0;
+    mTotalOutBufferBytes = 0;
 }
 
 int RsFdBinInterface::readline(void *data, int len)
