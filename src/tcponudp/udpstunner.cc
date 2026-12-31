@@ -359,9 +359,7 @@ bool UdpStunner::locked_handleStunPkt(void *data, int size, struct sockaddr_in &
 			std::cerr << " from: " << from;
 			std::cerr << std::endl;
 #endif
-			locked_recvdStun(from, eAddr);
-
-			return true;
+			return locked_recvdStun(from, eAddr, &((const uint8_t *) data)[4]);
 		}
 	}
 
@@ -445,6 +443,26 @@ int     UdpStunner::doStun(struct sockaddr_in stun_addr)
 #endif
 		//pqioutput(PQL_ALERT, pqistunzone, "pqistunner::stun() Failed!");
 		return 0;
+	}
+
+	/* remember the transaction id before sending, so that the reply cannot come first */
+	{
+		RsStackMutex stack(stunMtx);   /********** LOCK MUTEX *********/
+
+		bool found = false;
+		for(TouStunPeer &peer : mStunList)
+			if ((stun_addr.sin_addr.s_addr == peer.remote.sin_addr.s_addr) &&
+			    (stun_addr.sin_port == peer.remote.sin_port))
+			{
+				memcpy(peer.transId, &stundata[4], STUN_TRANSACTION_ID_SIZE);
+				peer.replyPending = true;
+				found = true;
+				break;
+			}
+
+		/* dropped from the list in the meantime: its reply would not be used */
+		if (!found)
+			return 0;
 	}
 
 	/* send it off */
@@ -916,7 +934,7 @@ bool    UdpStunner::attemptStun()
 }
 
 
-bool    UdpStunner::locked_recvdStun(const struct sockaddr_in &remote, const struct sockaddr_in &extaddr)
+bool    UdpStunner::locked_recvdStun(const struct sockaddr_in &remote, const struct sockaddr_in &extaddr, const uint8_t *transId)
 {
 #ifdef DEBUG_UDP_STUNNER
 	std::string out;
@@ -925,6 +943,28 @@ bool    UdpStunner::locked_recvdStun(const struct sockaddr_in &remote, const str
 
 	std::cerr << out << std::endl;
 #endif
+
+	/* only the reply to the last request sent to this peer is accepted, and only once */
+	std::list<TouStunPeer>::iterator it;
+	for(it = mStunList.begin(); it != mStunList.end(); ++it)
+	{
+		if ((remote.sin_addr.s_addr == it->remote.sin_addr.s_addr) &&
+		    (remote.sin_port == it->remote.sin_port))
+		{
+			break;
+		}
+	}
+
+	if ((it == mStunList.end()) || (!it->replyPending) ||
+	    (0 != memcmp(it->transId, transId, STUN_TRANSACTION_ID_SIZE)))
+	{
+#ifdef DEBUG_UDP_STUNNER
+		std::cerr << "UdpStunner::locked_recvdStun() Not the reply to a pending request, ignored";
+		std::cerr << std::endl;
+#endif
+		return false;
+	}
+	it->replyPending = false;
 
 #ifdef UDPSTUN_ALLOW_LOCALNET	
 	struct sockaddr_in fakeExtaddr = extaddr;
@@ -960,34 +1000,17 @@ bool    UdpStunner::locked_recvdStun(const struct sockaddr_in &remote, const str
 	}
 #endif
 
-	bool found = false;
-	std::list<TouStunPeer>::iterator it;
-	for(it = mStunList.begin(); it != mStunList.end(); ++it)
-	{
-		if ((remote.sin_addr.s_addr == it->remote.sin_addr.s_addr) &&
-		    (remote.sin_port == it->remote.sin_port))
-		{
-			it->failCount = 0;
+	it->failCount = 0;
 #ifdef UDPSTUN_ALLOW_LOCALNET
-			it->eaddr = fakeExtaddr;
-#else			
-			it->eaddr = extaddr;
+	it->eaddr = fakeExtaddr;
+#else
+	it->eaddr = extaddr;
 #endif
-			it->response = true;
-
-			found = true;
-			break;
-		}
-	}
+	it->response = true;
 
 	/* We've received a Stun, so the ForceStun can be cancelled */
-	if (found)
-	{
-		mForceRestun = false;
-	}
-	
-	/* if not found.. should we add it back in? */
-	
+	mForceRestun = false;
+
 	/* How do we calculate the success rate?
 	 * Don't want to count all the stuns?
 	 * Low Pass filter won't work either...
@@ -1018,7 +1041,7 @@ bool    UdpStunner::locked_recvdStun(const struct sockaddr_in &remote, const str
 		locked_checkExternalAddress();
 	}
 
-	return found;
+	return true;
 }
 
 bool    UdpStunner::locked_checkExternalAddress()
@@ -1067,8 +1090,9 @@ bool    UdpStunner::locked_checkExternalAddress()
 				p1 = it;
 				found1 = true;
 			}
-			else
+			else if (it->remote.sin_addr.s_addr != p1->remote.sin_addr.s_addr)
 			{
+				/* two ports of the same host are not two opinions */
 				p2 = it;
 				found2 = true;
 				break;

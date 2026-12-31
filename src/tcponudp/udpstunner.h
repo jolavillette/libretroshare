@@ -30,6 +30,9 @@
 #include "util/rsthreads.h"
 #include <string>
 
+/// Size in bytes of the transaction id, which follows the type and length fields of the header.
+static constexpr uint32_t STUN_TRANSACTION_ID_SIZE = 16;
+
 /**
  * @brief The TouStunPeer class
  * Stuns peers to determine external addresses.
@@ -38,7 +41,7 @@ class TouStunPeer
 {
 	public:
 	TouStunPeer()
-	:response(false), lastsend(0), failCount(0) 
+	:response(false), lastsend(0), failCount(0), replyPending(false)
 	{ 
 		eaddr.sin_addr.s_addr = 0;
 		eaddr.sin_port = 0;
@@ -46,7 +49,7 @@ class TouStunPeer
 	}
 	
 	TouStunPeer(std::string id_in, const struct sockaddr_in &addr)
-	:id(id_in), remote(addr), response(false), lastsend(0), failCount(0)
+	:id(id_in), remote(addr), response(false), lastsend(0), failCount(0), replyPending(false)
 	{ 
 		eaddr.sin_addr.s_addr = 0;
 		eaddr.sin_port = 0;
@@ -65,6 +68,10 @@ class TouStunPeer
 	rstime_t lastsend;
 	/// fail counter for dead/bad peer detection (0 = good)
 	uint32_t failCount;
+	/// true while a request sent to this peer has not been answered
+	bool replyPending;
+	/// transaction id of the last request, meaningful while replyPending is true
+	uint8_t transId[STUN_TRANSACTION_ID_SIZE] = {};
 };
 
 /*
@@ -135,7 +142,7 @@ bool    storeStunPeer(const struct sockaddr_in &remote, const char *peerid, bool
 bool 	locked_handleStunPkt(void *data, int size, struct sockaddr_in &from);
 
 bool    locked_printStunList();
-bool    locked_recvdStun(const struct sockaddr_in &remote, const struct sockaddr_in &extaddr);
+bool    locked_recvdStun(const struct sockaddr_in &remote, const struct sockaddr_in &extaddr, const uint8_t *transId);
 bool    locked_checkExternalAddress();
 
 
