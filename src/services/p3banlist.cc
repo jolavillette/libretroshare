@@ -46,6 +46,7 @@
 //RsBanList *rsBanList = NULL;
 
 #define RSBANLIST_ENTRY_MAX_AGE				(60 * 60 * 24) // 24 HOURS
+#define RSBANLIST_MAX_ENTRIES_PER_FRIEND		1000	// far above what a node normally reports
 #define RSBANLIST_SEND_PERIOD				600	// 10 Minutes.
 
 #define RSBANLIST_DELAY_BETWEEN_TALK_TO_DHT 		240	// every 4 mins.
@@ -860,8 +861,13 @@ bool p3BanList::loadList(std::list<RsItem*>& load)
                     BanListPeer blp ;
                     blp.fromRsTlvBanListEntry(*it2) ;
 
+                    sockaddr_storage_setport(blp.addr, 0) ;	// same key as in addBanEntry()
+
                     if(sockaddr_storage_isValidNet(blp.addr))
-                        bl.mBanPeers[blp.addr] = blp ;
+                    {
+                        if(citem->banListPeerId == mServiceCtrl->getOwnId() || bl.mBanPeers.size() < RSBANLIST_MAX_ENTRIES_PER_FRIEND)
+                            bl.mBanPeers[blp.addr] = blp ;
+                    }
                     else
                         std::cerr << "(WW) removed wrong address " << sockaddr_storage_iptostring(blp.addr) << std::endl;
                 }
@@ -973,6 +979,9 @@ bool p3BanList::addBanEntry( const RsPeerId &peerId,
 	mit = it->second.mBanPeers.find(bannedaddr);
 	if (mit == it->second.mBanPeers.end())
 	{
+		if (peerId != mServiceCtrl->getOwnId() && it->second.mBanPeers.size() >= RSBANLIST_MAX_ENTRIES_PER_FRIEND)
+			return updated;
+
 		/* add in */
 		BanListPeer blp;
 		blp.addr = addr;
