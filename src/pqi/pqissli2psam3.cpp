@@ -13,6 +13,77 @@ pqissli2psam3::pqissli2psam3(pqissllistener *l, PQInterface *parent, p3LinkMgr *
 {
 	RS_DBG4();
 	mConn = nullptr;
+	mTaskOwner = std::make_shared<TaskOwner>(this);
+}
+
+pqissli2psam3::~pqissli2psam3()
+{
+	{
+		// waits for a result being delivered, no other one will be
+		RsMutex& ownerMtx = mTaskOwner->mMtx;
+		RS_STACK_MUTEX(ownerMtx);
+		mTaskOwner->mOwner = nullptr;
+	}
+
+	// here and not in ~pqissl(), which does not call our net_internal_close()
+	stoplistening();
+	reset();
+
+	RS_STACK_MUTEX(mSslMtx);
+	if (mConn) // connected, but not used yet
+		net_internal_close(mConn->fd);
+}
+
+namespace {
+
+/// Receives the result of one task, then deletes itself.
+class SamTaskRelay final : public autoProxyCallback
+{
+public:
+	explicit SamTaskRelay(const std::shared_ptr<pqissli2psam3::TaskOwner>& owner)
+	    : mTaskOwner(owner) {}
+
+	void taskFinished(taskTicket *&ticket) override
+	{
+		{
+			RsMutex& ownerMtx = mTaskOwner->mMtx;
+			RS_STACK_MUTEX(ownerMtx);
+			if (mTaskOwner->mOwner)
+				mTaskOwner->mOwner->taskFinished(ticket);
+		}
+		if (ticket) cleanUp(ticket);
+		delete this;
+	}
+
+private:
+	void cleanUp(taskTicket *&ticket)
+	{
+		if (ticket->task == autoProxyTask::lookupKey)
+			delete static_cast<i2p::address*>(ticket->data);
+		else if (ticket->task == autoProxyTask::establishConnection)
+		{
+			auto wrapper = static_cast<samEstablishConnectionWrapper*>(ticket->data);
+			if (ticket->result == autoProxyStatus::ok && wrapper->connection)
+			{
+				unix_close(wrapper->connection->fd);
+				rsAutoProxyMonitor::taskAsync(
+				            autoProxyType::I2PSAM3, autoProxyTask::closeConnection,
+				            new SamTaskRelay(mTaskOwner), wrapper->connection );
+			}
+			delete wrapper;
+		}
+		delete ticket;
+		ticket = nullptr;
+	}
+
+	std::shared_ptr<pqissli2psam3::TaskOwner> mTaskOwner;
+};
+
+} // namespace
+
+void pqissli2psam3::startTask(autoProxyTask::autoProxyTask_enum task, void *data)
+{
+	rsAutoProxyMonitor::taskAsync(autoProxyType::I2PSAM3, task, new SamTaskRelay(mTaskOwner), data);
 }
 
 bool pqissli2psam3::connect_parameter(uint32_t type, const std::string &value)
@@ -76,7 +147,7 @@ int pqissli2psam3::Initiate_Connection()
 		i2p::address *addr = new i2p::address;
 		addr->clear();
 		addr->base32 = mI2pAddrB32;
-		rsAutoProxyMonitor::taskAsync(autoProxyType::I2PSAM3, autoProxyTask::lookupKey, this, static_cast<void*>(addr));
+		startTask(autoProxyTask::lookupKey, addr);
 	}
 		mState = pqisslSam3State::WAIT_LOOKUP;
 		break;
@@ -89,7 +160,7 @@ int pqissli2psam3::Initiate_Connection()
 		wrapper->address.publicKey = mI2pAddrLong;
 		wrapper->connection = nullptr;
 
-		rsAutoProxyMonitor::taskAsync(autoProxyType::I2PSAM3, autoProxyTask::establishConnection, this, static_cast<void*>(wrapper));
+		startTask(autoProxyTask::establishConnection, wrapper);
 	}
 		mState = pqisslSam3State::WAIT_CONNECT;
 		break;
@@ -115,17 +186,20 @@ int pqissli2psam3::net_internal_close(int fd)
 {
 	RS_DBG4();
 
-	// sanity check
-	if (mConn && fd != mConn->fd) {
-		// this should never happen!
-		RS_ERR("fd != mConn");
-//		sam3CloseConnection(mConn);
-	}
+	// Neither the current link nor ours: a refused incoming connection.
+	if (fd != sockfd && !(mConn && fd == mConn->fd))
+		return pqissl::net_internal_close(fd);
+
+	// fd is a link the friend opened, and ours was not used yet: close it too,
+	// closeConnection only frees the struct.
+	if (mConn && fd != mConn->fd)
+		unix_close(mConn->fd);
 
 	// now to the actuall closing
 	int ret = pqissl::net_internal_close(fd);
 
-	rsAutoProxyMonitor::taskAsync(autoProxyType::I2PSAM3, autoProxyTask::closeConnection, this, mConn);
+	if (mConn) // none for a link the friend opened
+		startTask(autoProxyTask::closeConnection, mConn);
 
 	// finally cleanup
 	mConn = 0;
@@ -137,6 +211,14 @@ int pqissli2psam3::net_internal_close(int fd)
 void pqissli2psam3::taskFinished(taskTicket *&ticket)
 {
 	RS_DBG4();
+
+	if (ticket->task == autoProxyTask::lookupKey)
+	{
+		// Result of an attempt given up since: the relay cleans it up.
+		RS_STACK_MUTEX(mSslMtx);
+		if (mState != pqisslSam3State::WAIT_LOOKUP)
+			return;
+	}
 
 	switch (ticket->task) {
 	case autoProxyTask::lookupKey:
@@ -161,6 +243,11 @@ void pqissli2psam3::taskFinished(taskTicket *&ticket)
 		auto wrapper = static_cast<struct samEstablishConnectionWrapper*>(ticket->data);
 
 		RS_STACK_MUTEX(mSslMtx);
+
+		// Result of an attempt given up since: the relay cleans it up.
+		if (mConn || mState != pqisslSam3State::WAIT_CONNECT)
+			return;
+
 		if (ticket->result == autoProxyStatus::ok) {
 			mConn = wrapper->connection;
 			mState = pqisslSam3State::DONE;
