@@ -86,7 +86,14 @@ bool 	p3BitDht::findPeer(const RsPeerId& pid)
 		}
 		else
 		{
-			/* old entry */
+			/* old entry: it can be the one of a friend of a friend */
+			dpd->mPeerType = RsDhtPeerType::FRIEND;
+
+			/* only searched for when not connected: the end of the link was not
+			 * reported if the friend was removed meanwhile */
+			if (dpd->mPeerConnectState == RsDhtPeerConnectState::CONNECTED)
+				UdpConnectionFailed_locked(dpd);
+
 #ifdef DEBUG_BITDHT
 			std::cerr << "p3BitDht::findPeer() Reactivating DhtPeer with pid => NodeId: ";
 			bdStdPrintNodeId(std::cerr, &(dpd->mDhtId.id));
