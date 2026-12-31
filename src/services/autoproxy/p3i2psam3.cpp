@@ -633,6 +633,12 @@ bool p3I2pSam3::generateKey(std::string &pub, std::string &priv)
 
 	// sanity check
 	auto p = i2p::publicKeyFromPrivate(priv);
+	if (p.empty()) {
+		RS_WARN("the private key received is not valid");
+		pub.clear();
+		priv.clear();
+		return false;
+	}
 	if (p != pub) {
 		RS_WARN("public key does not match private key! fixing ...");
 		pub = p;
