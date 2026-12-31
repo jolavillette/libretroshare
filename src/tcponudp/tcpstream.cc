@@ -1271,7 +1271,10 @@ int TcpStream::incoming_Closed(TcpPacket *pkt)
 		std::cerr << std::endl;
 #endif
 
-		toSend(rsp);
+		/* Only a SYN can be acknowledged: an empty ACK in the queue would be sent
+		 * again and again, instead of the data that follows it.
+		 */
+		toSend(rsp, rsp->hasSyn());
 		/* change state */
 		state = TCP_SYN_RCVD;
 
@@ -1383,6 +1386,18 @@ int TcpStream::incoming_SynRcvd(TcpPacket *pkt)
 		return 1;
 	}
 
+	if (pkt->hasSyn() && !pkt->hasAck())
+	{
+		/* Our ACK was lost, or the peer has started a new attempt. */
+		initPeerSeqno = pkt->seqno;
+		inAckno = initPeerSeqno + 1;
+		outWinSize = pkt->winsize;
+
+		sendAck();
+		delete pkt;
+		return 1;
+	}
+
 	bool ackWithData = false;
 
 	if (pkt -> hasAck())
@@ -1425,7 +1440,16 @@ int TcpStream::incoming_SynRcvd(TcpPacket *pkt)
 			ackWithData = true;
 		}
 
-		inAckno = pkt -> seqno; /* + pkt -> datasize; */
+		/* inAckno is already the first byte expected, and this packet may not be
+		 * the first one sent, if the end of the handshake was lost or late. But a
+		 * number out of the window comes from a new attempt of the peer.
+		 */
+		uint32 firstSeqno = pkt->seqno + (pkt->hasSyn() ? 1 : 0);
+		if (isOldSequence(firstSeqno, inAckno) || !isOldSequence(firstSeqno, inAckno + maxWinSize))
+		{
+			initPeerSeqno = firstSeqno - 1;
+			inAckno = firstSeqno;
+		}
 		outWinSize = pkt -> winsize;
 
 		outAcked = pkt -> getAck();
