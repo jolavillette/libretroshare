@@ -297,6 +297,8 @@ private:
 	pqiAddrAssist *mProxyStunner = nullptr;
 #endif // RS_USE_DHT_STUNNER
 
+	RsMutex mListenerResetMtx; /* held while the listeners restart; never taken by a callback */
+
 	RsMutex mNetMtx; /* protects below */
 
 void 	netStatusReset_locked();
