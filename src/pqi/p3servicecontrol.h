@@ -144,6 +144,7 @@ private:
 
 void    notifyServices();
 void    notifyAboutFriends();
+void    openCheckedLinks();
 
 void    updatePeerConnect(const RsPeerId &peerId);
 void    updatePeerDisconnect(const RsPeerId &peerId);
@@ -175,6 +176,9 @@ bool peerHasPermissionForService_locked(const RsPeerId &peerId, uint32_t service
 	RsMutex mCtrlMtx; /* below is protected */
 
 	std::set<RsPeerId> mUpdatedSet;
+
+	// Peers limited to discovery until their certificate is checked.
+	std::set<RsPeerId> mCertCheckPending;
 
 	// From registration / deregistration.
 	std::map<uint32_t, RsServiceInfo> mOwnServices;

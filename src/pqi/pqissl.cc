@@ -242,6 +242,8 @@ int pqissl::reset_locked()
 	mAcceptTS = 0;
 	total_len = 0 ;
 	mTimeoutTS = 0;
+	// The peer stays marked in mLinkMgr: closing a link does not check it, and
+	// the peer may have another one.
 	mCertCheckPending = false;
 
 	if (neededReset)
@@ -420,8 +422,17 @@ int	pqissl::tick()
 	else if (mCertCheckPending)
 	{
 		RS_STACK_MUTEX(mSslMtx);
-		if (ssl_connection && !checkPeerCertificate_locked(ssl_connection, mCertCheckPending))
-			reset_locked();
+		if (ssl_connection && mCertCheckPending)
+		{
+			bool stillPending = false;
+			if (!checkPeerCertificate_locked(ssl_connection, stillPending))
+				reset_locked();
+			else if (!stillPending)
+			{
+				mCertCheckPending = false;
+				mLinkMgr->setCertCheckPending(PeerId(), false);
+			}
+		}
 	}
 	return 1;
 }
@@ -1680,6 +1691,7 @@ int pqissl::accept_locked( SSL *ssl, int fd,
 	ssl_connection = ssl;
 	sockfd = fd;
 	mCertCheckPending = certCheckPending;
+	mLinkMgr->setCertCheckPending(PeerId(), certCheckPending);
 
 	/* if we connected - then just writing the same over, 
 	 * but if from ssllistener then we need to save the address.

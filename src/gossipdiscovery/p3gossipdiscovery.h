@@ -167,8 +167,21 @@ private:
 
 	RsPgpId getPGPId(const RsPeerId &id);
 
+	/// What is handled while the certificate of the peer is not checked yet
+	bool isAllowedBeforeCertCheck(const RsItem* item);
+	/// Do what was held back for the peers whose certificate is now checked
+	void resumeCheckedPeers();
+	void sendOwnIdentityList(const RsPeerId &sslid);
 	int  handleIncoming();
 	void updatePgpFriendList();
+
+	struct UncheckedPeer
+	{
+		rstime_t since = 0;            // time of the connection, 0 if not notified yet
+		bool warned = false;
+		std::list<RsGxsId> identities; // received, not used yet
+	};
+	std::map<RsPeerId, UncheckedPeer> mUncheckedPeers; // protected by mDiscMtx
 
 	void addFriend(const RsPeerId &sslId);
 	void removeFriend(const RsPeerId &sslId);
