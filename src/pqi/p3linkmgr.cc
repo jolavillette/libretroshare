@@ -539,7 +539,9 @@ void p3LinkMgrIMPL::tickMonitors()
 				std::cerr << std::endl;
 #endif
 
-				actionList.push_back(peer);
+				/* Before the friends: one removed and added again is in both
+				 * lists, and must be removed first. */
+				actionList.push_front(peer);
 			}
 		}
 		mStatusChanged = false;
@@ -586,8 +588,13 @@ void p3LinkMgrIMPL::tickMonitors()
 	{
 		RsStackMutex stack(mLinkMtx); /****** STACK LOCK MUTEX *******/
 
-		/* Now Cleanup OthersList (served its purpose (MOVE Action)) */
-		mOthersList.clear();
+		/* Now Cleanup OthersList (served its purpose (MOVE Action)), but for
+		 * the friends removed since the list above was made. */
+		for(it = mOthersList.begin(); it != mOthersList.end();)
+		{
+			if (it->second.actions) ++it;
+			else it = mOthersList.erase(it);
+		}
 	}
 
 }
