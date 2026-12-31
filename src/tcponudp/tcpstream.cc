@@ -2091,8 +2091,8 @@ int TcpStream::retrans()
 	std::cerr << std::endl;
 #endif
 	
-	/* update ackno and winsize */
-	if (!(pkt->hasSyn()))
+	/* update ackno and winsize. A first SYN has no ackno, a SYN+ACK has one. */
+	if (!pkt->hasSyn() || pkt->hasAck())
 	{
 		pkt->setAck(inAckno);
 		lastSentAck = pkt -> ackno;
