@@ -815,28 +815,23 @@ int pqissllistener::completeConnection(int fd, IncomingSSLInfo& info)
 	if( !isSslOnlyFriend &&
 	        !AuthSSL::instance().AuthX509WithGPG(peercert,false, authErrCode) )
 	{
-		RsFatal() << __PRETTY_FUNCTION__ << " failure verifying peer "
-		          << "certificate signature. This should never happen at this "
-		          << "point!" << std::endl;
-		print_stacktrace();
+		// The PGP key of a short invite friend can arrive during the handshake
+		RsErr() << __PRETTY_FUNCTION__ << " refusing the connection: wrong PGP "
+		        << "signature on the certificate of " << newPeerId
+		        << ", diagnostic: " << authErrCode << std::endl;
 
-		X509_free(peercert); // not needed but just in case we change to return
-		exit(failure);
+		X509_free(peercert);
+		return failure;
 	}
 
     if( !isSslOnlyFriend && pgpId != AuthPGP::getPgpOwnId() && !AuthPGP::isPGPAccepted(pgpId) )
 	{
-		RsFatal() << __PRETTY_FUNCTION__ << " pgpId: " << pgpId
-		          << " is not friend. It is very unlikely to happen at this "
-		          << "point! Either the user must have been so fast to deny "
-		          << "friendship just after VerifyX509Callback have returned "
-		          << "success and just before this code being executed, or "
-		          << "something really fishy is happening! Share the full log "
-		          << "with developers." << std::endl;
-		print_stacktrace();
+		// The user can remove the friend during the handshake
+		RsErr() << __PRETTY_FUNCTION__ << " refusing the connection: " << pgpId
+		        << " is not a friend any more." << std::endl;
 
-		X509_free(peercert); // not needed but just in case we change to return
-		exit(failure);
+		X509_free(peercert);
+		return failure;
 	}
 #endif //def RS_PQISSL_AUTH_REDUNDANT_CHECK
 

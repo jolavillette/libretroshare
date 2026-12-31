@@ -108,6 +108,7 @@ static const uint32_t PQISSL_EARLY_CLOSE_THRESHOLD = 3;
 pqissl::pqissl(pqissllistener *l, PQInterface *parent, p3LinkMgr *lm) :
     NetBinInterface(parent, parent->PeerId()),
     mLinkMgr(lm), pqil(l), mSslMtx("pqissl"), active(false), certvalid(false),
+    mCertCheckPending(false),
     waiting(WAITING_NOT), sslmode(PQISSL_ACTIVE), ssl_connection(NULL),
     sockfd(-1), readpkt(NULL), pktlen(0), total_len(0), attempt_ts(0),
     n_read_zero(0), mReadZeroTS(0), mAcceptTS(0), mReceivedSinceAccept(false),
@@ -241,6 +242,7 @@ int pqissl::reset_locked()
 	mAcceptTS = 0;
 	total_len = 0 ;
 	mTimeoutTS = 0;
+	mCertCheckPending = false;
 
 	if (neededReset)
 	{
@@ -414,6 +416,12 @@ int	pqissl::tick()
 			ConnectAttempt();
 			return 1;
 		}
+	}
+	else if (mCertCheckPending)
+	{
+		RS_STACK_MUTEX(mSslMtx);
+		if (ssl_connection && !checkPeerCertificate_locked(ssl_connection, mCertCheckPending))
+			reset_locked();
 	}
 	return 1;
 }
@@ -1252,29 +1260,26 @@ int pqissl::Authorise_SSL_Connection()
 	uint32_t authErrCode = 0;
 	if( !isSslOnlyFriend && !AuthSSL::instance().AuthX509WithGPG(peercert,false, authErrCode) )
 	{
-		RsFatal() << __PRETTY_FUNCTION__ << " failure verifying peer "
-		          << "certificate signature. This should never happen at this "
-		          << "point!" << std::endl;
-		print_stacktrace();
+		// The PGP key of a short invite friend can arrive during the handshake
+		RsErr() << __PRETTY_FUNCTION__ << " refusing the connection: wrong PGP "
+		        << "signature on the certificate of " << certPeerId
+		        << ", diagnostic: " << authErrCode << std::endl;
 
-		X509_free(peercert); // not needed but just in case we change to return
-		exit(failure);
+		X509_free(peercert);
+		reset_locked();
+		return failure;
 	}
 
 	RsPgpId pgpId = RsX509Cert::getCertIssuer(*peercert);
     if( !isSslOnlyFriend && pgpId != AuthPGP::getPgpOwnId() && !AuthPGP::isPGPAccepted(pgpId) )
 	{
-		RsFatal() << __PRETTY_FUNCTION__ << " pgpId: " << pgpId
-		          << " is not friend. It is very unlikely to happen at this "
-		          << "point! Either the user must have been so fast to deny "
-		          << "friendship just after VerifyX509Callback have returned "
-		          << "success and just before this code being executed, or "
-		          << "something really fishy is happening! Share the full log "
-		          << "with developers." << std::endl;
-		print_stacktrace();
+		// The user can remove the friend during the handshake
+		RsErr() << __PRETTY_FUNCTION__ << " refusing the connection: " << pgpId
+		        << " is not a friend any more." << std::endl;
 
-		X509_free(peercert); // not needed but just in case we change to return
-		exit(failure);
+		X509_free(peercert);
+		reset_locked();
+		return failure;
 	}
 #endif // def RS_PQISSL_AUTH_REDUNDANT_CHECK
 
@@ -1439,6 +1444,42 @@ int pqissl::accept( SSL *ssl, int fd,
 	return accept_locked(ssl, fd, foreign_addr, true);
 }
 
+bool pqissl::checkPeerCertificate_locked(SSL* ssl, bool& pending)
+{
+	pending = rsPeers->isSslOnlyFriend(PeerId());
+	if(pending) return true;
+
+	uint32_t diagnostic = 0;
+	bool ok = false;
+	std::string issuer;
+
+	X509* peerCert = SSL_get_peer_certificate(ssl);
+	if(peerCert)
+	{
+		issuer = RsX509Cert::getCertIssuerString(*peerCert);
+		ok = AuthSSL::instance().AuthX509WithGPG(peerCert, false, diagnostic);
+		X509_free(peerCert);
+	}
+	if(ok) return true;
+
+	RsErr() << __PRETTY_FUNCTION__ << " closing the link with " << PeerId()
+	        << ": its certificate is not signed by the PGP key of this friend, "
+	        << "diagnostic: " << diagnostic << std::endl;
+
+	if(rsEvents)
+	{
+		auto ev = std::make_shared<RsAuthSslConnectionAutenticationEvent>();
+		ev->mSslId = PeerId();
+		ev->mSslCn = issuer;
+		ev->mPgpId = rsPeers->getGPGId(PeerId());
+		ev->mLocator = RsUrl(remote_addr);
+		ev->mErrorCode = RsAuthSslError::PGP_SIGNATURE_VALIDATION_FAILED;
+		ev->mErrorMsg = "The certificate of this peer is not signed by the PGP key of the friend.";
+		rsEvents->postEvent(ev);
+	}
+	return false;
+}
+
 int pqissl::accept_locked( SSL *ssl, int fd,
                            const sockaddr_storage &foreign_addr, bool incoming )
 {
@@ -1601,6 +1642,22 @@ int pqissl::accept_locked( SSL *ssl, int fd,
 		}
 	}
 
+	/* The friend may have changed since the handshake: checked again here, so
+	 * that a link never becomes active with a certificate checked too early. */
+	bool certCheckPending = false;
+	if (!checkPeerCertificate_locked(ssl, certCheckPending))
+	{
+		if (ssl != ssl_connection)
+		{
+			// the connection in place, if any, stays
+			SSL_shutdown(ssl);
+			SSL_free(ssl);
+			net_internal_close(fd);
+		}
+		else reset_locked();
+		return failure;
+	}
+
 	/* shutdown existing - in all cases use the new one */
 	if ((ssl_connection) && (ssl_connection != ssl))
 	{
@@ -1622,6 +1679,7 @@ int pqissl::accept_locked( SSL *ssl, int fd,
 	
 	ssl_connection = ssl;
 	sockfd = fd;
+	mCertCheckPending = certCheckPending;
 
 	/* if we connected - then just writing the same over, 
 	 * but if from ssllistener then we need to save the address.

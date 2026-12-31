@@ -1265,23 +1265,31 @@ bool    p3PeerMgrIMPL::haveOnceConnected()
 
 bool p3PeerMgrIMPL::notifyPgpKeyReceived(const RsPgpId& pgp_id)
 {
-	RsStackMutex stack(mPeerMtx); /****** STACK LOCK MUTEX *******/
-
     bool changed = false;
 
-    for(auto it(mFriendList.begin());it!=mFriendList.end();++it)
     {
-        if(it->second.gpg_id == pgp_id)
-        {
-            std::cerr << "(WW) notification that full key " << pgp_id << " is available. Reseting short invite flag for peer " << it->first << std::endl;
-            it->second.skip_pgp_signature_validation = false;
+        RsStackMutex stack(mPeerMtx); /****** STACK LOCK MUTEX *******/
 
-            changed = true;
+        for(auto it(mFriendList.begin());it!=mFriendList.end();++it)
+        {
+            if(it->second.gpg_id == pgp_id && it->second.skip_pgp_signature_validation)
+            {
+                std::cerr << "(WW) notification that full key " << pgp_id << " is available. Reseting short invite flag for peer " << it->first << std::endl;
+                it->second.skip_pgp_signature_validation = false;
+
+                changed = true;
+            }
         }
     }
 
     if(changed)
+    {
+        // The user already accepted this friend. The key can come from someone else than
+        // the friend itself, in which case nobody else accepts it.
+        AuthPGP::AllowConnection(pgp_id, true);
+
         IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
+    }
 
     return true;
 }
