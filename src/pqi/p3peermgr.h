@@ -428,6 +428,9 @@ protected:
 
     virtual bool   locked_computeCurrentBestOwnExtAddressCandidate(sockaddr_storage &addr, uint32_t &count);
 
+    // Takes the address our friends report as ours. False: refused for now, a single profile reports it.
+    bool applyReportedOwnAddress();
+
 protected:
     /*****************************************************************/
     /***********************  p3config  ******************************/
@@ -468,6 +471,8 @@ private:
     std::map<RsPeerId, peerState> mFriendList;	// <SSLid , peerState>
 
     std::map<RsPeerId,sockaddr_storage> mReportedOwnAddresses ;
+    rstime_t mLoneAddressReportTS = 0;       // last change of our address that a single profile reported
+    bool     mLoneAddressReportWaits = false; // another one came too early, see tick()
 
     std::map<RsNodeGroupId,RsGroupInfo> groupList;
     //uint32_t lastGroupId;
