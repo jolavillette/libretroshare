@@ -120,9 +120,9 @@ static constexpr size_t RS_SAFE_MEMALLOC_THRESHOLD = 1024*1024*1024;
  * `uint8_t* ptr = rs_malloc<uint8_t>(40);`
  * @param[in] size number of bytes to allocate
  * @param[out] ec optional storage for error details. Value is meaningful only
- *	when nullptr is returned. If a nullptr is passed then errors are treated
- *	as fatal inside rs_malloc, otherwise they are bubbled up to be treated
- *	upstream
+ *	when nullptr is returned. If a nullptr is passed, running out of memory is
+ *	fatal inside rs_malloc, while a size that is 0 or too large, which can come
+ *	from a peer, is only reported in the log
  * @return nullptr on error, pointer to the allocated chuck of memory on success
  */
 template<typename T = void> rs_owner_ptr<T> rs_malloc(
@@ -131,18 +131,17 @@ template<typename T = void> rs_owner_ptr<T> rs_malloc(
 {
 	if(size == 0)
 	{
-		rs_error_bubble_or_exit(
-		            std::errc::invalid_argument, ec,
-		            "A chunk of size 0 was requested" );
+		if(ec) *ec = std::errc::invalid_argument;
+		else RsErr() << __PRETTY_FUNCTION__ << " A chunk of size 0 was requested"
+		             << std::endl;
 		return nullptr;
 	}
 
 	if(size > RS_SAFE_MEMALLOC_THRESHOLD)
 	{
-		rs_error_bubble_or_exit(
-		            std::errc::argument_out_of_domain, ec,
-		            "A chunk of size larger than ", RS_SAFE_MEMALLOC_THRESHOLD,
-		            " was requested" );
+		if(ec) *ec = std::errc::argument_out_of_domain;
+		else RsErr() << __PRETTY_FUNCTION__ << " A chunk of size " << size
+		             << " was requested" << std::endl;
 		return nullptr;
 	}
 

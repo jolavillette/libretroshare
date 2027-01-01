@@ -2008,7 +2008,10 @@ bool p3GxsTunnelService::sendData(const RsGxsTunnelId &tunnel_id, uint32_t servi
     item->data = (uint8_t*)rs_malloc(size);			// encrypted data
     
     if(item->data == NULL)
+    {
         delete item ;
+        return false ;
+    }
     
     item->PeerId(RsPeerId(tunnel_id)) ;
     memcpy(item->data,data,size) ;
