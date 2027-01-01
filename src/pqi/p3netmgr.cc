@@ -113,7 +113,7 @@ void pqiNetStatus::print(std::ostream &out)
 
 p3NetMgrIMPL::p3NetMgrIMPL()
     : mPeerMgr(nullptr), mLinkMgr(nullptr)
-    , mNetMtx("p3NetMgr"), mNetMode(RS_NET_MODE_UDP), mVsDisc(RS_VS_DISC_FULL), mVsDht(RS_VS_DHT_FULL)// default to full.
+    , mListenerResetMtx("p3NetMgr listeners"), mNetMtx("p3NetMgr"), mNetMode(RS_NET_MODE_UDP), mVsDisc(RS_VS_DISC_FULL), mVsDht(RS_VS_DHT_FULL)// default to full.
     , mNetInitTS(0), mNetStatus(RS_NET_UNKNOWN), mStatusChanged(false)
     , mUseExtAddrFinder(true), mNetExtAddrFinderTs(0)
     , mNetResetHeld(false), mNetResetPending(false), mDoNotNetCheckUntilTs(0)
@@ -271,9 +271,15 @@ void p3NetMgrIMPL::netReset()
 		*      as it calls back to p3ConnMgr.
 		*/
 
-		RS_STACK_MUTEX(mNetMtx); /****** STACK LOCK MUTEX *******/
+		/* one reset at a time: a listener closes and opens its socket. Taken
+		 * before the address is read, so that the last reset has the last one. */
+		RS_STACK_MUTEX(mListenerResetMtx);
 
-		struct sockaddr_storage iaddr = mLocalAddr;
+		struct sockaddr_storage iaddr;
+		{
+			RS_STACK_MUTEX(mNetMtx); /****** STACK LOCK MUTEX *******/
+			iaddr = mLocalAddr;
+		}
 		
 #ifdef NETMGR_DEBUG_RESET
 		std::cerr << "p3NetMgrIMPL::netReset() resetting listeners" << std::endl;
@@ -1384,14 +1390,25 @@ bool    p3NetMgrIMPL::setNetworkMode(uint32_t netMode)
 
 bool    p3NetMgrIMPL::setVisState(uint16_t vs_disc, uint16_t vs_dht)
 {
-	RS_STACK_MUTEX(mNetMtx); /****** STACK LOCK MUTEX *******/
-	mVsDisc = vs_disc;
-    mVsDht = vs_dht;
-
-	/* if we've started up - then tweak Dht On/Off */
-	if (mNetStatus != RS_NET_UNKNOWN)
+	bool started;
 	{
-		enableNetAssistConnect(mVsDht != RS_VS_DHT_OFF);
+		RS_STACK_MUTEX(mNetMtx); /****** STACK LOCK MUTEX *******/
+		mVsDisc = vs_disc;
+		mVsDht = vs_dht;
+		started = (mNetStatus != RS_NET_UNKNOWN);
+	}
+
+	/* if we've started up - then tweak Dht On/Off. Not under mNetMtx: the
+	 * DHT calls getNetworkMode() with its own mutex held. Done again if
+	 * another thread changed the setting meanwhile. */
+	while (started)
+	{
+		const bool on = (vs_dht != RS_VS_DHT_OFF);
+		enableNetAssistConnect(on);
+
+		RS_STACK_MUTEX(mNetMtx); /****** STACK LOCK MUTEX *******/
+		vs_dht = mVsDht;
+		if (on == (vs_dht != RS_VS_DHT_OFF)) break;
 	}
 
 	return true;
