@@ -1109,6 +1109,9 @@ void p3discovery2::processContactInfo(const RsPeerId &fromId, const RsDiscContac
 		std::cerr << std::endl;
 #endif
 
+		// The profile is what the sender says: the DHT search of a friend does not stop for that.
+		if (mPeerMgr->isFriend(item->sslId)) return;
+
 		/* THESE ARE OUR FRIEND OF FRIENDS ... pass this information along to
 		 * NetMgr & DHT...
 		 * as we can track FOF and use them as potential Proxies / Relays
