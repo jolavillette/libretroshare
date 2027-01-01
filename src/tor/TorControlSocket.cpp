@@ -131,7 +131,7 @@ void TorControlSocket::process()
     const int MAX_EMPTY_RETRIES = 20;
 
     for (;;) {
-        if (!moretoread(0))
+        if (shouldStop() || !moretoread(0))
             return;
 
         ByteArray line = readline(5120);
