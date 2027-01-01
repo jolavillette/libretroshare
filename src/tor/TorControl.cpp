@@ -213,9 +213,14 @@ void TorControl::connect(const std::string &address, uint16_t port)
 
     if(mSocket->connectToHost(address, port))
     {
-        setStatus(SocketConnected);
+        // The thread of the socket is running: it may have found an error already.
+        if(mStatus == Connecting)
+            setStatus(SocketConnected);
+
         setTorStatus(TorOffline);	// connected and running, but not yet ready
     }
+    else
+        setError("Cannot connect to the control port of tor");	// TorManager tries again
 }
 
 void TorControl::reconnect()
@@ -225,8 +230,7 @@ void TorControl::reconnect()
     if (mTorAddress.empty() || !mControlPort || status() >= Connecting)
         return;
 
-    setStatus(Connecting);
-    mSocket->connectToHost(mTorAddress, mControlPort);
+    connect(mTorAddress, mControlPort);
 }
 
 void TorControl::authenticateReply(TorControlCommand *sender)
@@ -270,7 +274,8 @@ void TorControl::authenticateReply(TorControlCommand *sender)
 
 void TorControl::authenticate()
 {
-    assert(mStatus == TorControl::SocketConnected);
+    if(mStatus != TorControl::SocketConnected)	// the connection may be lost at any time
+        return;
 
     setStatus(TorControl::Authenticating);
     RsInfo() << "  Connected socket; querying information for authentication" ;
@@ -300,7 +305,10 @@ void TorControl::socketDisconnected()
 
 void TorControl::socketError(const std::string& s)
 {
-    setError("Connection failed: " + s);
+    setTorStatus(TorControl::TorUnknown);
+
+    if(mStatus != TorControl::Error)	// else the first error says more
+        setError("Connection failed: " + s);
 }
 
 void TorControl::protocolInfoReply(TorControlCommand *sender)
@@ -392,7 +400,8 @@ void TorControl::protocolInfoReply(TorControlCommand *sender)
 
 void TorControl::getTorInfo()
 {
-    assert(isConnected());
+    if(!isConnected())	// the connection may be lost at any time
+        return;
 
     GetConfCommand *command = new GetConfCommand(GetConfCommand::GetInfo);
     //connect(command, &TorControlCommand::finished, this, &TorControl::getTorInfoReply);
@@ -412,7 +421,14 @@ void TorControl::getTorInfoReply(TorControlCommand *sender)
     if (!command)
         return;
 
-    std::list<ByteArray> listenAddresses = splitQuotedStrings(command->get("net/listeners/socks").front(), ' ');
+    // Empty when tor answers with an error.
+    const auto first = [command](const char *key)
+    {
+        const auto values = command->get(key);
+        return values.empty() ? ByteArray() : ByteArray(values.front());
+    };
+
+    std::list<ByteArray> listenAddresses = splitQuotedStrings(first("net/listeners/socks"), ' ');
 
     for (const auto& add:listenAddresses) {
         ByteArray value = unquotedString(add);
@@ -448,7 +464,7 @@ void TorControl::getTorInfoReply(TorControlCommand *sender)
         }
     }
 
-    if (ByteArray(command->get("status/circuit-established").front()).toInt() == 1)
+    if (first("status/circuit-established").toInt() == 1)
     {
         RsInfo() << "  Tor indicates that circuits have been established; state is TorReady" ;
         setTorStatus(TorControl::TorReady);
@@ -480,7 +496,7 @@ void TorControl::publishServices()
         return;
 	}
 
-    if (torVersionAsNewAs("0.2.7")) {
+    if (torVersion().empty() || torVersionAsNewAs("0.2.7")) {
         for(HiddenService *service: mServices)
         {
             if (service->hostname().empty())
@@ -692,6 +708,9 @@ std::string TorControl::torVersionWarning() const
 
 void TorControl::updateBootstrap(const std::list<ByteArray> &data)
 {
+    if(data.empty())
+        return;
+
     mBootstrapStatus.clear();
     // WARN or NOTICE
     mBootstrapStatus["severity"] = (*data.begin()).toString();
@@ -867,11 +886,10 @@ bool TorControl::torVersionAsNewAs(const std::string& match) const
     auto split = ByteArray(torVersion()).split(ByteArray(".-"));
     auto matchSplit = ByteArray(match).split(ByteArray(".-"));
 
-    int split_size = split.size();
     auto b_split(split.begin());
     auto b_matchsplit(matchSplit.begin());
 
-    for(int i=0;;)
+    for(; b_split != split.end() && b_matchsplit != matchSplit.end(); ++b_split, ++b_matchsplit)
     {
         int currentVal,matchVal;
         bool ok1 = RsUtil::StringToInt((*b_split).toString(),currentVal);
@@ -883,18 +901,10 @@ bool TorControl::torVersionAsNewAs(const std::string& match) const
             return true;
         if (currentVal < matchVal)
             return false;
-
-        ++i;
-
-        if(i >= split_size)
-            return false;
-
-        ++b_split;
-        ++b_matchsplit;
     }
 
     // Versions are equal, up to the length of match
-    return true;
+    return b_matchsplit == matchSplit.end();
 }
 
 

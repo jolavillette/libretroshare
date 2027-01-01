@@ -44,11 +44,17 @@ TorControlSocket::TorControlSocket(TorControlSocketClient *client)
 
 TorControlSocket::~TorControlSocket()
 {
+    fullstop();	// its thread uses the commands, and the methods of this class
     clear();
 }
 
 bool TorControlSocket::connectToHost(const std::string& tcp_address,uint16_t tcp_port)
 {
+    // Nothing of a previous connection is left to send, to read or to answer.
+    clear();
+    clean();
+    mFailed = false;
+
     if(RsTcpSocket::connect(tcp_address,tcp_port))
     {
         start("TorControlSocket");
@@ -106,8 +112,17 @@ void TorControlSocket::clear()
 void TorControlSocket::setError(const std::string &message)
 {
     m_errorMessage = message;
+    mFailed = true;
+    close();	// ends the thread of the socket. TorManager connects again.
     mClient->socketError(message);
-    abort();
+}
+
+void TorControlSocket::run()
+{
+    RsThreadedTcpSocket::run();
+
+    if(!mFailed && !shouldStop())
+        setError("Connection closed by tor");
 }
 
 ByteArray TorControlSocket::readline(int s)

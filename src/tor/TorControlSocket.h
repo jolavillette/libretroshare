@@ -64,6 +64,7 @@ public:
 
     // threaded TcpSocket
 
+    virtual void run() override;
     virtual int tick() override;
 
     std::string peerAddress() const;
@@ -79,6 +80,7 @@ private:
     std::string m_errorMessage;
     TorControlCommand *currentCommand;
     bool inDataReply;
+    bool mFailed = false;	// the error of this connection was already given
     TorControlSocketClient *mClient;
 
     void setError(const std::string& message);
