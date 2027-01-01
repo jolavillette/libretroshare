@@ -313,6 +313,7 @@ void TorProcess::start()
 
     mControlPort = 0;
     mControlHost.clear();
+    mControlPortReadNbTries = 0;
 
     // Launch the process
 
@@ -409,6 +410,7 @@ void TorProcess::tick()
     if(mControlPortReadNbTries <= 10 && (mControlPort==0 || mControlHost.empty()) && mLastTryReadControlPort + INTERVAL_BETWEEN_CONTROL_PORT_READ_TRIES < now)
     {
         mLastTryReadControlPort = now;
+        ++mControlPortReadNbTries;
 
         if(tryReadControlPort())
         {
