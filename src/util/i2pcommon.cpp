@@ -63,7 +63,12 @@ std::string publicKeyFromPrivate(std::string const &priv)
 
 	// get raw data
 	std::vector<uint8_t> dataPriv;
-	RsBase64::decode(priv_copy, dataPriv);
+	RsBase64::decode(priv_copy, dataPriv);	// what follows the public part, a line break for instance, is not checked
+
+	if (dataPriv.size() < pubKeyMinLenth_bin + 4) {
+		RS_WARN("not a valid key!");
+		return std::string();
+	}
 
 	auto p = dataPriv.cbegin();
 	RS_DBG("dataPriv.size ", dataPriv.size());
@@ -156,6 +161,11 @@ std::string publicKeyFromPrivate(std::string const &priv)
 		}
 	} while(false);
 
+	if (publicKeyLen > dataPriv.size()) {
+		RS_WARN("the key is shorter than its certificate says!");
+		return std::string();
+	}
+
 	std::string pub;
 	auto data2 = std::vector<uint8_t>(dataPriv.cbegin(), dataPriv.cbegin() + publicKeyLen);
 	RsBase64::encode(data2.data(), data2.size(), pub, false, false);
@@ -179,6 +189,11 @@ bool getKeyTypes(const std::string &key, std::string &signingKey, std::string &c
 	// get raw data
 	std::vector<uint8_t> data;
 	RsBase64::decode(key_copy, data);
+
+	if (data.size() < pubKeyMinLenth_bin) {
+		RS_WARN("not a valid key!");
+		return false;
+	}
 
 	auto p = data.cbegin();
 
@@ -214,6 +229,11 @@ bool getKeyTypes(const std::string &key, std::string &signingKey, std::string &c
 		}
 
 		RS_DBG("cert is CertType.Key");
+
+		if (data.size() < publicKeyLen + 7) { // <type 1B> <len 2B> <keyType1 2B> <keyType2 2B>
+			RS_WARN("the certificate of the key is cut!");
+			return false;
+		}
 
 		// Signing Public Key
 		// likely 7
