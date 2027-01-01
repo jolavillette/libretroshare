@@ -483,6 +483,7 @@ int	pqissllistenbase::continueSSL(IncomingSSLInfo& incoming_connexion_info, bool
 {
 	// attempt the accept again.
     int fd =  SSL_get_fd(incoming_connexion_info.ssl);
+    ERR_clear_error(); // SSL_get_error() needs an empty queue
     int err = SSL_accept(incoming_connexion_info.ssl);
 
     if (err <= 0)
@@ -708,6 +709,10 @@ int pqissllistenbase::isSSLActive(int /*fd*/, SSL *ssl)
 	/* can we just get error? */
 	int bufsize = 8; /* just a little look */
 	uint8_t buf[bufsize];
+
+	// SSL_get_error() looks at the error queue of the thread: an error left there
+	// by another connection would make this one look dead.
+	ERR_clear_error();
 	int err = SSL_peek(ssl, buf, bufsize);
 	if (err <= 0)
 	{
