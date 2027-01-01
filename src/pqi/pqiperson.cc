@@ -200,6 +200,11 @@ int	pqiperson::tick()
 			}
 	
 		}
+
+		// The link came up while the thread of the previous one was still
+		// ending: it could not be started then.
+		if (active && activepqi && !activepqi->isRunning())
+			activepqi->start("pqi " + PeerId().toStdString().substr(0, 11));
 	
 	
 		{
@@ -334,11 +339,14 @@ int pqiperson::handleNotifyEvent_locked(NetInterface *ni, int newState,
 	case CONNECT_RECEIVED:
 	case CONNECT_SUCCESS:
 	{
+		// Events can wait in mNotifyQueue: this link may have ended since.
+		pqissl *ssl = dynamic_cast<pqissl*>(ni);
+		if (ssl && !ssl->isactive())
+			return 1;
 
 		/* notify */
 		if (pqipg)
 		{
-			pqissl *ssl = dynamic_cast<pqissl*>(ni);
 			if(ssl)
 				pqipg->notifyConnect(PeerId(), type, true, ssl->actAsServer(), remote_peer_address);
 			else
@@ -402,6 +410,12 @@ int pqiperson::handleNotifyEvent_locked(NetInterface *ni, int newState,
 	case CONNECT_FIREWALLED:
 	case CONNECT_FAILED:
 	{
+		// Events can wait in mNotifyQueue: this one is about a link that has
+		// been replaced since.
+		pqissl *failed = dynamic_cast<pqissl*>(ni);
+		if (failed && failed->isactive())
+			return 1;
+
 		if (active && (activepqi == pqi))
 		{
 #ifdef PERSON_DEBUG

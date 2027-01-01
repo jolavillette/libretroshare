@@ -341,11 +341,7 @@ void pqissl::getCryptoParams(RsPeerCryptoParams& params)
 
 bool pqissl::actAsServer()
 {
-#if OPENSSL_VERSION_NUMBER < 0x10100000L || defined(LIBRESSL_VERSION_NUMBER)
-	return (bool)ssl_connection->server;
-#else
-	return (bool)SSL_is_server(ssl_connection);
-#endif
+	return mActAsServer; // no lock: also called back from accept_locked()
 }
 
 bool pqissl::keepsOwnDialedLink()
@@ -1732,6 +1728,12 @@ int pqissl::accept_locked( SSL *ssl, int fd,
 	 * but if from ssllistener then we need to save the address.
 	 */
 	sockaddr_storage_copy(foreign_addr, remote_addr);
+
+#if OPENSSL_VERSION_NUMBER < 0x10100000L || defined(LIBRESSL_VERSION_NUMBER)
+	mActAsServer = (bool)ssl_connection->server;
+#else
+	mActAsServer = (bool)SSL_is_server(ssl_connection);
+#endif
 
 	RsInfo() << __PRETTY_FUNCTION__ << " SUCCESSFUL connection to: "
 	          << PeerId().toStdString() << " remoteaddr: "
