@@ -483,6 +483,36 @@ bool p3PeerMgrIMPL::isFriend(const RsPeerId& id)
 #endif
         return ret;
 }
+
+bool p3PeerMgrIMPL::setNodeProfile(const RsPeerId& ssl_id, const RsPgpId& pgp_id)
+{
+	{
+		RS_STACK_MUTEX(mPeerMtx);
+
+		auto it = mFriendList.find(ssl_id);
+		if( it == mFriendList.end() || it->second.gpg_id == pgp_id
+		        || it->second.skip_pgp_signature_validation ) return false;
+
+		// The user can remove the profile at the same time
+		if( pgp_id != AuthPGP::getPgpOwnId() && !AuthPGP::isPGPAccepted(pgp_id) )
+			return false;
+
+		RsWarn() << __PRETTY_FUNCTION__ << " node " << ssl_id
+		         << " was recorded under profile " << it->second.gpg_id
+		         << ", its certificate is signed by " << pgp_id
+		         << ": corrected." << std::endl;
+
+		it->second.gpg_id = pgp_id;
+		it->second.name = AuthPGP::getPgpName(pgp_id);
+
+		// Without an entry, loadList() gives all the permissions to the profile
+		mFriendsPermissionFlags.insert(std::make_pair(pgp_id, RS_NODE_PERM_DEFAULT));
+	}
+
+	IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_NOW);
+	return true;
+}
+
 bool p3PeerMgrIMPL::isSslOnlyFriend(const RsPeerId& id)
 {
 #ifdef PEER_DEBUG_COMMON

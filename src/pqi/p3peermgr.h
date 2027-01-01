@@ -142,6 +142,9 @@ public:
     // Calling this removed the skip_pgp_signature_validation flag on all peers which PGP key is the one supplied.
     virtual bool notifyPgpKeyReceived(const RsPgpId& pgp_key_id) = 0;
 
+	/// Corrects the profile of a friend node. The caller has verified its certificate.
+	virtual bool setNodeProfile(const RsPeerId& ssl_id, const RsPgpId& pgp_id) = 0;
+
 	virtual bool removeFriend(const RsPeerId &ssl_id, bool removePgpId) = 0;
 	virtual bool isFriend(const RsPeerId& ssl_id) = 0;
     virtual bool isSslOnlyFriend(const RsPeerId &ssl_id)=0;
@@ -283,6 +286,7 @@ public:
 	bool addSslOnlyFriend(const RsPeerId& sslId, const RsPgpId &pgp_id, const RsPeerDetails& details = RsPeerDetails() ) override;
 
     virtual bool notifyPgpKeyReceived(const RsPgpId& pgp_key_id) override;
+	bool setNodeProfile(const RsPeerId& ssl_id, const RsPgpId& pgp_id) override;
 
     virtual bool	removeFriend(const RsPeerId &ssl_id, bool removePgpId);
     virtual bool	removeFriend(const RsPgpId &pgp_id);

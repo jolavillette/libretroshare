@@ -592,6 +592,14 @@ std::string p3Peers::getGPGName(const RsPgpId &gpg_id)
 bool p3Peers::isPgpFriend(const RsPgpId& pgpId)
 { return AuthPGP::isPGPAccepted(pgpId); }
 
+bool p3Peers::setNodeProfile(const RsPeerId& sslId, const RsPgpId& pgpId)
+{
+	if(!mPeerMgr->setNodeProfile(sslId, pgpId)) return false;
+
+	FriendsChanged(sslId, true);
+	return true;
+}
+
 bool p3Peers::isSslOnlyFriend(const RsPeerId& sslId)
 {
     bool has_ssl_only_flag = mPeerMgr->isSslOnlyFriend(sslId) ;

@@ -72,6 +72,9 @@ public:
 	/// @see RsPeers
 	bool isSslOnlyFriend(const RsPeerId& sslId) override;
 
+	/// @see RsPeers
+	bool setNodeProfile(const RsPeerId& sslId, const RsPgpId& pgpId) override;
+
 	RS_DEPRECATED_FOR(isPgpFriend)
     virtual bool isGPGAccepted(const RsPgpId &gpg_id_is_friend) override;
 

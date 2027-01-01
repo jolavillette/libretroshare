@@ -853,12 +853,12 @@ int pqissllistener::completeConnection(int fd, IncomingSSLInfo& info)
 	RsPgpId pgpId = RsX509Cert::getCertIssuer(*peercert);
 	RsPeerId newPeerId = RsX509Cert::getCertSslId(*peercert);
 
+	bool isSslOnlyFriend = rsPeers->isSslOnlyFriend(newPeerId);
+
 #ifdef RS_PQISSL_AUTH_DOUBLE_CHECK
 	/* At this point the actual connection authentication has already been
 	 * performed in AuthSSL::VerifyX509Callback, any furter authentication check
 	 * like the followings are redundant. */
-
-	bool isSslOnlyFriend = rsPeers->isSslOnlyFriend(newPeerId);
 
 	uint32_t authErrCode = 0;
 	if( !isSslOnlyFriend &&
@@ -900,6 +900,9 @@ int pqissllistener::completeConnection(int fd, IncomingSSLInfo& info)
 
 		mPeerMgr->addFriend(newPeerId, pgpId);
 	}
+
+	// The node can have been recorded during the handshake, under a wrong profile
+	if(!isSslOnlyFriend) rsPeers->setNodeProfile(newPeerId, pgpId);
 
 	// Cleanup cert.
 	X509_free(peercert);

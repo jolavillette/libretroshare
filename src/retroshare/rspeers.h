@@ -636,6 +636,15 @@ public:
 	 */
 	virtual bool isSslOnlyFriend(const RsPeerId& sslId) = 0;
 
+	/**
+	 * @brief Correct the profile of a friend node.
+	 * For the authentication code only, which has verified the certificate.
+	 * @param[in] sslId id of the node
+	 * @param[in] pgpId id of the profile that signed its certificate
+	 * @return true if the recorded profile was another one
+	 */
+	virtual bool setNodeProfile(const RsPeerId& sslId, const RsPgpId& pgpId) = 0;
+
 	virtual std::string getPeerName(const RsPeerId &ssl_id) = 0;
 	virtual std::string getGPGName(const RsPgpId& gpg_id) = 0;
 
