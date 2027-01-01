@@ -980,12 +980,17 @@ int p3BitDht::ConnectCallback(const bdId *srcId, const bdId *proxyId, const bdId
 
 			RsStackMutex stack(dhtMtx); /********** LOCKED MUTEX ***************/	
 
-			DhtPeerDetails *dpd = findInternalDhtPeer_locked(&(peerId.id), RsDhtPeerType::FRIEND);
+			// The friend can have been removed since the request was made.
+			DhtPeerDetails *dpd = findInternalDhtPeer_locked(&(peerId.id), RsDhtPeerType::ANY);
 			if (dpd)
 			{
 				if (errcode)
 				{
-					ReleaseProxyExclusiveMode_locked(dpd, false);
+					// A UDP connection being set up still needs the port, its end releases it.
+					if (dpd->mPeerConnectState != RsDhtPeerConnectState::UDP_STARTED)
+					{
+						ReleaseProxyExclusiveMode_locked(dpd, false);
+					}
 
 					dpd->mPeerReqStatusMsg = "STOPPED: ";
 					dpd->mPeerReqStatusMsg += decodeConnectionError(errcode);
@@ -1403,19 +1408,19 @@ int p3BitDht::doActions()
 
 				if (doConnectionRequest)
 				{
-					if (mUdpBitDht->ConnectionRequest(&connAddr, &(action.mDestId.id), action.mMode, connDelay, connStart))
+					// The request can end before ConnectionRequest() returns: set its state first.
 					{
 						RsStackMutex stack(dhtMtx); /********** LOCKED MUTEX ***************/	
 	
 #ifdef DEBUG_PEERNET
 						std::cerr << "PeerAction: Connection Attempt to: ";
 						bdStdPrintId(std::cerr, &(action.mDestId));
-						std::cerr << " has gone ahead";
+						std::cerr << " goes ahead";
 						std::cerr << std::endl;
 #endif
 	
 	
-						DhtPeerDetails *dpd = findInternalDhtPeer_locked(&(action.mDestId.id), RsDhtPeerType::FRIEND);
+						DhtPeerDetails *dpd = findInternalDhtPeer_locked(&(action.mDestId.id), RsDhtPeerType::ANY);
 						if (dpd)
 						{
 							dpd->mPeerReqStatusMsg = "Connect Request";
@@ -1434,7 +1439,8 @@ int p3BitDht::doActions()
 							std::cerr << std::endl;
 						}
 					}
-					else
+
+					if (!mUdpBitDht->ConnectionRequest(&connAddr, &(action.mDestId.id), action.mMode, connDelay, connStart))
 					{
 						connectionReqFailed = true;
 						failReason = CSB_UPDATE_MODE_UNAVAILABLE;
@@ -1456,7 +1462,7 @@ int p3BitDht::doActions()
 					//}
 
 					RsStackMutex stack(dhtMtx); /********** LOCKED MUTEX ***************/	
-					DhtPeerDetails *dpd = findInternalDhtPeer_locked(&(action.mDestId.id), RsDhtPeerType::FRIEND);
+					DhtPeerDetails *dpd = findInternalDhtPeer_locked(&(action.mDestId.id), RsDhtPeerType::ANY);
 					if (dpd)
 					{
 						dpd->mConnectLogic.updateCb(failReason);
@@ -2173,12 +2179,7 @@ void p3BitDht::monitorConnections()
 
 	for(it = mPeers.begin(); it != mPeers.end(); ++it)
 	{
-		/* ignore ones which aren't friends */
-		if (it->second.mPeerType != RsDhtPeerType::FRIEND)
-		{
-			continue;
-		}
-		
+		/* also the ones which aren't friends any more */
 		if (it->second.mPeerConnectState == RsDhtPeerConnectState::UDP_STARTED)
 		{
 #ifdef DEBUG_PEERNET
@@ -2330,6 +2331,10 @@ void p3BitDht::Feedback_ConnectionClosed(const RsPeerId& pid)
 
 void p3BitDht::UdpConnectionFailed_locked(DhtPeerDetails *dpd)
 {
+	// Already given up: a request running now is another one.
+	if (dpd->mPeerConnectState == RsDhtPeerConnectState::DISCONNECTED)
+		return;
+
 	if (dpd->mPeerConnectState == RsDhtPeerConnectState::UDP_STARTED)
 	{
 #ifdef DEBUG_PEERNET
