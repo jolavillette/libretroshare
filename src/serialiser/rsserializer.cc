@@ -250,6 +250,9 @@ RsItem *RsRawSerialiser::deserialise(void *data, uint32_t *pktsize)
 		return NULL; /* wrong type */
 	}
 
+	if (rssize < 8)           /* smaller than the header */
+		return NULL;
+
 	if (*pktsize < rssize)    /* check size */
 		return NULL; /* not enough data */
 
