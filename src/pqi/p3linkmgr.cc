@@ -1983,8 +1983,13 @@ bool p3LinkMgrIMPL::locked_CheckPotentialAddr(const sockaddr_storage& addr)
 }
 
 
+/* No more suggested addresses are queued for a friend above this. */
+static const size_t MAX_QUEUED_FOR_SUGGESTION = 25;
+
 void  p3LinkMgrIMPL::locked_ConnectAttempt_SpecificAddress(peerConnectState *peer, const struct sockaddr_storage &remoteAddr)
 {
+	if (peer->connAddrs.size() >= MAX_QUEUED_FOR_SUGGESTION) return;
+
 #ifdef LINKMGR_DEBUG
 	std::cerr << "p3LinkMgrIMPL::locked_ConnectAttempt_SpecificAddresses()";
 	std::cerr << std::endl;
@@ -2240,6 +2245,10 @@ void  p3LinkMgrIMPL::locked_ConnectAttempt_ProxyAddress(peerConnectState *peer, 
 }
 
 
+/* Addresses waiting to be tried for one friend. The current ones and the
+ * history (MAX_ADDRESS_LIST_SIZE for each kind) make less than 25. */
+static const size_t MAX_QUEUED_ADDRESSES = 50;
+
 bool  p3LinkMgrIMPL::addAddressIfUnique(std::list<peerConnectAddress> &addrList, peerConnectAddress &pca, bool pushFront)
 {
 	/* iterate through the list, and make sure it isn't already 
@@ -2275,9 +2284,11 @@ bool  p3LinkMgrIMPL::addAddressIfUnique(std::list<peerConnectAddress> &addrList,
 	if (pushFront)
 	{
 		addrList.push_front(pca);
+		if (addrList.size() > MAX_QUEUED_ADDRESSES) addrList.pop_back();
 	}
 	else
 	{
+		if (addrList.size() >= MAX_QUEUED_ADDRESSES) return false;
 		addrList.push_back(pca);
 	}
 
