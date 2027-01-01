@@ -68,25 +68,27 @@ void RsGRouterTransactionChunkItem::serial_process(RsGenericSerializer::Serializ
 			ctx.mOk = false ;
 			return ;
 		}
-		// Empty chunks are never sent, and rs_malloc() ends the process when asked for 0 bytes.
 		if(chunk_size == 0)
+			// An empty chunk needs no allocation. Calling rs_malloc(0) here used
+			// to abort the whole process (rs_malloc treats 0, and sizes above its
+			// 1 GB threshold, as fatal when no error_condition is supplied), so a
+			// chunk advertising size 0 was a remote crash. Also avoids a memcpy
+			// with a null destination.
+			chunk_data = NULL ;
+		else
 		{
-			std::cerr << __PRETTY_FUNCTION__ << ": Empty chunk. Serialisation error!" << std::endl;
-			ctx.mOk = false ;
-			return ;
-		}
+			// Supply an error_condition so an over-threshold size bubbles up as a
+			// failure instead of aborting the process.
+			std::error_condition ec ;
+			if( NULL == (chunk_data = (uint8_t*)rs_malloc(chunk_size, &ec)))
+			{
+				ctx.mOk = false ;
+				return ;
+			}
 
-		// Supply an error_condition so an over-threshold size bubbles up as a
-		// failure instead of aborting the process.
-		std::error_condition ec ;
-		if( NULL == (chunk_data = (uint8_t*)rs_malloc(chunk_size, &ec)))
-		{
-			ctx.mOk = false ;
-			return ;
+			memcpy(chunk_data,&((uint8_t*)ctx.mData)[ctx.mOffset],chunk_size) ;
+			ctx.mOffset += chunk_size ;
 		}
-
-		memcpy(chunk_data,&((uint8_t*)ctx.mData)[ctx.mOffset],chunk_size) ;
-		ctx.mOffset += chunk_size ;
 	}
     else if(j== RsGenericSerializer::SERIALIZE)
     {

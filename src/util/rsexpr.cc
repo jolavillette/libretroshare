@@ -217,7 +217,7 @@ bool LinearizedExpression::readStringExpr(const LinearizedExpression& e,int& n_i
     int n = e._ints[n_ints++] ;
 
     // n comes from the network: compare without adding to it, which could overflow.
-    if(n < 0 || n > (int)e._strings.size() - n_strings)
+    if(n < 0 || n_strings > (int)e._strings.size() || n > (int)e._strings.size() - n_strings)
         return false;
 
     for(int i=0;i<n;++i)

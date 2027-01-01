@@ -620,9 +620,12 @@ RsGRouterAbstractMsgItem *GRouterDataInfo::addDataChunk(RsGRouterTransactionChun
             incoming_data_buffer = NULL ;
 	    return NULL;
         }
-        incoming_data_buffer->chunk_data = (uint8_t*)realloc((uint8_t*)incoming_data_buffer->chunk_data,incoming_data_buffer->chunk_size + chunk->chunk_size) ;
-        memcpy(&incoming_data_buffer->chunk_data[incoming_data_buffer->chunk_size],chunk->chunk_data,chunk->chunk_size) ;
-        incoming_data_buffer->chunk_size += chunk->chunk_size ;
+        if(chunk->chunk_size > 0)	// an empty chunk is valid, and has no data
+        {
+            incoming_data_buffer->chunk_data = (uint8_t*)realloc((uint8_t*)incoming_data_buffer->chunk_data,incoming_data_buffer->chunk_size + chunk->chunk_size) ;
+            memcpy(&incoming_data_buffer->chunk_data[incoming_data_buffer->chunk_size],chunk->chunk_data,chunk->chunk_size) ;
+            incoming_data_buffer->chunk_size += chunk->chunk_size ;
+        }
 
         delete chunk ;
     }

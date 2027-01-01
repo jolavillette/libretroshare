@@ -182,10 +182,18 @@ public:
 	{
 		RsGRouterTransactionChunkItem *item = new RsGRouterTransactionChunkItem ;
 		*item = *this ;	// copy all fields
+		item->chunk_data = NULL ;
+
+		if(chunk_size == 0)	// nothing to copy, and rs_malloc() ends the process when asked for 0 bytes
+			return item ;
+
 		item->chunk_data = (uint8_t*)rs_malloc(chunk_size) ;	// deep copy memory chunk
 
 		if(item->chunk_data == NULL)
+		{
+			delete item ;
 			return NULL ;
+		}
 
 		memcpy(item->chunk_data,chunk_data,chunk_size) ;
 		return item ;
