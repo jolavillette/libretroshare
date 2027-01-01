@@ -130,6 +130,7 @@ private:
         bool knows_receipts = false ;	// the peer sent a HELLO
         bool sends_read = false ;		// and said it sends read receipts
         std::set<RsChatMsgRef> read_sent ;	// read receipts already sent to it
+        std::set<RsChatMsgRef> read_waiting ;	// read before its HELLO came: sent when it comes
     };
     std::map<DistantChatPeerId,ReceiptPeer> mReceiptPeers ;
 
