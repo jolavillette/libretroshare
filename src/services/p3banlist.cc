@@ -86,8 +86,8 @@ RsServiceInfo p3BanList::getServiceInfo()
 }
 
 bool p3BanList::ipFilteringEnabled() { return mIPFilteringEnabled ; }
-void p3BanList::enableIPFiltering(bool b) { mIPFilteringEnabled = b ; }
-void p3BanList::enableIPsFromFriends(bool b) { mIPFriendGatheringEnabled = b; mLastDhtInfoRequest=0;}
+void p3BanList::enableIPFiltering(bool b) { mIPFilteringEnabled = b ; IndicateConfigChanged(); }
+void p3BanList::enableIPsFromFriends(bool b) { mIPFriendGatheringEnabled = b; mLastDhtInfoRequest=0; IndicateConfigChanged(); }
 void p3BanList::enableIPsFromDHT(bool b)
 {
     mIPDHTGatheringEnabled = b;
@@ -223,8 +223,11 @@ void p3BanList::autoFigureOutBanRanges()
 
     std::map<sockaddr_storage, services::ZeroedInt> range_map ;
 
+    // Addresses reported by our own DHT always count. Those reported by friends only do when the user accepts them.
+
     for(std::map<sockaddr_storage,BanListPeer>::iterator it(mBanSet.begin());it!=mBanSet.end();++it)
-        ++range_map[makeBitsRange(it->first,1)].n ;
+        if(it->second.level == RSBANLIST_ORIGIN_SELF || mIPFriendGatheringEnabled)
+            ++range_map[makeBitsRange(it->first,1)].n ;
 
     rstime_t now = time(NULL) ;
 
@@ -269,14 +272,16 @@ bool p3BanList::acceptedBanSet_locked(const BanListPeer& blp)
     //	banAutoRanges
     //
 
-    if(blp.level > 1 && mIPFriendGatheringEnabled)
-        return true ;
+    // Entries that come from friends depend on this setting only, whatever reason the friend gives.
+
+    if(blp.level != RSBANLIST_ORIGIN_SELF)
+        return mIPFriendGatheringEnabled ;
 
     switch(blp.reason)
     {
         case RSBANLIST_REASON_USER: 		return true ;
 
-        case RSBANLIST_REASON_DHT:  		return mIPDHTGatheringEnabled && blp.level==1;
+        case RSBANLIST_REASON_DHT:  		return mIPDHTGatheringEnabled;
 
         default:
         case RSBANLIST_REASON_AUTO_RANGE:  	std::cerr << "(EE) Shouldn't find an AUTO RANGE in BanSet. Wrong call?" << std::endl;
@@ -1096,12 +1101,10 @@ int p3BanList::condenseBanSources_locked()
         for(lit = it->second.mBanPeers.begin(); lit != it->second.mBanPeers.end(); ++lit)
     {
 
-        uint32_t lvl = lit->second.level;
+        // The level sent by a friend is not trusted: an entry from someone else is never one of our own.
+        uint32_t lvl = RSBANLIST_ORIGIN_SELF;
         if (it->first != ownId)
-        {
-            /* as from someone else, increment level */
-            lvl++;
-        }
+            lvl = (lit->second.level <= RSBANLIST_ORIGIN_SELF) ? RSBANLIST_ORIGIN_FRIEND : RSBANLIST_ORIGIN_FOF;
 
         struct sockaddr_storage bannedaddr;
         sockaddr_storage_clear(bannedaddr);
@@ -1120,6 +1123,9 @@ int p3BanList::condenseBanSources_locked()
         {
             BanListPeer bp = lit->second;
             bp.level = lvl;
+            // Friends share what their DHT reports. RSBANLIST_REASON_USER is for the bans of our own user.
+            if (it->first != ownId)
+                bp.reason = RSBANLIST_REASON_DHT;
         bp.masked_bytes = 0 ;
             sockaddr_storage_setport(bp.addr, 0);
             mBanSet[bannedaddr] = bp;
@@ -1141,7 +1147,6 @@ int p3BanList::condenseBanSources_locked()
             /* update if necessary */
             if (lvl == sit->second.level)
             {
-                sit->second.reason |= lit->second.reason;
                 if (sit->second.mTs < lit->second.mTs)
                 {
                     sit->second.mTs = lit->second.mTs;
