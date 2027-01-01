@@ -858,6 +858,7 @@ void DistantChatService::handleRecvChatReceiptItem(RsChatReceiptItem *item)
     {
         bool sends_read = (item->flags & RS_CHAT_RECEIPT_FLAG_SENDS_READ) ;
         bool send_read = false ;
+        std::vector<RsChatMsgRef> read_waiting ;
 
         {
             RS_STACK_MUTEX(mDistantChatMtx) ;
@@ -865,6 +866,8 @@ void DistantChatService::handleRecvChatReceiptItem(RsChatReceiptItem *item)
             ReceiptPeer& peer(mReceiptPeers[dcpid]) ;
             peer.knows_receipts = true ;
             peer.sends_read = sends_read ;
+            read_waiting.assign(peer.read_waiting.begin(),peer.read_waiting.end()) ;
+            peer.read_waiting.clear() ;
             send_read = mSendReadReceipts ;
         }
 
@@ -873,6 +876,11 @@ void DistantChatService::handleRecvChatReceiptItem(RsChatReceiptItem *item)
 
         if(!(item->flags & RS_CHAT_RECEIPT_FLAG_REPLY))
             sendReceiptItem(dcpid,RS_CHAT_RECEIPT_KIND_HELLO,RS_CHAT_RECEIPT_FLAG_REPLY | (send_read ? RS_CHAT_RECEIPT_FLAG_SENDS_READ : 0),std::vector<RsChatMsgRef>()) ;
+
+        // A message typed before the tunnel was up is sent before the HELLO, and may be read before it comes.
+
+        if(!read_waiting.empty())
+            sendDistantChatReadReceipts(dcpid,read_waiting) ;
 
         ev->mKind = RsChatReceiptKind::PEER_CAPABILITIES ;
         ev->mPeerSendsReadReceipts = sends_read ;
@@ -912,6 +920,19 @@ void DistantChatService::sendDistantChatReadReceipts(const DistantChatPeerId& dc
 
         auto cit = mDistantChatContacts.find(dcpid) ;
         auto pit = mReceiptPeers.find(dcpid) ;
+
+        if(cit != mDistantChatContacts.end() && (pit == mReceiptPeers.end() || !pit->second.knows_receipts))
+        {
+            // No HELLO from the peer yet: keep them until it comes, the caller reports each message once.
+
+            std::set<RsChatMsgRef>& waiting(mReceiptPeers[dcpid].read_waiting) ;
+
+            for(const RsChatMsgRef& ref: msgs)
+                if(ref.id != 0 && ref.author == cit->second.to_id && waiting.size() < DISTANT_CHAT_MAX_READ_SENT_PER_PEER)
+                    waiting.insert(ref) ;
+
+            return ;
+        }
 
         if(cit == mDistantChatContacts.end() || cit->second.remotely_closed || pit == mReceiptPeers.end() || !pit->second.knows_receipts)
             return ;
