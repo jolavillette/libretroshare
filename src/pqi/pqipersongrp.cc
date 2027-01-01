@@ -454,19 +454,31 @@ int     pqipersongrp::removePeer(const RsPeerId& id)
 	std::cerr << std::endl;
 #endif
 
-  	RsStackMutex stack(coreMtx); /**************** LOCKED MUTEX ****************/
+	SearchModule *mod = nullptr;
 
-	it = mods.find(id);
-	if (it != mods.end())
 	{
-		SearchModule *mod = it->second;
+		RsStackMutex stack(coreMtx); /**************** LOCKED MUTEX ****************/
+
+		it = mods.find(id);
+		if (it != mods.end())
+		{
+			mod = it->second;
+			mods.erase(it);
+		}
+	}
+
+	if (mod)
+	{
+		// Not under coreMtx: fullstopthreads() waits for the threads of the peer,
+		// and one that is delivering an item may need coreMtx to send a reply.
+		// Nobody else finds the person any more.
 		pqiperson *p = (pqiperson *) mod -> pqi;
 		p -> stoplistening();
 		pqioutput(PQL_WARNING, pqipersongrpzone, "pqipersongrp::removePeer() => reset() called before deleting person");
 		p -> reset();
 		p -> fullstopthreads();
 		delete p;
-		mods.erase(it);
+		delete mod;
 	}
 	else
 	{
@@ -487,8 +499,7 @@ int     pqipersongrp::fullstopAllThreads()
 	 * Two phases on purpose:
 	 *  1) while holding coreMtx, signal every peer to stop and close its sockets.
 	 *     reset() calls askForStop() on the connection threads and closes the
-	 *     sockets; both are non-blocking, so holding coreMtx here is safe (same as
-	 *     removePeer()).
+	 *     sockets; both are non-blocking, so holding coreMtx here is safe.
 	 *  2) release coreMtx, THEN wait for the threads to really stop.
 	 * We must NOT hold coreMtx while waiting: a peer thread that is delivering a
 	 * received item may still need coreMtx to queue a reply
