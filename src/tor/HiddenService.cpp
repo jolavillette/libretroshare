@@ -93,8 +93,11 @@ void HiddenService::addTarget(uint16_t servicePort, std::string targetAddress, u
 
 void HiddenService::setServiceId(const ByteArray& sid)
 {
-    m_service_id = sid;
-    m_hostname = sid.toString() + ".onion";
+    {
+        std::lock_guard<std::mutex> lock(mNameMtx);
+        m_service_id = sid;
+        m_hostname = sid.toString() + ".onion";
+    }
 
     if(m_client)
         m_client->hiddenServiceHostnameChanged(); // emit hostnameChanged();
@@ -136,6 +139,7 @@ bool HiddenService::loadPrivateKey()
         i >> s;
         if(ByteArray(s).endsWith(ByteArray(".onion")))
         {
+            std::lock_guard<std::mutex> lock(mNameMtx);
             m_hostname = s;
             m_service_id = s.substr(0,s.length() - std::string(".onion").length());
 

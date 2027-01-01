@@ -32,6 +32,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <iostream>
 #include <mutex>
 
@@ -127,13 +128,14 @@ private:
     std::string mErrorMessage;
     std::string mTorVersion;
     ByteArray mAuthPassword;
+    mutable std::mutex mStateMtx;	// guards what is written by the thread of the socket and read by the others: mErrorMessage, mSocksAddress, mSocksPort, mBootstrapStatus, mServices
     std::string mSocksAddress;
     std::list<HiddenService*> mServices;
     uint16_t mControlPort, mSocksPort;
-    TorControl::Status mStatus;
-    TorControl::TorStatus mTorStatus;
+    std::atomic<TorControl::Status> mStatus;
+    std::atomic<TorControl::TorStatus> mTorStatus;
     std::map<std::string,std::string> mBootstrapStatus;
-    bool mHasOwnership;
+    std::atomic<bool> mHasOwnership;
 
     mutable std::mutex mVersionWarningMtx;	// guards mTorVersion and mTorVersionWarning: written on the socket thread, read from the main thread
     std::string mTorVersionWarning;
