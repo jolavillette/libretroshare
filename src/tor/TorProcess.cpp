@@ -301,7 +301,7 @@ void TorProcess::start()
         if(m_client) m_client->processStateChanged(mState); // emit stateChanged(d->state);
     }
     else if(mVerbose)
-        RsDbg() << "Using ControlPasswd=\"" << password.toString() << "\", hashed version=\"" << hashedPassword.toString() << "\"" ;
+        RsDbg() << "Using hashed ControlPasswd=\"" << hashedPassword.toString() << "\"" ;
 
     mState = Starting;
 

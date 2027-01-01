@@ -250,7 +250,7 @@ bool TorManager::setupHiddenService()
 
         if(!d->hiddenService->privateKey().bytes().empty())
         {
-            RsInfo() << "  Got key from legacy dir: " << d->hiddenService->privateKey().bytes().toHex().toString().substr(0,40) << "..." ;
+            RsInfo() << "  Got key from legacy dir." ;
             RsInfo() << "  Service id is: " << d->hiddenService->serviceId() ;
 
             // Only a v3 key is kept. Its service id comes from the "hostname" file, which may be missing:
@@ -343,8 +343,6 @@ void TorManager::hiddenServicePrivateKeyChanged()
         s << key ;
         s.close();
 //    }
-
-    RsDbg() << key ;
 }
 
 void TorManager::hiddenServiceHostnameChanged()
@@ -632,7 +630,7 @@ bool TorManager::getHiddenServiceInfo(std::string& service_id,std::string& servi
 void TorManagerPrivate::processStateChanged(int state)
 {
     if(mVerbose)
-        RsInfo() << "state: " << state << " passwd=\"" << process->controlPassword().toString() << "\" " << process->controlHost()
+        RsInfo() << "state: " << state << " " << process->controlHost()
 	         << ":" << process->controlPort() << std::endl;
 
     if (state == TorProcess::Ready) {
