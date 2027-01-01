@@ -1723,6 +1723,11 @@ int pqissl::accept_locked( SSL *ssl, int fd,
 	mCertCheckPending = certCheckPending;
 	mLinkMgr->setCertCheckPending(PeerId(), certCheckPending);
 
+	// nothing read from the previous link goes on with this one
+	total_len = 0;
+	n_read_zero = 0;
+	mNewLink = true;
+
 	/* if we connected - then just writing the same over, 
 	 * but if from ssllistener then we need to save the address.
 	 */
@@ -1947,6 +1952,9 @@ int pqissl::readdata(void *data, int len)
 	// Safety check.  Apparently this avoids some SIGSEGV.
 	if (ssl_connection == NULL) return -1;
 
+	// The streamer may be in the middle of a packet of the previous link.
+	if (mNewLink) return -1;
+
 	// There is a do, because packets can be splitted into multiple ssl buffers
 	// when they are larger than 16384 bytes. Such packets have to be read in 
 	// multiple slices.
@@ -2157,6 +2165,15 @@ int pqissl::readdata(void *data, int len)
 	return len;//tmppktlen;
 }
 
+
+bool pqissl::takeNewLink()
+{
+	RS_STACK_MUTEX(mSslMtx);
+
+	const bool res = mNewLink;
+	mNewLink = false;
+	return res;
+}
 
 // dummy function currently.
 int 	pqissl::netstatus()

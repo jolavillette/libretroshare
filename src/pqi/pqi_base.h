@@ -297,6 +297,13 @@ public:
 	virtual int readdata(void *data, int len) = 0;
 
 	/**
+	 * Returns true once after the data started to come from another link, so
+	 * that the reader forgets the packet it was in the middle of. Until it is
+	 * called, readdata() gives nothing from the new link.
+	 */
+	virtual bool takeNewLink() { return false; }
+
+	/**
 	 * Is more particular the case of the sending data through a socket (internet)
 	 * moretoread and candsend, take a microsec timeout argument.
 	 *

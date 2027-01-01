@@ -167,6 +167,7 @@ virtual int     status();
 
 virtual int senddata(void*, int);
 virtual int readdata(void*, int);
+virtual bool takeNewLink();
 virtual int netstatus();
 virtual int isactive();
 virtual bool moretoread(uint32_t usec);
@@ -203,6 +204,8 @@ protected:
 	pqissllistener *pqil; 
 
 	RsMutex mSslMtx; /**** MUTEX protects data and fn below ****/
+
+	bool mNewLink = false; /// the streamer has not seen this link yet, see takeNewLink()
 
 virtual int reset_locked();
 
