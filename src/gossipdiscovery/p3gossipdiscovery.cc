@@ -1472,22 +1472,25 @@ bool p3discovery2::getDiscPgpFriends(const RsPgpId &pgp_id, std::list<RsPgpId> &
 
 bool p3discovery2::getPeerVersion(const RsPeerId &peerId, std::string &version)
 {
-	RsStackMutex stack(mDiscMtx); /********** STACK LOCKED MTX ******/
-
-	std::map<RsPeerId, DiscPeerInfo>::const_iterator it;
-	it = mLocationMap.find(peerId);
-	if (it == mLocationMap.end())
 	{
-		// MISSING.
-		return false;
+		RsStackMutex stack(mDiscMtx); /********** STACK LOCKED MTX ******/
+
+		auto it = mLocationMap.find(peerId);
+		if(it != mLocationMap.end() && !it->second.mVersion.empty())
+		{
+			version = it->second.mVersion;
+			return true;
+		}
 	}
 
-	version = it->second.mVersion;
-	return true;
+	// Not connected since our start: the version of its last connection.
+	return mPeerMgr->getPeerVersion(peerId, version);
 }
 
 bool p3discovery2::setPeerVersion(const RsPeerId &peerId, const std::string &version)
 {
+	mPeerMgr->setPeerVersion(peerId, version); // saved for the next start
+
 	RsStackMutex stack(mDiscMtx); /********** STACK LOCKED MTX ******/
 
 	std::map<RsPeerId, DiscPeerInfo>::iterator it;

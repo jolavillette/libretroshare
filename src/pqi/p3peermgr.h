@@ -105,6 +105,7 @@ class peerState
 
 	std::string location;
 	std::string name;
+	std::string version; /* RetroShare version at the last connection, empty when unknown */
 
 	/* From a short invite, whose PGP key comes at the first connection only.
 	 * Null when unknown. */
@@ -211,6 +212,10 @@ virtual bool 	setNetworkMode(const RsPeerId &id, uint32_t netMode) = 0;
 virtual bool 	setVisState(const RsPeerId &id, uint16_t vs_disc, uint16_t vs_dht) = 0;
 
 virtual bool    setLocation(const RsPeerId &pid, const std::string &location) = 0;
+
+	/// RetroShare version of a friend at its last connection. It is saved, so that it stays known while the friend is offline.
+	virtual bool setPeerVersion(const RsPeerId& id, const std::string& version) = 0;
+	virtual bool getPeerVersion(const RsPeerId& id, std::string& version) = 0;
 virtual bool    setHiddenDomainPort(const RsPeerId &id, const std::string &domain_addr, const uint16_t domain_port) = 0;
 virtual bool    isHiddenNode(const RsPeerId& id) = 0 ;
 
@@ -341,6 +346,8 @@ public:
     virtual bool 	setVisState(const RsPeerId &id, uint16_t vs_disc, uint16_t vs_dht);
 
     virtual bool    setLocation(const RsPeerId &pid, const std::string &location);
+	bool setPeerVersion(const RsPeerId& id, const std::string& version) override;
+	bool getPeerVersion(const RsPeerId& id, std::string& version) override;
     virtual bool    setHiddenDomainPort(const RsPeerId &id, const std::string &domain_addr, const uint16_t domain_port);
 	virtual bool    isHiddenNode(const RsPeerId& id);
 
