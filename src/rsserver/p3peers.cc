@@ -298,7 +298,11 @@ bool p3Peers::getPeerDetails(const RsPeerId& id, RsPeerDetails &d)
 		if(!ps.skip_pgp_signature_validation)
 			return false;
 
+		/* The PGP key comes at the first connection: until then, all we know of
+		 * the profile is what the short invite said. */
 		d.gpg_id = ps.gpg_id ;
+		d.name = ps.name;
+		d.fpr = ps.fpr;
 		d.skip_pgp_signature_validation = true;
 	}
 	else
