@@ -82,6 +82,7 @@ static const std::string kConfigKeyProxyServerIpAddrTor = "PROXY_SERVER_IPADDR";
 static const std::string kConfigKeyProxyServerPortTor = "PROXY_SERVER_PORT";
 static const std::string kConfigKeyProxyServerIpAddrI2P = "PROXY_SERVER_IPADDR_I2P";
 static const std::string kConfigKeyProxyServerPortI2P = "PROXY_SERVER_PORT_I2P";
+static const std::string kConfigKeyFriendVersion = "FRIEND_VERSION_"; // followed by the SSL id of the friend
 
 void  printConnectState(std::ostream &out, peerState &peer);
 
@@ -2112,6 +2113,32 @@ bool    p3PeerMgrIMPL::setNetworkMode(const RsPeerId &id, uint32_t netMode)
 	return changed;
 }
 
+bool p3PeerMgrIMPL::setPeerVersion(const RsPeerId& id, const std::string& version)
+{
+	RS_STACK_MUTEX(mPeerMtx);
+
+	auto it = mFriendList.find(id);
+	if(it == mFriendList.end()) return false;
+
+	if(!version.empty() && it->second.version != version)
+	{
+		it->second.version = version;
+		IndicateConfigChanged(RsConfigMgr::CheckPriority::SAVE_LESS);
+	}
+	return true;
+}
+
+bool p3PeerMgrIMPL::getPeerVersion(const RsPeerId& id, std::string& version)
+{
+	RS_STACK_MUTEX(mPeerMtx);
+
+	auto it = mFriendList.find(id);
+	if(it == mFriendList.end() || it->second.version.empty()) return false;
+
+	version = it->second.version;
+	return true;
+}
+
 bool    p3PeerMgrIMPL::setLocation(const RsPeerId &id, const std::string &location)
 {
         bool changed = false;
@@ -2398,6 +2425,14 @@ bool p3PeerMgrIMPL::saveList(bool &cleanup, std::list<RsItem *>& saveData)
 	kv.value = sockaddr_storage_porttostring(proxy_addr_i2p);
 	vitem->tlvkvs.pairs.push_back(kv) ;
 
+	for(const auto& friendIt : mFriendList)
+		if(!friendIt.second.version.empty())
+		{
+			kv.key = kConfigKeyFriendVersion + friendIt.first.toStdString();
+			kv.value = friendIt.second.version;
+			vitem->tlvkvs.pairs.push_back(kv);
+		}
+
 	saveData.push_back(vitem);
 
 	/* save groups */
@@ -2647,6 +2682,12 @@ bool  p3PeerMgrIMPL::loadList(std::list<RsItem *>& load)
 				    std::cerr << "Loaded proxyPort for I2P: " << proxyPortI2P;
 				    std::cerr << std::endl ;
 #endif
+			    }
+			    else if (kit->key.compare(0, kConfigKeyFriendVersion.size(), kConfigKeyFriendVersion) == 0)
+			    {
+				    /* The friends are saved, thus loaded, before this item */
+				    auto fit = mFriendList.find(RsPeerId(kit->key.substr(kConfigKeyFriendVersion.size())));
+				    if(fit != mFriendList.end()) fit->second.version = kit->value;
 			    }
 		    }
 
