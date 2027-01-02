@@ -42,6 +42,7 @@ static const rstime_t STALLED_CONNEXION_DELAY = 10;	// kill hanging connexions a
 /* Safety bound: connections are accepted one per tick, so there are usually far fewer of them. */
 static const uint32_t MAX_PENDING_HANDSHAKES = 200;
 static const uint32_t MAX_PENDING_HANDSHAKES_PER_ADDRESS = 20;
+static const rstime_t LISTEN_RETRY_DELAY = 30;	// seconds between two tries to open the listening port.
 
 /* NB: This #define makes the listener open 0.0.0.0:X port instead
  * of a specific port - this might help retroshare work on PCs with
@@ -61,7 +62,7 @@ static const uint32_t MAX_PENDING_HANDSHAKES_PER_ADDRESS = 20;
 
 
 pqissllistenbase::pqissllistenbase(const sockaddr_storage &addr, p3PeerMgr *pm)
-    : mPeerMgr(pm), active(false)
+    : mPeerMgr(pm), active(false), mStopped(false), mNextTry(0), lsock(-1)
 {
 	sockaddr_storage_copy(addr, laddr);
 
@@ -93,6 +94,14 @@ pqissllistenbase::~pqissllistenbase()
 int 	pqissllistenbase::tick()
 {
 	status();
+
+	// The port may have been in use, e.g. by the previous instance still closing.
+	if(!active && !mStopped && time(nullptr) >= mNextTry)
+	{
+		if(setuplisten() == 1)
+			RsInfo() << "Listening port " << sockaddr_storage_port(laddr) << " is now open" << std::endl;
+	}
+
 	// check listen port.
 	acceptconnection();
 	continueaccepts();
@@ -107,10 +116,27 @@ int 	pqissllistenbase::status()
 	return 1;
 }
 
+int pqissllistenbase::listenFailed()
+{
+	if(lsock != -1)
+	{
+#ifndef WINDOWS_SYS
+		close(lsock);
+#else
+		closesocket(lsock);
+#endif
+		lsock = -1;
+	}
+	return -1;
+}
+
 int pqissllistenbase::setuplisten()
 {
 	int err;
 	if (active) return -1;
+
+	mStopped = false;
+	mNextTry = time(nullptr) + LISTEN_RETRY_DELAY;
 
 	lsock = socket(PF_INET6, SOCK_STREAM, 0);
 
@@ -223,12 +249,10 @@ int pqissllistenbase::setuplisten()
 		std::string out = "pqissllistenbase::setuplisten()  Cannot Bind to Local Address!\n";
 		showSocketError(out);
 		pqioutput(PQL_ALERT, pqissllistenzone, out);
-		std::cerr << out << std::endl
-		          << "tmpaddr: " << sockaddr_storage_tostring(tmpaddr)
-		          << std::endl;
-		print_stacktrace();
+		RsErr() << out << "Cannot open the listening port " << sockaddr_storage_tostring(tmpaddr)
+		        << ", friends cannot connect to this node. Next try in " << LISTEN_RETRY_DELAY << " s" << std::endl;
 
-		return -1;
+		return listenFailed();
 	}
 	else
 	{
@@ -284,10 +308,9 @@ int pqissllistenbase::setuplisten()
 		rs_sprintf(out, "pqissllistenbase::setuplisten() Error: Cannot Listen to Socket: %d\n", err);
 		showSocketError(out);
 		pqioutput(PQL_ALERT, pqissllistenzone, out);
-		std::cerr << out << std::endl;
+		RsErr() << out << "Next try in " << LISTEN_RETRY_DELAY << " s" << std::endl;
 
-		exit(1); 
-		return -1;
+		return listenFailed();
 	}
 	else
 	{
@@ -306,6 +329,8 @@ int	pqissllistenbase::setListenAddr(const struct sockaddr_storage &addr)
 
 int	pqissllistenbase::resetlisten()
 {
+	mStopped = true;
+
 	if (active)
 	{
 		// close ports etc.

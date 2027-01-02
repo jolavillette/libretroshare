@@ -166,7 +166,12 @@ protected:
 
 private:
 
+	/// Closes the socket after a failure. tick() tries again later.
+	int listenFailed();
+
 	bool active;
+	bool mStopped;        // closed by resetlisten(): not opened again by tick()
+	rstime_t mNextTry;    // when tick() tries to open the port again
 	int lsock;
 	std::list<IncomingSSLInfo> incoming_ssl ;
 
