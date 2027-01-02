@@ -83,6 +83,10 @@ static const std::string kConfigKeyProxyServerPortTor = "PROXY_SERVER_PORT";
 static const std::string kConfigKeyProxyServerIpAddrI2P = "PROXY_SERVER_IPADDR_I2P";
 static const std::string kConfigKeyProxyServerPortI2P = "PROXY_SERVER_PORT_I2P";
 
+/* Followed by the SSL id of a friend whose PGP key is not known yet */
+static const std::string kConfigKeyFriendName = "FRIEND_NAME_";
+static const std::string kConfigKeyFriendFingerprint = "FRIEND_FPR_";
+
 void  printConnectState(std::ostream &out, peerState &peer);
 
 peerState::peerState()
@@ -1163,6 +1167,8 @@ bool p3PeerMgrIMPL::addSslOnlyFriend( const RsPeerId& sslId, const RsPgpId& pgp_
 	/* At this point if we got info about the peer just update with the new
 	 * values. */
 	if(!dt.name.empty())     pstate.name = dt.name;
+	if(!dt.fpr.isNull() && PGPHandler::pgpIdFromFingerprint(dt.fpr) == pgp_id)
+		pstate.fpr = dt.fpr;
 	if(!dt.dyndns.empty())
 	{
 		pstate.dyndns = dt.dyndns;
@@ -2398,6 +2404,27 @@ bool p3PeerMgrIMPL::saveList(bool &cleanup, std::list<RsItem *>& saveData)
 	kv.value = sockaddr_storage_porttostring(proxy_addr_i2p);
 	vitem->tlvkvs.pairs.push_back(kv) ;
 
+	/* The name and fingerprint given by a short invite: nothing else knows them
+	 * until the PGP key is received. */
+	for(const auto& friendIt : mFriendList)
+	{
+		const peerState& ps = friendIt.second;
+		if(!ps.skip_pgp_signature_validation) continue;
+
+		if(!ps.name.empty())
+		{
+			kv.key = kConfigKeyFriendName + friendIt.first.toStdString();
+			kv.value = ps.name;
+			vitem->tlvkvs.pairs.push_back(kv);
+		}
+		if(!ps.fpr.isNull())
+		{
+			kv.key = kConfigKeyFriendFingerprint + friendIt.first.toStdString();
+			kv.value = ps.fpr.toStdString();
+			vitem->tlvkvs.pairs.push_back(kv);
+		}
+	}
+
 	saveData.push_back(vitem);
 
 	/* save groups */
@@ -2647,6 +2674,21 @@ bool  p3PeerMgrIMPL::loadList(std::list<RsItem *>& load)
 				    std::cerr << "Loaded proxyPort for I2P: " << proxyPortI2P;
 				    std::cerr << std::endl ;
 #endif
+			    }
+			    else if (kit->key.compare(0, kConfigKeyFriendName.size(), kConfigKeyFriendName) == 0)
+			    {
+				    /* The friends are saved, thus loaded, before this item */
+				    auto fit = mFriendList.find(RsPeerId(kit->key.substr(kConfigKeyFriendName.size())));
+				    if(fit != mFriendList.end() && fit->second.skip_pgp_signature_validation)
+					    fit->second.name = kit->value;
+			    }
+			    else if (kit->key.compare(0, kConfigKeyFriendFingerprint.size(), kConfigKeyFriendFingerprint) == 0)
+			    {
+				    auto fit = mFriendList.find(RsPeerId(kit->key.substr(kConfigKeyFriendFingerprint.size())));
+				    const RsPgpFingerprint fpr(kit->value);
+				    if(fit != mFriendList.end() && fit->second.skip_pgp_signature_validation
+				            && !fpr.isNull() && PGPHandler::pgpIdFromFingerprint(fpr) == fit->second.gpg_id)
+					    fit->second.fpr = fpr;
 			    }
 		    }
 

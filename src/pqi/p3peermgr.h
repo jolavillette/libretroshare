@@ -106,6 +106,10 @@ class peerState
 	std::string location;
 	std::string name;
 
+	/* From a short invite, whose PGP key comes at the first connection only.
+	 * Null when unknown. */
+	RsPgpFingerprint fpr;
+
     	uint32_t maxUpRate ;
     	uint32_t maxDnRate ;
 };
