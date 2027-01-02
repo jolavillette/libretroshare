@@ -32,6 +32,7 @@
 
 #include <iostream>
 #include <fstream>
+#include <limits.h>
 #include <stdio.h>
 
 
@@ -755,6 +756,19 @@ std::string TorManagerPrivate::torExecutablePath() const
 #endif
 
 #ifdef __linux__
+    // RsInit::executablePath() is argv[0]: inside an AppImage it is the launcher, AppRun, and the tor of the package
+    // is beside the program itself.
+    char exe[PATH_MAX];
+    const ssize_t len = readlink("/proc/self/exe",exe,sizeof(exe)-1);
+
+    if(len > 0)
+    {
+        tor_exe_path = RsDirUtil::makePath(RsDirUtil::getDirectory(std::string(exe,static_cast<size_t>(len))),filename);
+
+        if(RsDirUtil::fileExists(tor_exe_path))
+            return tor_exe_path;
+    }
+
     // On linux try system-installed tor /usr/bin/tor
 
     if(RsDirUtil::fileExists("/usr/bin/tor"))
