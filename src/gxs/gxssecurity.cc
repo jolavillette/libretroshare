@@ -20,6 +20,7 @@
  * along with this program. If not, see <https://www.gnu.org/licenses/>.       *
  *                                                                             *
  *******************************************************************************/
+#include <memory>
 #include "gxssecurity.h"
 #include "pqi/authgpg.h"
 #include "util/rsdir.h"
@@ -844,6 +845,11 @@ bool GxsSecurity::decrypt(uint8_t *& out, uint32_t & outlen, const uint8_t *in, 
     EVP_CIPHER_CTX *ctx = EVP_CIPHER_CTX_new();
     int eklen = 0, net_ekl = 0;
 	unsigned char *ek = (unsigned char*)rs_malloc(EVP_PKEY_size(privateKey));
+
+	// Freed on every return: the data comes from other nodes, it may fail at any step.
+	const std::unique_ptr<EVP_PKEY, decltype(&EVP_PKEY_free)> privateKeyHolder(privateKey, &EVP_PKEY_free);
+	const std::unique_ptr<EVP_CIPHER_CTX, decltype(&EVP_CIPHER_CTX_free)> ctxHolder(ctx, &EVP_CIPHER_CTX_free);
+	const std::unique_ptr<unsigned char, decltype(&free)> ekHolder(ek, &free);
     
     if(ek == NULL)
         return false ;
@@ -856,9 +862,6 @@ bool GxsSecurity::decrypt(uint8_t *& out, uint32_t & outlen, const uint8_t *in, 
     if(inlen < (uint32_t)size_net_ekl)
     {
         std::cerr << "(EE) Encrypted block too short: " << inlen << " bytes. Giving up decryption." << std::endl;
-        free(ek);
-        EVP_CIPHER_CTX_free(ctx);
-        EVP_PKEY_free(privateKey);
         return false;
     }
 
@@ -871,9 +874,6 @@ bool GxsSecurity::decrypt(uint8_t *& out, uint32_t & outlen, const uint8_t *in, 
 	        || (uint64_t)in_offset + (uint64_t)eklen + EVP_MAX_IV_LENGTH >= inlen)
 	{
 		std::cerr << "Error while deserialising encryption key length: eklen = " << std::dec << eklen << ". Giving up decryption." << std::endl;
-		free(ek);
-		EVP_CIPHER_CTX_free(ctx);
-		EVP_PKEY_free(privateKey);
 		return false;
 	}
 
@@ -890,7 +890,6 @@ bool GxsSecurity::decrypt(uint8_t *& out, uint32_t & outlen, const uint8_t *in, 
         std::cerr << "(EE) Cannot decrypt data. Most likely reason: private GXS key is missing." << std::endl;
         return false;
     }
-	EVP_PKEY_free(privateKey) ;
 
 	 if(inlen < (uint32_t)in_offset)
 	 {
@@ -919,9 +918,6 @@ bool GxsSecurity::decrypt(uint8_t *& out, uint32_t & outlen, const uint8_t *in, 
 	 }
 
     outlen += out_currOffset;
-    free(ek);
-
-	EVP_CIPHER_CTX_free(ctx);
 	 return true;
 }
 
